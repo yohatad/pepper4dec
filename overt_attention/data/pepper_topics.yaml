@@ -13,5 +13,6 @@ topics:
     peak: "/overt_attention/saliency_peak"
     map: "/overt_attention/saliency_map/compressed"
   face: "/face_detection/data"
+  person: "/person_detection/data"
   target_angles: "/overt_attention/target_angles"
   joint_angles: "/joint_angles"

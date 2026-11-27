@@ -48,6 +48,8 @@ anti-jitter thresholds, Inhibition of Return tuning, the overlay) with comments:
 | `start_enabled` | `overt_attention` | Attention active at startup | `true` |
 | `face_timeout` | `overt_attention` | Time after losing faces before switching to saliency (s) | `2.0` |
 | `max_face_distance` | `overt_attention` | Farthest face tracked (m) | `5.0` |
+| `max_attention_distance` | `overt_attention` | Ignore faces and persons farther than this (m); without depth (Pepper's camera) the distance is estimated from the box width (`face_width_m`, `person_width_m`); `0` = no limit | `2.0` |
+| `person_attention` | `overt_attention` | Follow a person whose face is not detected: aim at the top of their box | `true` |
 | `enable_ior` | `overt_attention` | Inhibition of Return: avoid revisiting the same salient spot | `true` |
 | `verbose_mode` | `overt_attention` | Log every target switch and head command | `false` |
 | `process_hz` | `saliency_node` | Saliency computation rate (Hz) | `1.0` |
