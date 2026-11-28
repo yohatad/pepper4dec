@@ -28,8 +28,8 @@ grid, and Pepper's head and RealSense camera views.*
 </div>
 
 Over the same 503 m run, FAST-LIO odometry's position error against the
-loop-closed reference is 0.07 m RMS (0.16 m at worst), while Pepper's fused
-wheel and IMU odometry drifts to 18.3 m.
+loop-closed reference is 0.07 m RMS (0.16 m at worst), against 18.3 m RMS
+(53.2 m at worst) for Pepper's fused wheel and IMU odometry.
 
 ## ✨ Key Features
 - **ROS2 Native**: Built for ROS2 Humble
