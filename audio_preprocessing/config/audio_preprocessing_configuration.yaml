@@ -1,0 +1,42 @@
+# =============================================================================
+# audio_preprocessing (node: audio_preprocessing)
+#
+# Beamforms Pepper's four head microphones (/audio, 48 kHz) toward the head's
+# look direction and publishes one enhanced 16 kHz channel for ASR.
+# =============================================================================
+audio_preprocessing:
+  ros__parameters:
+    # Topics. To use the output, point speech_event's microphone_topic at
+    # output_topic.
+    microphone_topic: "/audio"            # naoqi_bridge_msgs/AudioBuffer, 4 ch, 48 kHz
+    output_topic: "/audio/enhanced"       # naoqi_bridge_msgs/AudioBuffer, 1 ch, 16 kHz
+
+    # none | delay_and_sum | superdirective.
+    # superdirective: lowest word error rate on the CSSR4Africa sound bags with
+    # added robot noise (17.8 % vs 42.0 % for the front-left microphone at
+    # about 0 dB SNR, better in 6 of 6 noise draws). none: front-left only,
+    # for A/B tests.
+    beamformer: "superdirective"
+
+    # Look direction in the head frame: 0 = straight ahead, positive = left
+    # (REP 103). The microphones are on the head, so 0 follows whoever the
+    # head is turned to.
+    look_azimuth_deg: 0.0
+
+    # superdirective only: lower bound on the white-noise gain. Lower = more
+    # low-frequency directivity, more amplification of microphone self-noise.
+    # 10*log10(4) = 6 dB would be plain delay-and-sum.
+    min_white_noise_gain_db: -10.0
+
+    # Single-channel noise suppression after the beamformer. Off: it made
+    # Whisper worse at the lowest SNR tested (22.0 % vs 17.8 % WER) and caused
+    # the only errors on the clean recordings.
+    postfilter_enabled: false
+    postfilter_gain_floor_db: -12.0
+
+    # AudioBuffer channel enum given to the one output channel. 0
+    # (CHANNEL_FRONT_LEFT) is what speech_event reads.
+    output_channel_label: 0
+
+    # Log the processing load every 10 s.
+    verbose_mode: false
