@@ -32,19 +32,21 @@ Nodes started:
 Launch arguments:
     enable_navigation (default: "true")
         Bring up pepper_navigation (the Nav2 navigation/localization stack).
-    nav_profile (default: "fastloc"; choices: amcl, fastloc, pointloc,
-                 rtabmap_loc)
+    nav_profile (default: "fastloc"; choices: amcl, fastloc, pointloc)
         Which Nav2 bringup to use when enable_navigation is true.
         fastloc = fastlio_localization, FAST-LIO with the prior map inside the
-        iEKF; pointloc = the Point-LIO equivalent; rtabmap_loc = RTAB-Map
-        localization mode; amcl = AMCL on FAST-LIO odom.
+        iEKF; pointloc = the Point-LIO equivalent; amcl = AMCL on FAST-LIO
+        odom.
+    record_audio (default: "false")
+        Passed to speech_event.launch.py: also record the raw microphones to
+        WAV (about 1.4 GB an hour, under ~/.ros/speech_event/).
 
 Configuration:
     None of its own; each included launch file loads its package's YAML.
 
 Usage:
     ros2 launch dec_launch dec_system.launch.py
-    ros2 launch dec_launch dec_system.launch.py nav_profile:=rtabmap_loc
+    ros2 launch dec_launch dec_system.launch.py nav_profile:=amcl
     ros2 launch dec_launch dec_system.launch.py enable_navigation:=false
 
 Design notes:
@@ -93,7 +95,6 @@ NAV_PROFILES = {
     'fastloc': 'pepper_nav2_fastloc.launch.py',
     # Same arrangement with Point-LIO carrying the prior map instead.
     'pointloc': 'pepper_nav2_pointloc.launch.py',
-    'rtabmap_loc': 'pepper_nav2_rtabmap_loc.launch.py',
     'amcl': 'pepper_nav2_amcl.launch.py',
 }
 
@@ -137,8 +138,14 @@ def generate_launch_description():
             description='Which Nav2 bringup to use when enable_navigation is '
                         'true. fastloc = fastlio_localization, FAST-LIO with '
                         'the prior map inside the iEKF (the default); '
-                        'rtabmap_loc = RTAB-Map '
-                        'localization mode; amcl = AMCL on FAST-LIO odom'
+                        'pointloc = the Point-LIO equivalent; '
+                        'amcl = AMCL on FAST-LIO odom'
+        ),
+        DeclareLaunchArgument(
+            'record_audio',
+            default_value='false',
+            description='Also record the raw microphones to WAV '
+                        '(speech_event audio_recorder, about 1.4 GB an hour)'
         ),
 
         # Perception: shared camera + person/face detection + overt attention
@@ -161,7 +168,9 @@ def generate_launch_description():
         _include('gesture_execution', 'gesture_execution.launch.py'),
 
         # Speech / dialogue
-        _include('speech_event', 'speech_event.launch.py'),
+        _include('speech_event', 'speech_event.launch.py',
+                 launch_arguments={
+                     'record_audio': LaunchConfiguration('record_audio')}.items()),
         _include('text_to_speech', 'text_to_speech.launch.py'),
         _include('conversation_manager', 'conversation_manager.launch.py'),
 

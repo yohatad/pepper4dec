@@ -3,7 +3,7 @@
 
 bt_navigator:
   ros__parameters:
-    use_sim_time: False
+    use_sim_time: false
     global_frame: map
     robot_base_frame: base_footprint
     # /localization/pose, not /Odometry: its twist is in base_footprint.
@@ -13,7 +13,8 @@ bt_navigator:
     default_server_timeout: 20
     wait_for_service_timeout: 5
 
-    default_nav_to_pose_bt_xml: /opt/ros/humble/share/nav2_bt_navigator/behavior_trees/navigate_to_pose_w_replanning_and_recovery.xml
+    default_nav_to_pose_bt_xml:
+      /opt/ros/humble/share/nav2_bt_navigator/behavior_trees/navigate_to_pose_w_replanning_and_recovery.xml
     plugin_lib_names:
       - nav2_compute_path_to_pose_action_bt_node
       - nav2_compute_path_through_poses_action_bt_node
@@ -62,7 +63,7 @@ bt_navigator:
 
 controller_server:
   ros__parameters:
-    use_sim_time: False
+    use_sim_time: false
     controller_frequency: 20.0
     min_x_velocity_threshold: 0.001
     min_y_velocity_threshold: 0.001
@@ -78,7 +79,7 @@ controller_server:
       movement_time_allowance: 30.0
 
     general_goal_checker:
-      stateful: True
+      stateful: true
       plugin: "nav2_controller::SimpleGoalChecker"
       xy_goal_tolerance: 0.15
       yaw_goal_tolerance: 0.15
@@ -90,7 +91,8 @@ controller_server:
       # 3 m local costmap and under prune_distance.
       time_steps: 56
       model_dt: 0.05             # must equal 1 / controller_frequency
-      batch_size: 2000
+      batch_size: 1000   # was 2000: 84% of a Jetson core at 20 Hz, missing the
+                         # 50 ms loop ~every 3 s (measured 2026-11-17)
       iteration_count: 1
       # Sampling noise per axis; vy 0 as the base is driven diff-drive style.
       vx_std: 0.2
@@ -113,7 +115,7 @@ controller_server:
         trajectory_step: 5
         time_step: 3
       critics: ["ConstraintCritic", "CostCritic", "GoalCritic", "GoalAngleCritic",
-                "PathAlignCritic", "PathFollowCritic", "PathAngleCritic", "PreferForwardCritic"]
+        "PathAlignCritic", "PathFollowCritic", "PathAngleCritic", "PreferForwardCritic"]
       ConstraintCritic:
         enabled: true
         cost_power: 1
@@ -177,9 +179,9 @@ local_costmap:
       # below are metres above the floor.
       global_frame: map
       robot_base_frame: base_footprint
-      use_sim_time: False
+      use_sim_time: false
       rolling_window: true
-      
+
       # Full span, not radius: 10 reaches 5 m.
       width: 10
       height: 10
@@ -189,21 +191,20 @@ local_costmap:
       # costmap and the collision monitor. A layer runs only if named here.
       plugins: ["voxel_layer", "inflation_layer"]                  # in use
       # plugins: ["l2_voxel", "inflation_layer"]                   # L2 only
-      # plugins: ["l2_voxel", "voxel_layer", "inflation_layer"]    # both: set voxel_layer combination_method 1
-      
+      # plugins: ["l2_voxel", "voxel_layer", "inflation_layer"]    # both
       inflation_layer:
         plugin: "nav2_costmap_2d::InflationLayer"
         cost_scaling_factor: 4.0
         # Must exceed the inscribed radius: robot_radius 0.25 + Nav2's default
-        # 0.01 m footprint_padding, as a 16-gon, is 0.255 m. 0.40 leaves ~14 cm:
+        # 0.01 m footprint_padding, as a 16-gon, is 0.255 m. 0.35 leaves ~9.5 cm:
         # MPPI's CostCritic steers on this gradient, and ~4 cm was too thin.
-        inflation_radius: 0.40
-      
+        inflation_radius: 0.35
+
       voxel_layer:
         plugin: "nav2_costmap_2d::VoxelLayer"
-        enabled: True
+        enabled: true
         # RealSense, 3D: dense enough for per-voxel clearing and overhangs.
-        publish_voxel_map: True
+        publish_voxel_map: true
         # Grid 0.00 .. 1.60 m (z_voxels max is 16).
         origin_z: 0.00
         z_resolution: 0.10
@@ -212,29 +213,30 @@ local_costmap:
         # Marks on MORE than 2 voxels in a column, i.e. >= 0.3 m of height.
         mark_threshold: 2
         unknown_threshold: 10       # must be < z_voxels to mean anything
-        # Overwrite: correct alone. With a layer before it, use 1 (Max).
-        combination_method: 0
+        # Max, not Overwrite: a Max layer only ADDS, so any layer order is
+        # safe and no layer can erase another's marks.
+        combination_method: 1
         # Split marking/clearing; clearing uncapped (3D rays free only what
         # they cross).
         observation_sources: realsense realsense_clear
-        
+
         realsense:
           # Needs the driver's pointcloud.enable:=true.
           topic: /camera/depth/color/points
           data_type: "PointCloud2"
-          marking: True
-          clearing: False
-          # 0.18, not 0.10: body tilt puts floor returns 0.16 m high at 3 m.
-          min_obstacle_height: 0.10
+          marking: true
+          clearing: false
+          # 0.15, not 0.10: body tilt lifts floor returns with range (0.16 m at 3 m).
+          min_obstacle_height: 0.15
           max_obstacle_height: 1.30     # top of the voxel grid
-          obstacle_max_range: 5.0       # the 10 m window reaches 5 m
+          obstacle_max_range: 2.5
           obstacle_min_range: 0.1
-        
+
         realsense_clear:
           topic: /camera/depth/color/points
           data_type: "PointCloud2"
-          marking: False
-          clearing: True
+          marking: false
+          clearing: true
           min_obstacle_height: 0.1     # no height filter
           max_obstacle_height: 2.0
           raytrace_max_range: 5.0
@@ -244,8 +246,8 @@ local_costmap:
       # Inert: not in plugins. Tested L2 settings, kept for reuse.
       l2_voxel:
         plugin: "nav2_costmap_2d::VoxelLayer"
-        enabled: True
-        publish_voxel_map: True
+        enabled: true
+        publish_voxel_map: true
         # Grid 0.15 .. 1.75 m: starts at the source's height floor.
         origin_z: 0.15
         z_resolution: 0.10
@@ -255,13 +257,13 @@ local_costmap:
         # low obstacles.
         mark_threshold: 3
         unknown_threshold: 15
-        combination_method: 0       # Overwrite: this layer runs alone here
+        combination_method: 1       # Max: safe in any order, see voxel_layer
         observation_sources: points
         points:
           topic: /points
           data_type: "PointCloud2"
-          marking: True
-          clearing: True
+          marking: true
+          clearing: true
           # 0.15: everything below is discarded -- it neither marks nor
           # clears, so floor returns and reflections are dropped.
           min_obstacle_height: 0.15
@@ -272,7 +274,7 @@ local_costmap:
           obstacle_max_range: 4.0
           raytrace_min_range: 0.15
           raytrace_max_range: 4.0
-      always_send_full_costmap: True
+      always_send_full_costmap: true
 
 global_costmap:
   global_costmap:
@@ -281,20 +283,22 @@ global_costmap:
       publish_frequency: 1.0
       global_frame: map
       robot_base_frame: base_footprint
-      use_sim_time: False
+      use_sim_time: false
       robot_radius: 0.25
       resolution: 0.05
       track_unknown_space: true
       plugins: ["static_layer", "voxel_layer", "inflation_layer"]
       voxel_layer:
         plugin: "nav2_costmap_2d::VoxelLayer"
-        enabled: True
-        publish_voxel_map: True
+        enabled: true
+        publish_voxel_map: true
         origin_z: 0.05
         z_resolution: 0.10
         z_voxels: 16                # max 16; covers -0.30 .. 1.30, see local costmap
         max_obstacle_height: 1.30
-        mark_threshold: 2
+        # 3, was 2: at z_resolution 0.10 an object needs ~30 cm of vertical
+        # extent in one cell to mark, which the L2 only gives at short range.
+        mark_threshold: 3
         unknown_threshold: 10       # must be < z_voxels
         # Max, so a live "free" reading can't erase a wall from the static map.
         combination_method: 1
@@ -302,8 +306,8 @@ global_costmap:
         points:
           topic: /points
           data_type: "PointCloud2"
-          clearing: True
-          marking: True
+          clearing: true
+          marking: true
           min_obstacle_height: 0.10
           max_obstacle_height: 1.30     # top of the voxel grid
           raytrace_max_range: 4.0
@@ -312,19 +316,19 @@ global_costmap:
           obstacle_min_range: 0.1
       static_layer:
         plugin: "nav2_costmap_2d::StaticLayer"
-        map_subscribe_transient_local: True
+        map_subscribe_transient_local: true
       inflation_layer:
         plugin: "nav2_costmap_2d::InflationLayer"
         cost_scaling_factor: 4.0
         # Above the 0.255 m inscribed radius (~9 cm band), low enough for
         # doorways.
         inflation_radius: 0.35
-      always_send_full_costmap: True
+      always_send_full_costmap: true
 
 planner_server:
   ros__parameters:
     expected_planner_frequency: 20.0
-    use_sim_time: False
+    use_sim_time: false
     planner_plugins: ["GridBased"]
     GridBased:
       plugin: "nav2_navfn_planner/NavfnPlanner"
@@ -334,7 +338,7 @@ planner_server:
 
 behavior_server:
   ros__parameters:
-    use_sim_time: False
+    use_sim_time: false
     global_frame: map
     robot_base_frame: base_footprint
     transform_tolerance: 0.1
@@ -355,36 +359,56 @@ behavior_server:
 # (cmd_vel_raw -> monitor -> cmd_vel). /points_safety = L2 minus Pepper.
 collision_monitor:
   ros__parameters:
-    use_sim_time: False
+    use_sim_time: false
     base_frame_id: "base_footprint"
-    # map: there is no odom frame, and base_shift_correction only needs a
-    # continuous one.
+    # Default mode has no odom frame and map is continuous; odom mode
+    # rewrites this to odom from the launch file (see its param_rewrites).
     odom_frame_id: "map"
     cmd_vel_in_topic: "cmd_vel_raw"
-    cmd_vel_out_topic: "cmd_vel"
-    state_topic: "collision_monitor_state"
+    cmd_vel_out_topic: "cmd_vel_safe"   # sensor_guard -> cmd_vel; it stops translation when /points_safety goes silent
+    # No state_topic: Humble's collision_monitor does not declare it and
+    # never publishes the state. Read the verdict off cmd_vel instead.
     transform_tolerance: 0.2
     source_timeout: 1.0
-    base_shift_correction: True
+    # False: with True every scan also needs base_footprint's DYNAMIC parent
+    # (odom_frame_id) at the scan stamp; when that edge goes stale Humble
+    # ignores the cloud and passes cmd_vel through at full speed (test 1a,
+    # 2026-10-19: localizer edge stopped -> 0.35 m/s with an obstacle in the
+    # stop wedge). False needs only the static sensor TF and held the stop.
+    # Cost: no motion compensation for scan age (~3.5 cm at 0.35 m/s, 0.1 s).
+    base_shift_correction: false
     stop_pub_timeout: 2.0
     polygons: ["PolygonStop", "PolygonSlow"]
     PolygonStop:
-      type: "circle"
-      radius: 0.40          # hard stop inside this radius of base_footprint
+      # Wedge, not a circle: 0.40 m ahead covers body + braking + latency at
+      # vx_max 0.35; the sides clear the 0.255 m inscribed radius by ~5 cm.
+      # Needs cloud_range_filter's self_cut_range 0.40, or Pepper's own shell
+      # sits inside it (MEASURED whole bag: 73% of scans would trigger, 6.6% with it).
+      type: "polygon"
+      points: [0.40, 0.26, 0.40, -0.26, 0.26, -0.31, -0.26, -0.31, -0.26, 0.31,
+            0.26, 0.31]
       action_type: "stop"
-      max_points: 3         # trigger when > this many points fall inside
-      visualize: True
+      # trigger when > this many points fall inside. 10, was 3: the L2 puts
+      # 2-8 ghost points per scan along its line of sight, at its own
+      # height, in front of anything ahead -- a box at 0.635 m STOPped on 25%
+      # of scans at 3. Real objects in the stop wedge give 50-2000 pts/scan
+      # (box 0.315-0.475 m, live 2026-10-19); empty scene max 1-2.
+      max_points: 10
+      visualize: true
       polygon_pub_topic: "polygon_stop"
-      enabled: True
+      enabled: true
     PolygonSlow:
-      type: "circle"
-      radius: 0.80          # slow to slowdown_ratio inside this radius
+      # Longer ahead, tighter at the sides than a 0.80 m circle, which slowed
+      # the robot in 83% of corridor scans.
+      type: "polygon"
+      points: [0.90, 0.30, 0.90, -0.30, 0.55, -0.45, -0.35, -0.45, -0.35, 0.45,
+            0.55, 0.45]
       action_type: "slowdown"
       slowdown_ratio: 0.3
-      max_points: 3
-      visualize: True
+      max_points: 10
+      visualize: true
       polygon_pub_topic: "polygon_slowdown"
-      enabled: True
+      enabled: true
     observation_sources: ["pointcloud"]
     pointcloud:
       type: "pointcloud"
@@ -392,4 +416,4 @@ collision_monitor:
       # 0.22, not 0.10: the L2 reads the floor up to ~0.20 m high near in.
       min_height: 0.22
       max_height: 1.80
-      enabled: True
+      enabled: true

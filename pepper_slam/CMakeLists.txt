@@ -9,7 +9,7 @@ if(CMAKE_COMPILER_IS_GNUCXX OR CMAKE_CXX_COMPILER_ID MATCHES "Clang")
   add_compile_options(-Wall -Wextra -Wpedantic)
 endif()
 
-# Every SLAM component (RTAB-Map, SLAM Toolbox, FAST-LIO) is an upstream
+# Every SLAM component (FAST-LIO, Point-LIO) is an upstream
 # package launched by name; their runtime requirements are declared as
 # exec_depend in package.xml. The only compiled code here is the Pepper glue
 # that runs on every scan or every odometry tick (src/).
@@ -18,44 +18,62 @@ find_package(rclcpp REQUIRED)
 find_package(sensor_msgs REQUIRED)
 find_package(nav_msgs REQUIRED)
 find_package(geometry_msgs REQUIRED)
+find_package(builtin_interfaces REQUIRED)
 find_package(tf2 REQUIRED)
 find_package(tf2_ros REQUIRED)
+find_package(std_msgs REQUIRED)
+find_package(diagnostic_msgs REQUIRED)
 
-# The filters behind cloud_range_filter, free of ROS so the tests can drive
-# them directly (test/test_cloud_filters.cpp).
-add_library(cloud_filters STATIC
-  src/cloud_filters.cpp
+# pepper_slam_lib (src/lib/): the code the nodes share, free of ROS nodes so the
+# tests can drive it directly. Every src/*.cpp is a node executable.
+#   cloud_filters.cpp    cloud_range_filter's filters    (test_cloud_filters)
+#   lio_odom_guard.cpp   lio_odom_bridge's divergence guard (test_lio_odom_guard)
+#   transform_utils.cpp  pose conversions and levelling shared by the bridges
+add_library(${PROJECT_NAME}_lib STATIC
+  src/lib/cloud_filters.cpp
+  src/lib/lio_odom_guard.cpp
+  src/lib/transform_utils.cpp
 )
-target_include_directories(cloud_filters PUBLIC
+target_include_directories(${PROJECT_NAME}_lib PUBLIC
   $<BUILD_INTERFACE:${CMAKE_CURRENT_SOURCE_DIR}/include>
 )
-
-# cloud_range_filter: range / outlier / ground filters; feeds Nav2's
-# /points_safety and /points_costmap and octomap's
-# /cloud_registered_body_filtered.
-add_executable(cloud_range_filter
-  src/cloud_range_filter.cpp
-)
-target_link_libraries(cloud_range_filter cloud_filters)
-ament_target_dependencies(cloud_range_filter
-  rclcpp
-  sensor_msgs
-  tf2
-  tf2_ros
-)
-
-# wheel_odom_tf: odom -> base_footprint from /pepper_odom, for the loc stacks.
-add_executable(wheel_odom_tf
-  src/wheel_odom_tf.cpp
-)
-ament_target_dependencies(wheel_odom_tf
-  rclcpp
-  nav_msgs
+ament_target_dependencies(${PROJECT_NAME}_lib
+  builtin_interfaces
   geometry_msgs
-  tf2_ros
+  tf2
 )
 
-install(TARGETS cloud_range_filter wheel_odom_tf
+# The nodes, one executable each: different launch files start them in
+# different stacks (mapping, localization, Nav2).
+#   cloud_range_filter   range / outlier / ground filters; feeds Nav2's
+#                        /points_safety and /points_costmap and octomap's
+#                        /cloud_registered_body_filtered
+#   wheel_odom_tf        odom -> base_footprint from /pepper_odom, for the
+#                        localizers' opt-in odom mode
+#   lio_odom_bridge      odom -> base_footprint from a LIO estimator's odometry
+#   pgo_map_odom_bridge  map -> odom from the pose-graph optimizer's keyframes
+set(NODES
+  cloud_range_filter
+  wheel_odom_tf
+  lio_odom_bridge
+  pgo_map_odom_bridge
+)
+foreach(node ${NODES})
+  add_executable(${node} src/${node}.cpp)
+  target_link_libraries(${node} ${PROJECT_NAME}_lib)
+  ament_target_dependencies(${node}
+    rclcpp
+    sensor_msgs
+    nav_msgs
+    geometry_msgs
+    std_msgs
+    diagnostic_msgs
+    tf2
+    tf2_ros
+  )
+endforeach()
+
+install(TARGETS ${NODES}
   RUNTIME DESTINATION lib/${PROJECT_NAME}
 )
 
@@ -82,25 +100,6 @@ install(DIRECTORY
   PATTERN "__pycache__" EXCLUDE
 )
 
-install(PROGRAMS
-  # Moved here from FAST_LIO/scripts. They are Pepper glue, not upstream
-  # FAST-LIO code: point_lio, fastlio_lc_pgo, FAST-LIVO2 and
-  # pepper_navigation all ran them out of fast_lio without declaring a
-  # dependency on it.
-  scripts/lio_odom_bridge.py
-  # Imported by lio_odom_bridge.py rather than run directly. It must install
-  # alongside it: Python puts the running script's own directory on sys.path,
-  # and under --symlink-install that resolves to a directory holding both,
-  # whether it lands on install/lib/pepper_slam or back on scripts/.
-  scripts/lio_odom_guard.py
-  scripts/pgo_map_odom_bridge.py
-  scripts/cloud_to_odom_frame.py
-  scripts/odom_compare.py
-  scripts/check_frame_contract.py
-  scripts/static_tf_publisher.py
-  DESTINATION lib/${PROJECT_NAME}
-)
-
 if(BUILD_TESTING)
   find_package(ament_lint_auto REQUIRED)
   # the following line skips the linter which checks for copyrights
@@ -110,8 +109,7 @@ if(BUILD_TESTING)
   set(ament_cmake_cppcheck_LANGUAGE "c++")
   # ROS 2 style; the .h headers are C++, which uncrustify must be told.
   set(ament_cmake_uncrustify_ADDITIONAL_ARGS LANGUAGE CPP)
-  # flake8 is run manually below so rtabmap_base.launch.py (vendored
-  # from an upstream rtabmap_ros example, not our style) can be excluded.
+  # flake8 is run manually below so it reads ament_flake8.ini.
   # ament_cmake_flake8_FOUND doesn't suppress the auto-discovered hook here
   # (its extension gets registered before that variable takes effect) -
   # AMENT_LINT_AUTO_EXCLUDE is the mechanism ament_lint_auto actually
@@ -153,16 +151,34 @@ if(BUILD_TESTING)
   ament_add_pytest_test(test_leveling_frame_contract
     "${CMAKE_CURRENT_SOURCE_DIR}/test/test_leveling_frame_contract.py")
 
-  # The divergence guard is plain numpy with no ROS imports, so it tests
-  # without a spin, a bag or a running estimator.
-  ament_add_pytest_test(test_lio_odom_guard
-    "${CMAKE_CURRENT_SOURCE_DIR}/test/test_lio_odom_guard.py")
+  # The rig URDF (urdf/sensor_rig.xacro, the calibration source of truth)
+  # against the copies derived from it by hand: the FAST-LIO / Point-LIO
+  # extrinsics and fastlio_lc_pgo's sc_lidar_height. Also that scope:=mount
+  # leaves out exactly the RealSense driver's own edges. The sibling-package
+  # cases skip when those packages are not in the workspace, as above.
+  ament_add_pytest_test(test_rig_consistency
+    "${CMAKE_CURRENT_SOURCE_DIR}/test/test_rig_consistency.py")
 
   # cloud_range_filter's range, outlier and ground-plane filters on synthetic
   # clouds, including a brute-force check of the outlier filter's grid.
   find_package(ament_cmake_gtest REQUIRED)
   ament_add_gtest(test_cloud_filters test/test_cloud_filters.cpp)
-  target_link_libraries(test_cloud_filters cloud_filters)
+  target_link_libraries(test_cloud_filters ${PROJECT_NAME}_lib)
+
+  # The divergence guard, without a spin, a bag or a running estimator.
+  ament_add_gtest(test_lio_odom_guard test/test_lio_odom_guard.cpp)
+  target_link_libraries(test_lio_odom_guard ${PROJECT_NAME}_lib)
+
+  # The LIO frame contract (levelling offset, base roll/pitch, floor at z = 0)
+  # on the benchmark bag through FAST-LIO and lio_odom_bridge. The checker is a
+  # test executable, run by the pytest; it skips without the bag or fast_lio.
+  add_executable(check_frame_contract test/check_frame_contract.cpp)
+  target_link_libraries(check_frame_contract ${PROJECT_NAME}_lib)
+  ament_target_dependencies(check_frame_contract rclcpp sensor_msgs tf2 tf2_ros)
+  ament_add_pytest_test(test_frame_contract_bag
+    "${CMAKE_CURRENT_SOURCE_DIR}/test/test_frame_contract_bag.py"
+    ENV "CHECK_FRAME_CONTRACT=$<TARGET_FILE:check_frame_contract>"
+    TIMEOUT 300)
 endif()
 
 ament_package()

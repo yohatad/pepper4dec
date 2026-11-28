@@ -2,7 +2,7 @@
 
 The scene is a floor at z = 0, the charging station box, and optionally a wall,
 extra boxes and vertical cylinders (legs). lidar_scan() shoots rays over the
-L2's front hemisphere from where sensor_tf.yaml mounts it; render() shoots one
+L2's front hemisphere from where the rig URDF mounts it; render() shoots one
 ray per pixel of a Camera from dock_perception. Both take the nearest hit, so
 density, occlusion and perspective come out as the real sensors would see them.
 """
@@ -19,7 +19,7 @@ from dock_perception import Camera, from_frame, Pose2D, StationModel  # noqa: E4
 
 FLOOR, STATION_TOP, STATION_FRONT, STATION_SIDE, WALL, OTHER = range(6)
 
-# Pepper geometry from naoqi_driver2's pepper.urdf and pepper_slam's sensor_tf.yaml.
+# Pepper geometry from naoqi_driver2's pepper.urdf and pepper_slam's urdf/sensor_rig.xacro.
 LIDAR_IN_BASE = np.array([0.133, 0.0, 0.2582])
 BOTTOM_CAMERA_K = np.array([[558.570339530768, 0.0, 308.885375457296],
                             [0.0, 556.122943034837, 247.600724811385],

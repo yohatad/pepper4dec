@@ -13,8 +13,10 @@ Topics published (by the driver):
     /points     sensor_msgs/PointCloud2, ~11 Hz  (aggregateNframes: 19)
     /imu/data   sensor_msgs/Imu
     /tf_static  l2lidar_frame -> l2lidar_frame_imu (the L2's intrinsic IMU
-                offset; the driver owns this edge, and pepper_slam's
-                sensor_tf.yaml tags it owner:driver so it is not republished)
+                offset). pepper_slam's rig URDF publishes this edge too, on
+                purpose: bag replay runs no driver and the LIO bridge needs
+                it. Both carry the same Unitree spec value, so the duplicate
+                is harmless.
 
     BOTH TOPICS ARE PUBLISHED BEST_EFFORT (rclcpp::SensorDataQoS,
     l2lidar_node.cpp:357,360). A subscriber that asks for RELIABLE will not
@@ -25,11 +27,10 @@ Topics published (by the driver):
         incompatible QoS. ... Last incompatible policy: RELIABILITY_QOS_POLICY
 
     which is the only warning you get; the subscribing node stays silent.
-    FAST-LIO, Point-LIO, FAST-LIVO2 and kiss-icp all subscribe BEST_EFFORT, the
-    rtabmap launches pass qos:=2, and the RViz configs are set to Best Effort.
-    `ros2 bag record` defaults to RELIABLE, so pass
-    `--qos-profile-overrides-path` (pepper_slam/config/record_qos.yaml) when
-    recording these topics.
+    FAST-LIO, Point-LIO, FAST-LIVO2 and kiss-icp all subscribe BEST_EFFORT, and
+    the RViz configs are set to Best Effort.
+    `ros2 bag record` needs no override for them: it adapts its subscription
+    to each publisher's offered reliability (and, for /tf_static, durability).
 
 Launch arguments:
     params_file (default: l2lidar_node/config/l2lidar_node.yaml)
@@ -57,9 +58,8 @@ Configuration:
 Prerequisites:
     The L2 wired to the host and reachable at l2_ip, with host_ip configured on
     the receiving interface. The l2lidar_frame -> base_footprint mount
-    transform is NOT published here -- it lives in
-    pepper_slam/config/sensor_tf.yaml, the single owner of the rig's static
-    TF edges.
+    transform is NOT published here -- it lives in pepper_slam's rig URDF
+    (urdf/sensor_rig.xacro), the single owner of the rig's static TF edges.
 
 Usage:
     ros2 launch dec_launch l2lidar.launch.py

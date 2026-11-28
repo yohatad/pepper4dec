@@ -37,14 +37,15 @@ source install/setup.bash
 
 ```bash
 ros2 launch dec_launch dec_system.launch.py
-ros2 launch dec_launch dec_system.launch.py nav_profile:=rtabmap_loc
+ros2 launch dec_launch dec_system.launch.py nav_profile:=amcl
 ros2 launch dec_launch dec_system.launch.py enable_navigation:=false
 ```
 
 | Argument | Default | Meaning |
 |---|---|---|
 | `enable_navigation` | `true` | bring up `pepper_navigation`. With `false`, `fastlio_localization` still starts on its own, so `/localization/pose` exists for `gesture_execution` |
-| `nav_profile` | `fastloc` | `fastloc`, `pointloc`, `rtabmap_loc` or `amcl`; see the `pepper_navigation` README |
+| `nav_profile` | `fastloc` | `fastloc`, `pointloc` or `amcl`; see the `pepper_navigation` README |
+| `record_audio` | `false` | also record the raw microphones to WAV (about 1.4 GB an hour, under `~/.ros/speech_event/`); see the `speech_event` README |
 
 ### Sensors and robot
 
@@ -62,7 +63,9 @@ ros2 launch dec_launch naoqi_driver.launch.py nao_ip:=<robot ip>
 ros2 launch pepper_slam pepper_sensor_tf.launch.py
 ```
 
-`naoqi_driver.launch.py` defaults `nao_ip` to `172.29.111.240` (the CMU-Pepper router). On the PepperNet access point the robot is at `10.42.0.204`.
+`naoqi_driver.launch.py` defaults `nao_ip` to `172.29.111.240` (the CMU-Pepper router). On the PepperNet access point the robot is at `10.42.0.204`. Its `network_interface` defaults to `eth0`; on Wi-Fi pass the Wi-Fi interface (`ip -br addr`). It passes `config/naoqi_driver.yaml` as `params_file`, which turns Pepper's microphones on (`/audio`, needed by `speech_event`); `naoqi_driver2`'s own default leaves audio off.
+
+A press on any base bumper stops the robot until it is reset, and the driver's terminal shows the lock in red: `ros2 service call /naoqi_driver/clear_bumper std_srvs/srv/Trigger`. The same call resumes the robot under every Nav2 profile; Nav2 has no bumper stop of its own.
 
 ### Other launch files
 
@@ -81,7 +84,7 @@ ros2 run dec_launch lidar_colorizer.py          # colours /points from the RealS
 ros2 run dec_launch depth_roi_service.py        # serves get_depth_roi (dec_interfaces/srv/GetDepthROI)
 ```
 
-**The L2 publishes `/points` and `/imu/data` BEST_EFFORT.** A subscriber that asks for RELIABLE receives nothing, and only the driver logs a warning. `ros2 bag record` defaults to RELIABLE, so record with `--qos-profile-overrides-path` (see the `pepper_slam` README).
+**The L2 publishes `/points` and `/imu/data` BEST_EFFORT.** A subscriber that asks for RELIABLE receives nothing, and only the driver logs a warning. `ros2 bag record` adapts to the publisher's reliability, so these topics record without an override; the one override recording needs is for `/tf_static` (see "Recording bags" in the `pepper_slam` README).
 
 ## 🖥️ ROS Interface
 

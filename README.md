@@ -62,7 +62,7 @@ The system is built on **ROS2 (Humble)** and follows a modular architecture with
 - **`overt_attention`** - Unified head-attention controller: engaged faces → detected faces → Boolean Map Saliency peaks, with inhibition of return
 
 ### **Navigation & Localization**
-- **`pepper_slam`** - 3D mapping and odometry backends: FAST-LIO / Point-LIO lidar-inertial mapping and odometry on the Unitree L2, and RTAB-Map (RGB-D). Launch files and parameters only; the SLAM backends themselves are upstream packages
+- **`pepper_slam`** - 3D mapping and odometry backends: FAST-LIO / Point-LIO lidar-inertial mapping and odometry on the Unitree L2, with pose-graph loop closure (`fastlio_lc_pgo`). Launch files, parameters and bridge nodes; the estimators themselves are upstream packages
 - **`pepper_navigation`** - Nav2 stack (path planning, obstacle avoidance, collision-monitor safety layer) localizing by default with FAST-LIO against a prior 3D map (`fastlio_localization`). The localization backend is a launch-time profile behind shared costmaps and tuning, so alternatives can be swapped in and compared directly
 
 Localization-only deployments get their `map → base_footprint` pose (`/localization/pose`) from **`fast_lio`**'s `fastlio_localization` node; `gesture_execution` consumes that pose for pointing IK.
@@ -80,7 +80,7 @@ Localization-only deployments get their `map → base_footprint` pose (`/localiz
 - **Pepper Robot** (or simulation environment)
 - **Intel RealSense Camera** (for perception modules)
 - **Unitree L2 Lidar** + the `l2lidar_node` driver (for LIO odometry and lidar-based localization)
-- **NVIDIA GPU (CUDA)** - optional; accelerates the ONNX-based perception nodes (`face_detection`, `age_gender_detection`, `person_detection`), which fall back to CPU automatically if unavailable
+- **NVIDIA GPU (CUDA)** - optional; accelerates the ONNX-based perception nodes (`face_detection`, `age_gender_detection`, `person_detection`), and run on it by default, falling back to the CPU automatically if it is unavailable. ROS's `onnxruntime_vendor` is CPU-only, so the build uses the official ONNX Runtime GPU release that step 2 installs
 
 ### Installation
 
@@ -94,19 +94,13 @@ repo (this is the same list the CI workflow installs — see
 cd ~/ros2_ws/src
 git clone https://github.com/yohatad/pepper4dec.git
 
-# Pepper / NAOqi
+# Pepper / NAOqi (libqi, libqicore and the meshes come from apt, below)
 git clone https://github.com/yohatad/naoqi_bridge_msgs2.git naoqi_bridge_msgs
 git clone https://github.com/yohatad/naoqi_driver2.git
-git clone -b ros2 https://github.com/ros-naoqi/libqi.git naoqi_libqi
-git clone -b ros2 https://github.com/ros-naoqi/libqicore.git naoqi_libqicore
-git clone https://github.com/ros-naoqi/nao_meshes2.git nao_meshes
-git clone https://github.com/ros-naoqi/pepper_meshes2.git pepper_meshes
 
-# Behavior trees
-git clone https://github.com/BehaviorTree/BehaviorTree.CPP.git
-git clone https://github.com/BehaviorTree/BehaviorTree.ROS2.git
-# Fixes a halt crash in BehaviorTree.ROS2 (see the patch header)
-git -C BehaviorTree.ROS2 apply ../pepper4dec/patches/behaviortree_ros2-reset-goal-handle.patch
+# Behavior trees (BehaviorTree.CPP itself comes from apt, through rosdep below)
+# Fork with a fix for a halt crash (upstream humble + one commit)
+git clone -b pepper4dec https://github.com/yohatad/BehaviorTree.ROS2.git
 
 # Docking (pepper_navigation): the humble branch, which has rotate_to_dock;
 # the following packages are not needed
@@ -117,6 +111,22 @@ touch opennav_docking/opennav_following/COLCON_IGNORE \
   opennav_docking/opennav_following_demo/COLCON_IGNORE
 ```
 
+If `src/BehaviorTree.ROS2` was already cloned from upstream
+(`BehaviorTree/BehaviorTree.ROS2`), switch it to the fork rather than
+re-cloning. Without the fix, `behavior_controller` aborts with
+`UnknownGoalHandleError` when an action node is halted before the server
+answers its next goal (e.g. a second tour in a row), and its
+`HaltingAnActionNodeBeforeItsSecondGoalIsAnsweredIsSafe` and
+`test_bt_scenarios` tests fail:
+
+```bash
+cd ~/ros2_ws/src/BehaviorTree.ROS2
+git remote rename origin upstream
+git remote add origin https://github.com/yohatad/BehaviorTree.ROS2.git
+git fetch origin && git switch -c pepper4dec --track origin/pepper4dec
+cd ~/ros2_ws && colcon build --packages-select behaviortree_ros2 behavior_controller
+```
+
 The lidar stack additionally needs the L2 driver (`l2lidar_node`, publishing
 `/points` + `/imu/data`) and the LIO packages referenced by
 `pepper_slam`/`pepper_navigation`: `fast_lio`, `point_lio`, and optionally
@@ -125,10 +135,21 @@ navigation profiles.
 
 2. **Install the remaining dependencies and build**
 
+The NAOqi libraries and the Pepper/NAO meshes are installed from apt, as in the
+Docker image, not built from source: they are pinned, rarely change, and take
+a long time to compile. rosdep would pull in `naoqi_libqi` and `naoqi_libqicore`
+for `naoqi_driver2` anyway; the meshes are only needed to show the robot model
+in RViz.
+
 ```bash
+sudo apt install -y ros-humble-naoqi-libqi ros-humble-naoqi-libqicore \
+  ros-humble-nao-meshes ros-humble-pepper-meshes
+
 cd ~/ros2_ws
 rosdep update
 rosdep install --from-paths src --ignore-src -r -y
+# GPU ONNX Runtime for face_detection / person_detection (see step 5)
+src/pepper4dec/scripts/install_onnxruntime_gpu.sh
 colcon build --symlink-install
 source install/setup.bash
 ```
@@ -138,9 +159,15 @@ source install/setup.bash
 Most perception/actuation packages (`animate_behavior`, `behavior_controller`, `face_detection`, `gesture_execution`, `overt_attention`, `person_detection`) are C++ and need no Python environment. The three Python packages (`conversation_manager`, `speech_event`, `text_to_speech`) each expect their own dedicated virtual environment under `~/ros2_ws/.venvs/` — see each package's own README for the exact venv name and `pip install -r requirements.txt` it expects. Pinned lockfiles used by the Docker image live in [`docker/requirements/`](docker/requirements/).
 
 4. **Download Model Files**
-   - Place required ONNX model files in their respective `models/` directories (`face_detection/models/`, `person_detection/models/`, `speech_event/models/`)
+   - Run `src/pepper4dec/scripts/fetch_models.sh`: it downloads the ONNX models from [cssr4africa/dec_models](https://huggingface.co/cssr4africa/dec_models) into their `models/` directories (`face_detection/models/`, `person_detection/models/`, `speech_event/models/`) and checks their SHA-256
    - `models/` directories are **gitignored** — no weights are committed
    - Provenance and licensing for every pretrained model is recorded in [MODELS.md](MODELS.md); note that several are GPL-3.0/AGPL-3.0
+
+5. **GPU inference for the perception nodes**
+
+   `face_detection` and `person_detection` run on the GPU by default. ROS's `onnxruntime_vendor` is a CPU-only ONNX Runtime, so `scripts/install_onnxruntime_gpu.sh` (step 2) downloads the official ONNX Runtime **1.23.2** GPU release into `~/ros2_ws/.deps`, and `dec_common`'s `dec_find_onnxruntime()` builds the two packages against it (the build prints `ONNX Runtime: <path> (GPU)`). The nodes find the CUDA 12 and cuDNN 9 libraries in the `sound` venv (step 3) through their RPATH, so `LD_LIBRARY_PATH` needs no CUDA entries; without that venv, a CUDA 12 toolkit and cuDNN 9 on `LD_LIBRARY_PATH` also work.
+
+   They fall back to the CPU, with a warning saying why, when there is no GPU or CUDA cannot start. Without the GPU release the build falls back to `onnxruntime_vendor` and warns; to switch an existing build over, run the script and rebuild with `colcon build --packages-select dec_common face_detection person_detection --cmake-force-configure`. `ONNXRUNTIME_ROOT` overrides the release location. Do **not** copy GPU libraries into `/opt/ros/humble/opt/onnxruntime_vendor`: an apt upgrade replaces the core library with the CPU build, and a CUDA provider from one build loaded by another crashes (`CUDNN_FE failure 11`).
 
 ## 🚀 Running the Tour System
 
@@ -153,7 +180,7 @@ source ~/ros2_ws/install/setup.bash
 ros2 launch dec_launch dec_system.launch.py
 
 # Pick a different Nav2 localization profile
-ros2 launch dec_launch dec_system.launch.py nav_profile:=rtabmap_loc
+ros2 launch dec_launch dec_system.launch.py nav_profile:=amcl
 
 # Perception + behavior only, without the Nav2 stack
 # (fastlio_localization still comes up standalone, so /localization/pose exists)
@@ -212,14 +239,19 @@ Coverage by tier:
 
 - **Unit, C++ (gtest)** - ByteTrack multi-object tracking, Pepper arm kinematics and joint-limit clamping, the animate_behavior motion math, behavior-tree utilities and knowledge-base validation, Boolean Map Saliency, age/gender temporal smoothing, camera-topic and pixel-to-angle helpers, COCO class filtering
 - **Unit, Python (pytest)** - the LIO divergence guard, the map-leveling frame contract, sound-localization geometry, the speech denoiser DSP, LLM response parsing, TTS audio helpers, and a drift check on the Nav2 parameter sections shared across localization profiles
-- **Integration** - a bag-replay regression test that runs the real YOLOv11 + ByteTrack person-detection node against recorded camera frames and asserts on the published detections. Frames are fed one at a time, so the result does not depend on machine speed
+- **Integration, CSSR4Africa bags** - `face_detection`, `person_detection` and `overt_attention` (with face detection on colour and depth) replay the CSSR4Africa RealSense test recordings (single and multiple people, mutual gaze, two lighting conditions) at the recorded 15 fps and check what each node reports and that it keeps up with the camera. They need the GPU (Installation step 5) and the bags, which `scripts/fetch_test_bags.sh` downloads (about 370 MB, into `~/ros2_ws/bags/cssr4africa`) from the [ROS 2 copy](https://huggingface.co/cssr4africa/dec_unit_test_data_files) of the [CSSR4Africa test recordings](https://huggingface.co/cssr4africa/cssr4africa_unit_tests_data_files). The ROS 2 bags keep every topic, including aligned depth and camera info; `scripts/convert_cssr4africa_bags.sh` rebuilds them from the ROS 1 originals
 
 Tests that need an optional dependency (ONNX model weights, `librosa`, `pyroomacoustics`, ChromaDB) skip cleanly when it is absent, so the suite passes on a bare CI runner and exercises everything on a full workstation.
 
 ## 🐳 Docker
 
 A CUDA-capable image and a Compose file are provided; the Dockerfile builds a
-separate venv per Python node (see its header for the rationale).
+separate venv per Python node (see its header for the rationale). The image
+includes the ONNX Runtime GPU release, so the perception nodes use the GPU when
+the NVIDIA Container Toolkit is installed on the host, and the CPU otherwise.
+The build also downloads the ONNX models from
+[cssr4africa/dec_models](https://huggingface.co/cssr4africa/dec_models) with
+`scripts/fetch_models.sh`.
 
 ```bash
 cp .env.example .env             # DISPLAY, ROS_DOMAIN_ID, API keys
@@ -246,7 +278,7 @@ docker compose --profile dev up  # live-mounts the source over the image
 - **Tooling**: Publishes BT state for live Groot2 visualization
 
 ### **Navigation System**
-- **Mapping** (`pepper_slam`): FAST-LIO / Point-LIO 3D lidar-inertial mapping and odometry on the Unitree L2, or RTAB-Map (RGB-D)
+- **Mapping** (`pepper_slam`): FAST-LIO / Point-LIO 3D lidar-inertial mapping and odometry on the Unitree L2, with pose-graph loop closure
 - **Localization** (`pepper_navigation`): FAST-LIO against a prior 3D map via `fastlio_localization` by default; other backends are selectable as launch-time profiles sharing the same costmaps and tuning (see [pepper_navigation/README.md](pepper_navigation/README.md))
 - **Odometry**: wheel odometry (`/pepper_odom` from `naoqi_driver2`), LIO odometry
 - **Path Planning**: Nav2 with 3D voxel costmaps consuming the L2's 360° `PointCloud2` directly, no flattening step

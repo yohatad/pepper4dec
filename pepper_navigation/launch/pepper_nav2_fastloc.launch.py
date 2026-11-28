@@ -27,11 +27,15 @@ Nodes started:
         a separate 2D layer that publishes no voxels (see
         nav2_params_fastloc.yaml). Sides and rear will look empty in the
         local voxel view even when the L2 has marked them.
-    pepper_navigation/wait_for_map_then_start.py — holds the lifecycle
+    pepper_navigation/sensor_guard — the last gate before cmd_vel: stops
+        translation while /points_safety is silent.
+    pepper_navigation/wait_for_map_then_start — holds the lifecycle
         manager until /map is available.
-    pepper_navigation/localization_recovery.py — /relocalize recovery.
-    pepper_navigation/localization_watchdog.py — cancels goals while the
+    pepper_navigation/localization_recovery — /relocalize recovery.
+    pepper_navigation/localization_watchdog — cancels goals while the
         localizer reports itself lost (see the watchdog argument).
+    pepper_navigation/tf_nav_relay — /tf without the joint tree, for Nav2.
+    pepper_slam/wheel_odom_tf — only with odom_frame set.
     rviz2/rviz2 — only when rviz is true.
     nav2_lifecycle_manager/lifecycle_manager (node:
     lifecycle_manager_navigation).
@@ -58,9 +62,10 @@ Launch arguments:
         MUST be from the SAME mapping run as map_pose_file and map_scan_dir.
     config_file (default: "l2_rsimu.yaml")
         FAST-LIO config: l2_rsimu.yaml (RealSense IMU, matches the prior map)
-        or l2.yaml (the L2's own).
+        (the RealSense IMU; the only L2 config, since l2.yaml was removed
+        for losing heading in slow motion).
     lidar_imu_frame (default: "camera_imu_optical_frame")
-        Body frame matching config_file; l2lidar_frame_imu for l2.yaml.
+        Body frame matching config_file (camera_imu_optical_frame).
     rviz_config (default: <share>/rviz/nav2_fastloc.rviz)
         Pass nav2_fastloc_voxel.rviz for the 3D voxel-map view (needs the
         voxel marker converters this file launches, and z_voxels <= 16 in the
@@ -70,10 +75,19 @@ Launch arguments:
     watchdog (default: "true")
         Cancel navigation goals while fastlio_localization reports itself
         lost. Set false to monitor without ever holding nav.
+    collision_monitor (default: "true")
+        TESTING ONLY. false leaves the collision monitor out entirely --
+        not started, not in the lifecycle list (a deactivated monitor drops
+        its bond and the manager treats it as a crash) -- and feeds the
+        controller and behaviours straight into sensor_guard. Nothing then
+        stops the robot BEFORE contact but naoqi_driver's 0.35 m proximity
+        stop: keep the e-stop in hand.
 
 Configuration:
-    config/nav2_params_fastloc.yaml, map/pepper_map_lc.yaml, and the FAST-LIO
-    config selected by config_file.
+    config/nav2_params_fastloc.yaml, config/pepper_navigation_configuration.yaml,
+    pepper_slam's pepper_slam_configuration.yaml, map/pepper_map_lc.yaml, and
+    the FAST-LIO config selected by config_file. The nodes shared by every
+    profile are defined in pepper_navigation/nav2_nodes.py.
 
 Frames:
     map --(fastlio_localization)--> base_footprint
@@ -115,13 +129,14 @@ within the DEC project.
 import os
 
 from launch import LaunchDescription
-from launch.actions import DeclareLaunchArgument, GroupAction, IncludeLaunchDescription
-from launch.conditions import IfCondition
+from launch.actions import (DeclareLaunchArgument, GroupAction, IncludeLaunchDescription,
+                            LogInfo)
+from launch.conditions import IfCondition, UnlessCondition
 from launch.substitutions import LaunchConfiguration, PythonExpression
 from launch.launch_description_sources import PythonLaunchDescriptionSource
-from launch_ros.actions import Node
 from ament_index_python.packages import get_package_share_directory
 from nav2_common.launch import RewrittenYaml
+from pepper_navigation import nav2_nodes
 
 
 def generate_launch_description():
@@ -138,7 +153,7 @@ def generate_launch_description():
     # /tf_static is skipped by --start-offset). Set sensor_tf:=none if playing
     # from the START, to avoid both publishing the same edges.
     declare_sensor_tf_cmd = DeclareLaunchArgument(
-        'sensor_tf', default_value='urdf', choices=['urdf', 'yaml', 'none'],
+        'sensor_tf', default_value='urdf', choices=['urdf', 'none'],
         description="Publish the sensor rig. 'urdf' also gives RViz a "
                     "RobotModel; 'none' if the bag already provides /tf_static.")
     declare_sensor_tf_scope_cmd = DeclareLaunchArgument(
@@ -180,11 +195,11 @@ def generate_launch_description():
     declare_config_file_cmd = DeclareLaunchArgument(
         'config_file', default_value='l2_rsimu.yaml',
         description='FAST-LIO config: l2_rsimu.yaml (RealSense IMU, matches the '
-                    'prior map) or l2.yaml (the L2 s own).')
+                    'prior map).')
     declare_lidar_imu_frame_cmd = DeclareLaunchArgument(
         'lidar_imu_frame', default_value='camera_imu_optical_frame',
         description='Body frame matching config_file. camera_imu_optical_frame '
-                    'for l2_rsimu.yaml, l2lidar_frame_imu for l2.yaml.')
+                    'for l2_rsimu.yaml.')
     declare_rviz_config_cmd = DeclareLaunchArgument(
         'rviz_config',
         default_value=os.path.join(pkg_share, 'rviz', 'nav2_fastloc.rviz'),
@@ -200,6 +215,13 @@ def generate_launch_description():
         'watchdog', default_value='true',
         description='Cancel navigation goals while fastlio_localization reports '
                     'itself lost. Set false to monitor without ever holding nav.')
+    declare_collision_monitor_cmd = DeclareLaunchArgument(
+        'collision_monitor', default_value='true',
+        description='TESTING ONLY: false runs without the collision monitor '
+                    '(controller -> sensor_guard -> cmd_vel). Nothing stops '
+                    'the robot before contact but the driver\'s proximity stop.')
+    cm_on = LaunchConfiguration('collision_monitor')
+    is_true = "'.lower() in ('true', '1')"
     declare_odom_frame_cmd = DeclareLaunchArgument(
         'odom_frame', default_value='',
         description='Empty (default): fastlio_localization broadcasts map -> '
@@ -275,247 +297,44 @@ def generate_launch_description():
             # Full path, so the global costmap stays in map.
             'local_costmap.local_costmap.ros__parameters.global_frame':
                 PythonExpression(["'", odom_frame, "' or 'map'"]),
+            # base_shift_correction needs the CONTINUOUS frame, which is
+            # map only while the localizer owns base_footprint; in odom mode
+            # map is the one that jumps on relocalization.
+            'collision_monitor.ros__parameters.odom_frame_id':
+                PythonExpression(["'", odom_frame, "' or 'map'"]),
         },
         convert_types=True)
 
-    # Serves the 2D grid as /map for the global costmap static layer.
-    map_server = Node(
-        package='nav2_map_server',
-        executable='map_server',
-        name='map_server',
-        output='screen',
-        arguments=['--ros-args', '--log-level', log_level],
-        parameters=[{
-            'use_sim_time': use_sim_time,
-            'yaml_filename': map_yaml,
-            'frame_id': 'map',
-        }],
-    )
+    collision_monitor_off_warning = LogInfo(
+        msg='WARNING: collision_monitor:=false -- TESTING ONLY. No stop or '
+            'slowdown zone is active; only the driver\'s proximity and bumper '
+            'stops stand between the controller and the wheels. Keep the e-stop '
+            'in hand.',
+        condition=UnlessCondition(cm_on))
 
-    controller_server = Node(
-        package='nav2_controller',
-        executable='controller_server',
-        name='controller_server',
-        output='screen',
-        arguments=['--ros-args', '--log-level', log_level],
-        parameters=[configured_params],
-        # Route velocity through the collision monitor: controller -> cmd_vel_raw
-        # -> collision_monitor -> cmd_vel (what Pepper drives on).
-        remappings=[('cmd_vel', 'cmd_vel_raw'), ('/tf', '/tf_nav')],
-    )
-    planner_server = Node(
-        package='nav2_planner',
-        executable='planner_server',
-        name='planner_server',
-        output='screen',
-        arguments=['--ros-args', '--log-level', log_level],
-        parameters=[configured_params],
-        remappings=[('/tf', '/tf_nav')],
-    )
-    behavior_server = Node(
-        package='nav2_behaviors',
-        executable='behavior_server',
-        name='behavior_server',
-        output='screen',
-        arguments=['--ros-args', '--log-level', log_level],
-        parameters=[configured_params],
-        remappings=[('cmd_vel', 'cmd_vel_raw'), ('/tf', '/tf_nav')],
-    )
-
-    # Safety-layer input: drop the L2's own housing/bumper (< 0.22 m from the
-    # sensor). MEASURED: the old 0.8 m cut also hid everything below ~0.7 m
-    # inside both monitor zones, so legs never triggered a stop.
-    points_safety_filter = Node(
-        package='pepper_slam',
-        executable='cloud_range_filter',
-        name='points_safety_filter',
-        output='screen',
-        arguments=['--ros-args', '--log-level', log_level],
-        parameters=[{
-            'use_sim_time': use_sim_time,
-            'input_topic': '/points',
-            'output_topic': '/points_safety',
-            'min_range': 0.22,
-            'ror_min_neighbors': 0,   # ROR off (see cloud_range_filter notes)
-        }],
-    )
-
-    collision_monitor = Node(
-        package='nav2_collision_monitor',
-        executable='collision_monitor',
-        name='collision_monitor',
-        output='screen',
-        arguments=['--ros-args', '--log-level', log_level],
-        parameters=[configured_params],
-        remappings=[('/tf', '/tf_nav')],
-    )
-
-    # VoxelLayer publishes nav2_msgs/VoxelGrid, which RViz cannot draw --
-    # these converters turn it into a MarkerArray it can. See the equivalent
-    # block in pepper_nav2_amcl.launch.py.
-    #
-    # Both costmaps still run a VoxelLayer, so both converters have a producer,
-    # but they no longer show the same thing. The local one draws the
-    # RealSense cone only -- the L2 moved to a 2D ObstacleLayer beside it,
-    # which contributes to the costmap but not to any voxel grid.
-    local_voxel_markers = Node(
-        package='nav2_costmap_2d',
-        executable='nav2_costmap_2d_markers',
-        name='local_voxel_markers',
-        output='log',
-        parameters=[{'use_sim_time': use_sim_time}],
-        remappings=[('voxel_grid', '/local_costmap/voxel_grid'),
-                    ('visualization_marker', '/local_costmap/voxel_markers')],
-    )
-    global_voxel_markers = Node(
-        package='nav2_costmap_2d',
-        executable='nav2_costmap_2d_markers',
-        name='global_voxel_markers',
-        output='log',
-        parameters=[{'use_sim_time': use_sim_time}],
-        remappings=[('voxel_grid', '/global_costmap/voxel_grid'),
-                    ('visualization_marker', '/global_costmap/voxel_markers')],
-    )
-
-    rviz_config = LaunchConfiguration('rviz_config')
-    rviz_node = Node(
-        package='rviz2',
-        executable='rviz2',
-        name='rviz2',
-        output='screen',
-        arguments=['-d', rviz_config, '--ros-args', '--log-level', log_level],
-        parameters=[{'use_sim_time': use_sim_time}],
-        condition=IfCondition(rviz),
-    )
-
-    bt_navigator = Node(
-        package='nav2_bt_navigator',
-        executable='bt_navigator',
-        name='bt_navigator',
-        output='screen',
-        arguments=['--ros-args', '--log-level', log_level],
-        parameters=[configured_params],
-        remappings=[('/tf', '/tf_nav')],
-    )
-    nav2_starter = Node(
-        package='pepper_navigation',
-        executable='wait_for_map_then_start.py',
-        name='wait_for_map_then_start',
-        output='screen',
-        arguments=['--ros-args', '--log-level', log_level],
-        parameters=[{'use_sim_time': use_sim_time,
-                     'target_frame': 'map',
-                     'source_frame': 'base_footprint'}],
-    )
-
-    # One /localization_recover entry point, identical across all three nav
-    # profiles, so recovering does not depend on remembering which backend is
-    # up. Here it forwards to fastlio_localization's /relocalize.
-    localization_recovery = Node(
-        package='pepper_navigation',
-        executable='localization_recovery.py',
-        name='localization_recovery',
-        output='screen',
-        arguments=['--ros-args', '--log-level', log_level],
-        parameters=[{'use_sim_time': use_sim_time, 'backend': 'fastloc'}],
-    )
-
-    # Consumes fastlio_localization's own health status and holds navigation
-    # while it says it is lost. Only wired into this profile: amcl and rtabmap
-    # publish no comparable signal, so there is nothing for it to watch there.
-    #
-    # call_recovery TRUE: on LOST, stop the robot and then ask for a re-search.
-    #
-    # This replaces fastlio_localization's own auto_relocalize, which was
-    # REMOVED -- it re-armed while the robot kept driving, and the next
-    # handover carried the velocity from that unconstrained window in at full
-    # confidence, so attempts compounded instead of converging. Recovering
-    # from HERE is not the same thing: cancel_goals fires first, so the robot
-    # is stopped before the search restarts, and it fires once per LOST
-    # episode rather than every few seconds.
-    #
-    # treat_warn_as_lost stays at its default FALSE, and that is load-bearing.
-    # The localizer reports WARN while it has never yet localized and ERROR
-    # once it has lost a lock it previously held. Only ERROR counting as lost
-    # gives both halves: navigation is held for the whole re-arm (the node
-    # keeps reporting ERROR until the new lock lands), while startup does NOT
-    # fire a recovery call into the initial search that is already running.
-    #
-    # Recovery is still "stop and try once", not a guarantee: /relocalize
-    # re-runs the same ScanContext search, and in self-similar geometry it can
-    # re-acquire the same wrong place.
-    localization_watchdog = Node(
-        package='pepper_navigation',
-        executable='localization_watchdog.py',
-        name='localization_watchdog',
-        output='screen',
-        arguments=['--ros-args', '--log-level', log_level],
-        condition=IfCondition(LaunchConfiguration('watchdog')),
-        parameters=[{
-            'use_sim_time': use_sim_time,
-            'status_name': 'fastlio_localization: pose lock',
-            'lost_duration': 5.0,
-            'cancel_goals': True,
-            'call_recovery': True,
-        }],
-    )
-
-    lifecycle_manager = Node(
-        package='nav2_lifecycle_manager',
-        executable='lifecycle_manager',
-        name='lifecycle_manager_navigation',
-        output='screen',
-        arguments=['--ros-args', '--log-level', log_level],
-        parameters=[{
-            'use_sim_time': use_sim_time,
-            # OFF deliberately. local_costmap blocks configuring until a
-            # transform to its global_frame (map) exists, and with this
-            # localizer that frame appears only after ScanContext locks. That
-            # lock waits on the world, not the clock -- enough scan overlap
-            # with the prior map, and init_agree_count estimates agreeing on
-            # where it is -- so the wait is unbounded and autostart would
-            # stall the whole bringup. wait_for_map_then_start
-            # calls STARTUP the moment the frame is up.
-            'autostart': False,
-            'bond_timeout': 4.0,
-            # map_server first so /map is up before the global costmap activates.
-            'node_names': [
-                'map_server',
-                'controller_server',
-                'planner_server',
-                'behavior_server',
-                'bt_navigator',
-                'collision_monitor',
-            ],
-        }],
-    )
-
-    # Nav2 reads /tf_nav, a copy of /tf holding only the navigation edges:
-    # naoqi_driver's joint tree (~4150 transforms/s) saturated the costmap's
-    # TF thread until it stopped updating. See src/tf_nav_relay.cpp. Only
-    # nodes that LISTEN to TF are remapped -- never one that broadcasts it.
-    # odom -> base_footprint from /pepper_odom, only with odom_frame set: in the
-    # default mode the localizer owns base_footprint's parent and a second one
-    # would split the tree.
-    wheel_odom_tf = Node(
-        package='pepper_slam',
-        executable='wheel_odom_tf',
-        name='wheel_odom_tf',
-        output='screen',
-        arguments=['--ros-args', '--log-level', log_level],
-        parameters=[{'use_sim_time': use_sim_time, 'odom_frame': odom_frame}],
-        condition=odom_on,
-    )
-
-    tf_nav_relay = Node(
-        package='pepper_navigation',
-        executable='tf_nav_relay',
-        name='tf_nav_relay',
-        output='screen',
-        parameters=[{'use_sim_time': use_sim_time}],
-    )
+    def make_lifecycle_manager(with_monitor):
+        # OFF deliberately. local_costmap blocks configuring until a transform
+        # to its global_frame (map) exists, and with this localizer that frame
+        # appears only after ScanContext locks. That lock waits on the world,
+        # not the clock -- enough scan overlap with the prior map, and
+        # init_agree_count estimates agreeing on where it is -- so the wait is
+        # unbounded and autostart would stall the whole bringup.
+        # wait_for_map_then_start calls STARTUP the moment the frame is up.
+        # map_server first so /map is up before the global costmap activates.
+        # Exactly one of the two starts, so the name stays unique.
+        return nav2_nodes.lifecycle_manager(
+            use_sim_time,
+            ['map_server', 'controller_server', 'planner_server', 'behavior_server',
+             'bt_navigator'] + (['collision_monitor'] if with_monitor else []),
+            autostart=False, log_level=log_level,
+            condition=IfCondition(cm_on) if with_monitor else UnlessCondition(cm_on))
 
     return LaunchDescription([
+        DeclareLaunchArgument(
+            'voxel_markers', default_value='false',
+            description='Start the voxel-marker converters for the 3D costmap view '
+                        '(nav2_*_voxel.rviz, nav2_amcl.rviz). Off by default: '
+                        'nothing in navigation uses them and they cost CPU.'),
         declare_use_sim_time_cmd,
         declare_sensor_tf_cmd,
         declare_sensor_tf_scope_cmd,
@@ -528,25 +347,37 @@ def generate_launch_description():
         declare_rviz_cmd,
         declare_rviz_config_cmd,
         declare_watchdog_cmd,
+        declare_collision_monitor_cmd,
+        collision_monitor_off_warning,
         declare_odom_frame_cmd,
         declare_log_level_cmd,
         sensor_tf,
         fastloc,
-        map_server,
-        controller_server,
-        planner_server,
-        behavior_server,
-        bt_navigator,
-        points_safety_filter,
-        collision_monitor,
-        local_voxel_markers,
-        global_voxel_markers,
-        rviz_node,
-        lifecycle_manager,
-        nav2_starter,
-        localization_recovery,
-        localization_watchdog,
-        # Last: it reads use_sim_time, declared above.
-        wheel_odom_tf,
-        tf_nav_relay,
+        nav2_nodes.map_server(use_sim_time, map_yaml, log_level),
+        *nav2_nodes.nav2_servers(configured_params, log_level=log_level),
+        nav2_nodes.points_safety_filter(use_sim_time, log_level),
+        nav2_nodes.collision_monitor(configured_params, log_level, IfCondition(cm_on)),
+        # Without the monitor, sensor_guard takes the controller's output.
+        nav2_nodes.sensor_guard(
+            use_sim_time,
+            PythonExpression(["'cmd_vel_safe' if '", cm_on, is_true, " else 'cmd_vel_raw'"]),
+            log_level),
+        # The 3D view's LOCAL grid covers the RealSense cone only: the L2 is
+        # on a 2D ObstacleLayer beside it, which publishes no voxels.
+        *nav2_nodes.voxel_markers(
+            use_sim_time, log_level, IfCondition(LaunchConfiguration('voxel_markers'))),
+        nav2_nodes.rviz(use_sim_time, LaunchConfiguration('rviz_config'),
+                        IfCondition(rviz), log_level),
+        make_lifecycle_manager(True),
+        make_lifecycle_manager(False),
+        nav2_nodes.wait_for_map_then_start(use_sim_time, log_level),
+        # Here it forwards to fastlio_localization's /relocalize.
+        nav2_nodes.localization_recovery(use_sim_time, 'fastloc', log_level),
+        # The configuration file's status names are fastloc's: the pose lock,
+        # the map -> odom gate, and sensor_guard's sensor liveness.
+        nav2_nodes.localization_watchdog(
+            use_sim_time, IfCondition(LaunchConfiguration('watchdog')),
+            log_level=log_level),
+        nav2_nodes.wheel_odom_tf(use_sim_time, odom_frame, odom_on, log_level),
+        nav2_nodes.tf_nav_relay(use_sim_time),
     ])

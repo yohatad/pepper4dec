@@ -79,3 +79,6 @@ log/
 # this makes the whole directory ignored regardless of whether pytest's own
 # file is present.
 .pytest_cache/
+
+# Claude Code personal settings (the shared .claude/settings.json is committed)
+.claude/settings.local.json

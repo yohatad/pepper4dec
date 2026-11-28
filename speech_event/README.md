@@ -50,7 +50,7 @@ Configuration is managed via `config/speech_event_configuration.yaml`:
 
 | Parameter | Description | Default |
 |-----------|-------------|---------|
-| `microphone_topic` | ROS topic publishing `naoqi_bridge_msgs/AudioBuffer` | `/naoqi_driver/audio` |
+| `microphone_topic` | ROS topic publishing `naoqi_bridge_msgs/AudioBuffer` | `/audio` |
 | `sample_rate` | Target sample rate for VAD/ASR (Hz) | `16000` |
 | `input_sample_rate` | Robot's native microphone sample rate (Hz) | `48000` |
 | `device` | Device for Whisper/CTranslate2 inference (`cuda`/`cpu`) | `cuda` |
@@ -66,6 +66,7 @@ Configuration is managed via `config/speech_event_configuration.yaml`:
 | `intensity_threshold` | RMS amplitude gate; quiet audio is skipped before VAD | `0.001` |
 | `transcription_timeout_s` | Timeout waiting for a transcription result (s) | `5.0` |
 | `action_server` | Enable action server mode (`false` = continuous, publishes to `/speech_event/text`) | `true` |
+| `verbose_mode` | Log VAD start/end and Whisper timing for every segment (both nodes; `sound_localization`: every direction) | `false` |
 | `vad_always_active` | Keep VAD running (publishing `/speech_event/vad_speech_prob`) even with no active goal, enabling barge-in monitoring during TTS playback | `true` |
 | `noise_cleaning_enabled` | Enable post-VAD noise reduction before ASR | `false` |
 | `noise_profile_path` | Path to a `.npy` mean-magnitude-spectrum file recorded at 16 kHz; leave empty for online-only estimation | `"data/noise_profile.npy"` |
@@ -87,12 +88,15 @@ ros2 run speech_event speech_event --ros-args -p action_server:=false
 ### Optional Nodes
 
 ```bash
-# Audio recorder (for debugging/data collection)
+# Audio recorder (for debugging/data collection), on its own or with the launch
 ros2 run speech_event speech_event_recorder
+ros2 launch speech_event speech_event.launch.py record_audio:=true
 
 # Sound-source localization (requires 4-mic array)
 ros2 run speech_event speech_event_localization
 ```
+
+The recorder is off unless asked for: `speech_event.launch.py` (and `dec_system.launch.py`) start it only with `record_audio:=true`. It writes the raw 4-microphone stream, about 1.4 GB an hour, to `~/.ros/speech_event/pepper_audio_<YYYYmmdd-HHMMSS>_48000Hz_4ch.wav`, and stops after `max_seconds` (1 hour in the shipped configuration; `0` = until Ctrl-C) or at the 4 GB WAV limit. Set `output_base` in the `audio_recorder` block of the configuration to write elsewhere.
 
 ## 🖥️ ROS Interface
 
@@ -100,7 +104,7 @@ ros2 run speech_event speech_event_localization
 
 | Topic | Type | Description |
 |-------|------|-------------|
-| `/naoqi_driver/audio` | `naoqi_bridge_msgs/AudioBuffer` | Raw multi-channel audio from robot microphone (48 kHz, 4 channels) |
+| `/audio` | `naoqi_bridge_msgs/AudioBuffer` | Raw multi-channel audio from robot microphone (48 kHz, 4 channels) |
 
 ### Published Topics
 
@@ -199,7 +203,7 @@ speech_event/
 
 ```mermaid
 flowchart TD
-    A["/naoqi_driver/audio"] --> B["Resample to 16 kHz mono"]
+    A["/audio"] --> B["Resample to 16 kHz mono"]
     B --> C{"Silero VAD"}
     C -- "per-frame probability" --> D(["/speech_event/vad_speech_prob"])
     C -- "speech segment detected" --> E["Speech Segment Buffer"]
@@ -229,7 +233,7 @@ flowchart TD
 | Transition | What happens |
 |---|---|
 | `configure` | Load Silero VAD + Whisper models, construct `SpeechDenoiser`, create publishers, `set_enabled` service, and action server |
-| `activate` | Activate publishers, subscribe to `/naoqi_driver/audio` |
+| `activate` | Activate publishers, subscribe to `/audio` |
 | `deactivate` | Destroy the audio subscription, deactivate publishers |
 | `cleanup` | Destroy publishers/service/action server, release Whisper/Silero/denoiser instances |
 | `shutdown` | Log shutdown and exit (reachable from any state) |
@@ -242,7 +246,7 @@ colcon test --packages-select speech_event
 colcon test-result --verbose
 ```
 
-Besides the linters, this runs unit tests for the denoiser (bandpass, fan detection, harmonic notches) and the localization angle helpers.
+Besides the linters, this runs unit tests for the denoiser (bandpass, fan detection, harmonic notches), the localization angle helpers, and the recorder's output path and recording limit.
 
 ## 💡 Support
 

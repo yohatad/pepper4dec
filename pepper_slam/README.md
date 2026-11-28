@@ -9,14 +9,14 @@
 Mapping, odometry and localization bringup for the Pepper sensor rig: a
 Unitree L2 lidar (`/points`, `/imu/data`) and a RealSense (RGB, aligned depth,
 IMU). The package ships launch files, parameters and a few rclpy helper nodes;
-the estimators themselves (FAST-LIO, Point-LIO, RTAB-Map) are upstream
+the estimators themselves (FAST-LIO, Point-LIO) are upstream
 packages launched by name, so nothing here compiles.
 
 ## ✨ Key Features
 - **ROS2 Native**: Built for ROS2 Humble
 - **LIO odometry**: FAST-LIO or Point-LIO on the Unitree L2, bridged to a gravity-levelled `odom`
 - **Divergence guard**: optionally rejects LIO poses the base cannot physically produce
-- **Mapping**: FAST-LIO odometry with RTAB-Map loop closure
+- **Mapping**: FAST-LIO odometry with pose-graph (`fastlio_lc_pgo`) loop closure
 - **Prior-map localization**: standalone FAST-LIO and Point-LIO localizers for testing outside Nav2
 - **Sensor rig TF**: one static `base_footprint -> l2lidar_frame -> camera` chain shared by every launch file
 
@@ -24,7 +24,8 @@ packages launched by name, so nothing here compiles.
 
 - **ROS 2 Humble**
 - **`fast_lio`** and/or **`point_lio`** built in the same workspace
-- **`rtabmap_ros`** for the RTAB-Map mapping and localization paths
+- **`fastlio_lc_pgo`** built in the same workspace, for mapping with loop
+  closure
 - **Unitree L2 lidar** via `l2lidar_node`, and the RealSense via
   `realsense2_camera`. Neither is started by this package:
   `ros2 launch dec_launch dec_robot.launch.py` brings both up
@@ -32,17 +33,13 @@ packages launched by name, so nothing here compiles.
 ## 🛠️ Installation
 
 ```bash
-sudo apt install \
-  ros-humble-rtabmap-ros \
-  ros-humble-imu-filter-madgwick
-
 cd ~/ros2_ws
 colcon build --packages-select pepper_slam
 source install/setup.bash
 ```
 
-`fast_lio` and `point_lio` are source packages: build them in the same
-workspace first (see Prerequisites).
+`fast_lio`, `point_lio` and `fastlio_lc_pgo` are source packages: build them
+in the same workspace first (see Prerequisites).
 
 ## 🚀 Running
 
@@ -82,27 +79,32 @@ which lacks the rig TF and hangs with no error. There is no loop closure: use
 the mapping path below for a map worth keeping.
 
 - `bridge_level_frame` (default `true`): publishes a gravity-levelled `odom`
-  above the estimator's tilted `lio_init`. Set it `false` whenever RTAB-Map,
-  PGO or AMCL owns `odom`'s parent, or `odom` gets two parents.
+  above the estimator's tilted `lio_init`. Set it `false` whenever PGO or
+  AMCL owns `odom`'s parent, or `odom` gets two parents.
 - `guard_enable` (default `false`): rejects poses implying motion the base
   cannot perform, carries the pose on wheel odometry meanwhile, and publishes
   `/localization/wheel_trust_scale` and `/diagnostics`. Thresholds are in
-  `lio_odom_guard.py`. `pointlio_odometry.launch.py` does not forward it; set
+  `pepper_slam_configuration.yaml`. `pointlio_odometry.launch.py` does not forward it; set
   it on the bridge node there.
 
 ### Mapping
 
-The validated configuration is FAST-LIO odometry with RTAB-Map loop closure,
-run from a bag:
+Mapping is FAST-LIO odometry with pose-graph loop closure (radius search,
+ICP-verified, optimized in GTSAM), in `fastlio_lc_pgo`. From a bag:
 
 ```bash
-ros2 launch pepper_slam rtabmap_fastlio_bag.launch.py
-ros2 launch pepper_slam rtabmap_fastlio_bag.launch.py rgbd:=true   # colour the map from the depth camera
+ros2 launch pepper_slam fastlio_lc_bag.launch.py save_directory:=~/Lidar/run_l2_lc/pgo_output/
 ```
 
-Keep `rgbd:=false` for maps Nav2 will use: with it on, camera points are
-folded into the 2D grid too. `rtabmap_base.launch.py` is the underlying
-bringup (`localization:=true` to stop mapping, `rviz:=true` for RViz).
+`save_directory` is required (no default). When the bag finishes, write the
+map with `ros2 service call /pgo_batch_optimize std_srvs/srv/Trigger`; see
+`fastlio_lc_pgo`'s own README for the full option list. The same run also
+builds the 2D occupancy grid on `/projected_map` (octomap).
+
+RTAB-Map was the earlier mapping backend and has been removed: its
+appearance-based loop closure needs RTAB-Map's own visual odometry to own
+the pose, which is incompatible with using FAST-LIO, and every configuration
+tried produced worse maps than the pose-graph path.
 
 ### Localization against a prior map
 
@@ -119,17 +121,16 @@ when replaying a bag with `--clock`.
 
 ### Recording bags
 
-**Record `/tf_static` with the QoS override, or you will lose it:**
-
 ```bash
-ros2 bag record -a \
-  --qos-profile-overrides-path $(ros2 pkg prefix --share pepper_slam)/config/record_qos.yaml \
-  -o my_bag
+ros2 bag record -a -o my_bag
 ```
 
-`/tf_static` is published once and latched, and the recorder only catches it
-with the override. A bag recorded this way needs no `pepper_sensor_tf` on
-replay. `-a` includes 30 Hz colour; name topics explicitly for long sessions.
+`/tf_static` is published once and latched; `ros2 bag record` subscribes to it
+latched as well (it matches the publishers' QoS), so the bag gets the rig
+transforms whether recording starts before the stack or partway through, and
+needs no `pepper_sensor_tf` on replay. Check with `ros2 bag info my_bag`:
+`/tf_static` should have a count above 0. `-a` includes 30 Hz colour; name
+topics explicitly for long sessions.
 
 ### Bag replay
 
@@ -141,8 +142,6 @@ the `bag_test/` prefix fails with "not found".
 |---|---|
 | `fastlio_odometry_bag` / `pointlio_odometry_bag` | `fastlio_odometry` / `pointlio_odometry` |
 | `fastlio_lc_bag` / `pointlio_lc_bag` | `fastlio_lc_pgo`'s `fastlio_lc_l2` / `pointlio_lc_l2` |
-| `rtabmap_*_bag` | `rtabmap_base` plus a LIO |
-| `odom_compare_bag` | FAST-LIO against the bag's wheel odometry, side by side in RViz |
 
 Localization and navigation need no wrapper; they take `use_sim_time`
 directly.
@@ -156,12 +155,16 @@ ros2 bag play <bag> --clock --read-ahead-queue-size 2000
 - **Replay `/tf`:** it carries Pepper's body chain, including the head-camera
   frames. Older bags may also carry a wheel-odometry `odom -> base_footprint`
   edge that fights the bridge; check with `view_frames` before trusting one.
-- **Rig transforms:** every wrapper defaults `publisher:=none`, which suits
-  bags recorded with `record_qos.yaml`. For `slam_recording*` and
-  `slam_bench_run*` (no `/tf_static`), pass `publisher:=urdf scope:=all`.
-- **IMU:** the wrappers use the RealSense IMU. To try the L2's own, pass both
-  `config_file:=l2.yaml` and `lidar_imu_frame:=l2lidar_frame_imu`; with only
-  the first, `odom -> base_footprint` never closes.
+- **Rig transforms:** every wrapper defaults `publisher:=urdf scope:=all`
+  and republishes the whole rig, so any bag replays, with or without
+  `/tf_static`. A bag's own copy sits at t=0, so `--start-offset` skips it.
+  Pass `publisher:=none` only to replay a bag's recorded rig, from the start.
+- **IMU:** the wrappers use the RealSense IMU, and that is now the only
+  option: `l2.yaml`, which drove the estimator from the L2's own IMU, was
+  removed after it diverged on `slam_20260823_aligned` (map overlap 1.00 ->
+  0.29, health warnings that the estimate was diverging). It also needed
+  `lidar_imu_frame:=l2lidar_frame_imu` passed alongside it, or
+  `odom -> base_footprint` never closed.
 - **Arguments:** `--show-args` lists every argument in the include tree, far
   more than a file honours; read the "ARGUMENTS THIS FILE HONOURS" block in its
   header instead.
@@ -175,19 +178,39 @@ ros2 bag play <bag> --clock --read-ahead-queue-size 2000
 | `pepper_odom` | `naoqi_driver2` | wheel odometry; deliberately **not** named `odom` |
 | `lio_init` | FAST-LIO / Point-LIO | the estimator's world frame, tilted by the sensor mount |
 | `odom` | `lio_odom_bridge` | gravity-levelled parent of `lio_init`; Z-up |
-| `map` | RTAB-Map or the PGO bridge | whichever layer owns the loop-closure correction |
+| `map` | the PGO bridge or AMCL | whichever layer owns the loop-closure correction |
 | `map` | `fastlio_localization` / `pointlio_localization` | publishes `map -> base_footprint` directly, with no `odom` edge |
 
-Only one node may publish a frame's parent. RTAB-Map anchors on `odom`, not
-the tilted `lio_init`. `FRAMES.md` has the full frame contract.
+Only one node may publish a frame's parent. `FRAMES.md` has the full frame
+contract.
+
+## ⚙️ Configuration
+
+Every node reads its parameters from `config/pepper_slam_configuration.yaml`,
+one section per node name (`lio_odom_bridge`, `pgo_map_odom_bridge`,
+`points_safety_filter`, `points_costmap_filter`, `wheel_odom_tf`), like the
+other pepper4dec packages' configuration files. The launch files add only `use_sim_time` and
+the body frame the bridges must share with the estimator (`lidar_imu_frame`,
+read from the estimator's config, so it is never in these files). A launch
+argument such as `guard_enable:=true` overrides the file for that launch only;
+left empty, the file's value stands.
+
+The estimators' own configurations are `fast_lio`'s
+`config/l2_rsimu.yaml` and `point_lio`'s `config/l2lidar_rsimu.yaml`.
+
+The rig's geometry and its calibration notes live in `urdf/sensor_rig.xacro`,
+which `pepper_sensor_tf.launch.py` publishes. Three values elsewhere are
+derived from it by hand: the `extrinsic_R` / `extrinsic_T` in both estimator
+configs and `sc_lidar_height` in `fastlio_lc_pgo`'s `fastlio_lc_l2.launch.py`.
+After a recalibration, update them too; `test_rig_consistency.py` fails until
+they agree.
 
 ## 📁 Package Structure
 
 ```
 pepper_slam/
 ├── config/
-│   ├── record_qos.yaml                 # /tf_static QoS override for ros2 bag record
-│   └── sensor_tf.yaml                  # rig transform values; provenance in the header
+│   └── pepper_slam_configuration.yaml  # every node's parameters, one section per node
 ├── launch/
 │   ├── pepper_sensor_tf.launch.py      # static rig TF, nested by everything else
 │   ├── fastlio_odometry.launch.py      # FAST-LIO odometry + bridge
@@ -195,32 +218,27 @@ pepper_slam/
 │   ├── lio_odom_bridge.launch.py       # the bridge alone, for an estimator started elsewhere
 │   ├── fastlio_localization.launch.py  # standalone prior-map localization
 │   ├── pointlio_localization.launch.py # same, for Point-LIO
-│   ├── rtabmap_base.launch.py          # RTAB-Map bringup (vendored upstream; excluded from flake8)
 │   ├── view_rig.launch.py              # sensor rig visualization from the URDF
 │   └── bag_test/                       # bag-replay wrappers (see Bag replay)
 ├── rviz/                               # configs for the mapping, replay and rig-view launches
-├── scripts/
-│   ├── lio_odom_bridge.py              # odom -> base_footprint from the LIO pose; levels lio_init once
-│   ├── lio_odom_guard.py               # divergence gate; a module imported by the bridge
-│   ├── pgo_map_odom_bridge.py          # map -> odom from a pose-graph-optimized trajectory
-│   ├── cloud_to_odom_frame.py          # re-expresses a cloud in the odom frame
-│   ├── check_frame_contract.py         # asserts the LIO frame contract, whichever backend runs
-│   ├── odom_compare.py                 # side-by-side odometry comparison
-│   └── static_tf_publisher.py          # a whole static TF chain from one node
-├── src/
-│   ├── cloud_range_filter.cpp          # range / outlier / ground filters; feeds Nav2's /points_safety and /points_costmap
-│   ├── cloud_filters.cpp               # those filters, ROS-free (include/pepper_slam/cloud_filters.h)
-│   └── wheel_odom_tf.cpp               # odom -> base_footprint from /pepper_odom, for the loc stacks
+├── src/                                # one executable per node
+│   ├── cloud_range_filter.cpp          # range / outlier / ground filters; feeds Nav2's /points_safety and /points_costmap, and octomap's grid while mapping
+│   ├── lio_odom_bridge.cpp             # odom -> base_footprint from the LIO pose; levels lio_init once
+│   ├── pgo_map_odom_bridge.cpp         # map -> odom from a pose-graph-optimized trajectory
+│   ├── wheel_odom_tf.cpp               # odom -> base_footprint from /pepper_odom, for the loc stacks
+│   └── lib/                            # pepper_slam_lib: ROS-free code the nodes share (headers in include/pepper_slam/)
+│       ├── cloud_filters.cpp           # cloud_range_filter's filters
+│       ├── lio_odom_guard.cpp          # lio_odom_bridge's divergence gate
+│       └── transform_utils.cpp         # pose conversions and levelling shared by the two bridges
 ├── test/                               # pytest suites, resolve_launch.py and its baselines
-├── urdf/                               # the L2 + D435i rig xacro, alone and on Pepper's body
+├── urdf/                               # the L2 + D435i rig xacro (the calibration), alone and on Pepper's body
 ├── FRAMES.md                           # the frame contract in full
 ├── CMakeLists.txt
 ├── package.xml
 └── README.md
 ```
 
-Saved maps live in `pepper_navigation/`, which uses them; RTAB-Map `.db` files
-go to `~/.ros/`.
+Saved maps live in `pepper_navigation/`, which uses them.
 
 ## 🧪 Testing
 
@@ -231,8 +249,13 @@ colcon test-result --verbose
 ```
 
 Besides the linters, this runs `test_leveling_frame_contract.py` (skipped when
-the LIO packages are not built), `test_lio_odom_guard.py` and
-`test_cloud_filters` (the `cloud_range_filter` filters on synthetic clouds).
+the LIO packages are not built), `test_lio_odom_guard` (the divergence guard),
+`test_cloud_filters` (the `cloud_range_filter` filters on synthetic clouds),
+`test_rig_consistency.py` (the rig URDF's `scope` split, and the values derived
+from it in the estimator configs and `fastlio_lc_pgo`; those cases skip when the
+packages are not in the workspace) and `test_frame_contract_bag.py` (the frame contract on the
+benchmark bag through FAST-LIO and the bridge; skipped without the bag or
+`fast_lio`).
 
 **Refactoring a launch file:** `test/resolve_launch.py` resolves one to the
 nodes, parameters and remappings it will start. Compare against the snapshots

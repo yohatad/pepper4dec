@@ -202,9 +202,9 @@ local_costmap:
         plugin: "nav2_costmap_2d::InflationLayer"
         cost_scaling_factor: 4.0
         # Must exceed the inscribed radius: robot_radius 0.25 + Nav2's default
-        # 0.01 m footprint_padding, as a 16-gon, is 0.255 m. 0.40 leaves ~14 cm:
+        # 0.01 m footprint_padding, as a 16-gon, is 0.255 m. 0.35 leaves ~9.5 cm:
         # MPPI's CostCritic steers on this gradient, and ~4 cm was too thin.
-        inflation_radius: 0.40
+        inflation_radius: 0.35
       voxel_layer:
         plugin: "nav2_costmap_2d::VoxelLayer"
         enabled: True
@@ -346,32 +346,49 @@ collision_monitor:
   ros__parameters:
     use_sim_time: False
     base_frame_id: "base_footprint"
-    # map: this stack has no odom frame, and with the lookup failing the
-    # monitor published no polygons at all. base_shift_correction only needs a
-    # frame continuous over ~0.1 s, which map is here (2.1 cm median step).
+    # Default mode: map is continuous here (2.1 cm median step) and "odom"
+    # made the lookup fail. Odom mode rewrites this from the launch file.
     odom_frame_id: "map"
     cmd_vel_in_topic: "cmd_vel_raw"
-    cmd_vel_out_topic: "cmd_vel"
-    state_topic: "collision_monitor_state"
+    cmd_vel_out_topic: "cmd_vel_safe"   # sensor_guard -> cmd_vel; it stops translation when /points_safety goes silent
+    # No state_topic: Humble's collision_monitor does not declare it and
+    # never publishes the state. Read the verdict off cmd_vel instead.
     transform_tolerance: 0.2
     source_timeout: 1.0
-    base_shift_correction: True
+    # False: with True every scan also needs base_footprint's DYNAMIC parent
+    # (odom_frame_id) at the scan stamp; when that edge goes stale Humble
+    # ignores the cloud and passes cmd_vel through at full speed (test 1a,
+    # 2026-10-19: localizer edge stopped -> 0.35 m/s with an obstacle in the
+    # stop wedge). False needs only the static sensor TF and held the stop.
+    # Cost: no motion compensation for scan age (~3.5 cm at 0.35 m/s, 0.1 s).
+    base_shift_correction: False
     stop_pub_timeout: 2.0
     polygons: ["PolygonStop", "PolygonSlow"]
     PolygonStop:
-      type: "circle"
-      radius: 0.40          # hard stop inside this radius of base_footprint
+      # Wedge, not a circle: 0.40 m ahead covers body + braking + latency at
+      # vx_max 0.35; the sides clear the 0.255 m inscribed radius by ~5 cm.
+      # Needs cloud_range_filter's self_cut_range 0.40, or Pepper's own shell
+      # sits inside it (MEASURED whole bag: 73% of scans would trigger, 6.6% with it).
+      type: "polygon"
+      points: [0.40, 0.26, 0.40, -0.26, 0.26, -0.31, -0.26, -0.31, -0.26, 0.31, 0.26, 0.31]
       action_type: "stop"
-      max_points: 3         # trigger when > this many points fall inside
+      # trigger when > this many points fall inside. 10, was 3: the L2 puts
+      # 2-8 ghost points per scan along its line of sight, at its own
+      # height, in front of anything ahead -- a box at 0.635 m STOPped on 25%
+      # of scans at 3. Real objects in the stop wedge give 50-2000 pts/scan
+      # (box 0.315-0.475 m, live 2026-10-19); empty scene max 1-2.
+      max_points: 10
       visualize: True
       polygon_pub_topic: "polygon_stop"
       enabled: True
     PolygonSlow:
-      type: "circle"
-      radius: 0.80          # slow to slowdown_ratio inside this radius
+      # Longer ahead, tighter at the sides than a 0.80 m circle, which slowed
+      # the robot in 83% of corridor scans.
+      type: "polygon"
+      points: [0.90, 0.30, 0.90, -0.30, 0.55, -0.45, -0.35, -0.45, -0.35, 0.45, 0.55, 0.45]
       action_type: "slowdown"
       slowdown_ratio: 0.3
-      max_points: 3
+      max_points: 10
       visualize: True
       polygon_pub_topic: "polygon_slowdown"
       enabled: True

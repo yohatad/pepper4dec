@@ -2,7 +2,7 @@
 """The docking configuration must describe one consistent physical setup.
 
 The numbers that make a dock work are spread over docking.yaml, docks.yaml,
-the sensor mount (pepper_slam's sensor_tf.yaml) and the launch file, and a
+the sensor mount (pepper_slam's urdf/sensor_rig.xacro) and the launch file, and a
 mistake in any of them only shows on the robot, as a dock that is never seen
 or a robot that backs into the wrong spot. These tests tie them together:
 
@@ -20,6 +20,7 @@ import importlib.util
 import math
 import os
 import sys
+import xml.etree.ElementTree as ET
 
 from diagnostic_msgs.msg import DiagnosticStatus, KeyValue
 import numpy as np
@@ -50,11 +51,13 @@ STATION_OFFSET = -DOCK['external_detection_translation_x']
 
 
 def lidar_x_in_base():
-    with open(os.path.join(PACKAGE, '..', 'pepper_slam', 'config', 'sensor_tf.yaml')) as f:
-        transforms = yaml.safe_load(f)['transforms']
-    mount = next(t for t in transforms
-                 if t['parent'] == 'base_footprint' and t['child'] == 'l2lidar_frame')
-    return mount['xyz'][0]
+    # The rig URDF is pepper_slam's calibration source of truth; its joint
+    # origins are literal numbers, so plain XML parsing is enough.
+    rig = ET.parse(os.path.join(PACKAGE, '..', 'pepper_slam', 'urdf', 'sensor_rig.xacro'))
+    mount = next(j for j in rig.getroot().iter('joint')
+                 if j.find('parent').get('link') == 'base_footprint'
+                 and j.find('child').get('link') == 'l2lidar_frame')
+    return float(mount.find('origin').get('xyz').split()[0])
 
 
 def staging_pose(dock=Pose2D(0.0, 0.0, 0.0)):

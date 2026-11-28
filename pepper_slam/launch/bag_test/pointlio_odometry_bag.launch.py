@@ -14,13 +14,15 @@ Launch arguments::
   config_file         l2lidar_rsimu.yaml = RealSense IMU (default) |
                       l2lidar_node.yaml = the L2's own
   rviz                open RViz
-  publisher           none (DEFAULT HERE) = publish no rig transforms, for
-                      a bag that carries its own /tf_static. Pass urdf
-                      (with scope:=all) for a legacy bag that does not.
+  publisher           urdf (default) = republish the rig from the URDF |
+                      none = rely on the bag's own /tf_static (only when
+                      playing from the start, with no --start-offset)
+  scope               all (default here) = include the RealSense-internal
+                      edges, which a bag replay needs | mount
   flatten_base_frame  zero the leveled z/roll/pitch (default true)
   use_sim_time        FORCED true here; do not pass it
 
-See README.md in this directory for the shared replay gotchas.
+"Bag replay" in the package README covers the shared replay gotchas.
 
 Author: Yohannes Tadesse Haile
 Affiliation: Carnegie Mellon University Africa
@@ -58,15 +60,16 @@ def generate_launch_description():
                     'for A/B only (utils/L2_IMU/REPORT.md).')
     declare_rviz_cmd = DeclareLaunchArgument('rviz', default_value='true')
 
-    # 'none': the bag carries its own /tf_static, and a second latched publisher
-    # duplicates the rig edges -- whichever lands last silently wins. Keep it
+    # 'urdf' with scope 'all' (below): the whole rig is republished even when
+    # the bag carries it, because --start-offset skips the bag's copy. Pass
+    # 'none' to replay a bag's own /tf_static from the start instead. Keep it
     # DECLARED, not forwarded, or a launch_arguments entry shadows the command
-    # line and makes publisher:=urdf a silent no-op.
+    # line and makes publisher:=none a silent no-op.
     declare_publisher_cmd = DeclareLaunchArgument(
         'publisher', default_value='urdf',
         description="pepper_sensor_tf publisher: 'urdf' (default) publishes the "
-                    "rig and gives RViz a RobotModel; 'yaml' the same geometry "
-                    "without the model; 'none' relies on the bag's /tf_static.")
+                    "rig and gives RViz a RobotModel; 'none' relies on the "
+                    "bag's /tf_static.")
     # 'all', not 'mount'. The bag DOES carry these edges -- but all of its
     # /tf_static messages sit at t=0.000 s, so `ros2 bag play --start-offset N`
     # skips them entirely and nothing publishes the rig. base_footprint and
@@ -75,7 +78,7 @@ def generate_launch_description():
     #
     # Publishing them here regardless is safe: MEASURED against this bag's own
     # /tf_static, the two agree to 4.8e-7 over all 10 shared edges (float32
-    # rounding), because both derive from config/sensor_tf.yaml. Duplicate
+    # rounding), because both come from the same rig calibration. Duplicate
     # publishers of IDENTICAL geometry are redundant, not harmful.
     #
     # Live is the opposite case and wants 'mount': there the RealSense driver

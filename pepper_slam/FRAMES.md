@@ -8,7 +8,7 @@ here rather than re-deriving the story.
 | frame | what it is | use it for |
 |---|---|---|
 | `map` | fixed world reference, **gravity-aligned, floor-referenced** | goals, global costmap, prior maps |
-| `odom` | continuous dead reckoning, **gravity-aligned, floor-referenced** | local costmap, collision monitor, AMCL/RTAB-Map odom frame |
+| `odom` | continuous dead reckoning, **gravity-aligned, floor-referenced** | local costmap, collision monitor, AMCL odom frame |
 | `lio_init` | the **LIO's own** world frame -- tilted ~90 deg by the sensor mount | nothing. Private to the backend. |
 | `pgo_init` | **PGO's own** world frame -- same tilt | nothing. Private to `pgo_node`. |
 | `base_footprint` | the robot, on the ground | -- |
@@ -107,14 +107,14 @@ the edge the bridge publishes. A lookup of `odom -> base_footprint` traverses
 
 | edge | kind | published by | meaning |
 |---|---|---|---|
-| `l2lidar_frame -> l2lidar_frame_imu` | static | `static_tf_publisher` | IMU's position inside the lidar housing (17 mm, no rotation) |
-| `base_footprint -> l2lidar_frame` | static | `static_tf_publisher` | **the mount calibration** |
+| `l2lidar_frame -> l2lidar_frame_imu` | static | `pepper_sensor_tf` | IMU's position inside the lidar housing (17 mm, no rotation) |
+| `base_footprint -> l2lidar_frame` | static | `pepper_sensor_tf` | **the mount calibration** |
 | `lio_init -> base_footprint` | dynamic ~11 Hz | `lio_odom_bridge` | **the odometry** -- continuous, drifts, never corrected |
-| `map -> lio_init` | dynamic, jumps | AMCL / RTAB-Map | **the correction** -- discontinuous, does not drift |
+| `map -> lio_init` | dynamic, jumps | AMCL | **the correction** -- discontinuous, does not drift |
 | `map -> base_footprint` | dynamic, scan rate | `fastlio_localization`, `pointlio_localization` (default) | pose and correction in one: the map is inside the filter, so there is no separate correction edge |
 | `map -> odom` | dynamic, scan rate, gated | `fastlio_localization`, `pointlio_localization` (`odom_frame:=odom`) | the filter pose with wheel odometry composed out |
 | `odom -> base_footprint` | dynamic, 50 Hz | `wheel_odom_tf` (loc stacks, `odom_frame:=odom` only) | wheel odometry, planar |
-| `odom <-> lio_init` | static, one-time | `lio_odom_bridge` | **the leveling** (0.2571 m, from calibration) |
+| `odom <-> lio_init` | static, one-time | `lio_odom_bridge` | **the leveling** (0.3139 m with the RealSense IMU, from calibration) |
 | `map -> pgo_init` | static, one-time | `pgo_map_odom_bridge` | the leveling, map side |
 
 Measured on the July_22 bag over 35 s: `lio_init -> base_footprint` moved in
@@ -125,7 +125,10 @@ which is why local consumers read the odom side and global ones read `map`.
 ## Where the leveling comes from
 
 `level_source: calibration` (default) reads it off the rigid mount:
-`R_level = R_base_imu`, floor offset `= t_base_imu.z = 0.2571 m`. Exact,
+`R_level = R_base_imu`, floor offset `= t_base_imu.z`: 0.3139 m for the
+RealSense IMU (`camera_imu_optical_frame`) every config now uses; it was
+0.2571 m for the L2's own IMU (`l2lidar_frame_imu`) before `l2.yaml` was
+removed. Exact,
 identical on every backend and every run, and available before any odometry
 arrives.
 
@@ -163,15 +166,21 @@ and cannot separate floor from ceiling at all.
 
 ## Verifying
 
+`colcon test --packages-select pepper_slam` runs this on the benchmark bag
+through FAST-LIO and `lio_odom_bridge` (`test/test_frame_contract_bag.py`). The
+checker is a test executable, so against a live system, whichever backend runs:
+
 ```bash
-ros2 run pepper_slam check_frame_contract.py
-ros2 run pepper_slam check_frame_contract.py --ros-args -p level_frame:=map
+build/pepper_slam/check_frame_contract
+build/pepper_slam/check_frame_contract --ros-args -p level_frame:=map
 ```
 
-Asserts the leveling offset equals the calibration prediction (0.2571 m),
+It asserts the leveling offset equals the calibration prediction (`t_base_imu.z`,
+read from TF: 0.3139 m by default),
 `base_footprint` roll/pitch are small, and the floor plane sits at z ~= 0.
 
-Measured after the rename (2026-08-02), July_22 bag:
+Measured after the rename (2026-08-02), July_22 bag, when the estimators still
+ran on the L2 IMU (hence the 0.2571 m offset):
 
 | stack | offset | roll/pitch | floor z | verified live |
 |---|---|---|---|---|
@@ -181,22 +190,11 @@ Measured after the rename (2026-08-02), July_22 bag:
 | PGO (FAST-LIO) | -- | robot upright ~4 deg in `map` | -- | yes |
 | FAST-LIO localization † | -- | robot upright 3.69 deg in `map` | -- | yes |
 | Point-LIO localization † | -- | robot upright 2.68 deg in `map` | -- | yes |
-| RTAB-Map localization | -- | -- | -- | **blocked** |
 
 † Measured against the old `lio_localization` stack, which has since been
 removed. The numbers stand as a record of the leveling at that date, but they
 are **not** a verification of today's `fastlio_localization`, which reaches
 `map` by a different path (no `lio_init`, no `odom`).
-
-RTAB-Map localization is **blocked, not skipped**: its default database
-`~/.ros/rtabmap_fastlio_refined.db` does not exist, and the only `.db` present
-(`rtabmap_fastlio_bag_test.db`, 106 kB, Jul 22) is far too small to be a map of
-this environment and predates the floor-datum and frame changes. It needs a
-fresh RTAB-Map mapping run before it can be verified. Its configs *were*
-renamed correctly (`nav2_params_rtabmap_loc.yaml` `global_frame: odom`,
-`odom_frame_id: "odom"`; `pepper_nav2_rtabmap_loc.launch.py` `odom_frame_id`),
-and its topic remaps in `rtabmap_base.launch.py` were correctly left as bare
-`odom`.
 
 **KNOWN ISSUE:** the roll/pitch assertion cannot distinguish leveling error from
 LIO attitude drift, so it flags Point-LIO at -3.26 deg against an arbitrary
@@ -214,19 +212,16 @@ accumulates -- not to widen the threshold.
   tree (a second live parent for `base_footprint` would split the tree).
 * **`base_footprint` vs `base_link`** -- REP-105 specifies `base_link`;
   `base_footprint` (ground projection) is convention, not spec.
-* **bare `odom` is also a TOPIC name** in the rtabmap launch files
-  (`("odom", LaunchConfiguration('odom_topic'))`, `default_value='odom'`).
-  Never bulk-rename `odom` across this workspace without excluding those --
-  a blanket `\bodom\b` substitution silently corrupts the remappings.
 
 ## Static TF
 
-The rig's 10 static transforms live in `config/sensor_tf.yaml` and are published
-by a single `static_tf_publisher` node. This was previously 10 separate
-`static_transform_publisher` processes -- one per edge, each a full ROS node
-with its own executor and DDS participant, to publish seven constants. Edit the
-YAML, not the launch file. The node rejects a frame given two parents and warns
-on a non-unit quaternion.
+The rig's 10 static transforms live in `urdf/sensor_rig.xacro`, the
+calibration source of truth, and `pepper_sensor_tf.launch.py` publishes them
+through one `robot_state_publisher` (node `/sensor_rig/pepper_sensor_tf`). With
+`scope:=mount`, the default, it leaves out the seven edges below
+`camera_camera_link`, which the RealSense driver publishes itself. Edit the
+xacro, not the launch file, and update the values derived from it (listed in
+the xacro's header); `test/test_rig_consistency.py` checks them.
 
 ## History
 

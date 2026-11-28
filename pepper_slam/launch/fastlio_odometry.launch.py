@@ -5,8 +5,8 @@ Plain FAST-LIO ODOMETRY on the Pepper L2 rig, with its required static TF.
 ODOMETRY, not SLAM. "mapping" is upstream's word for the ikd-Tree each scan is
 aligned against — there is no loop closure, so revisiting a place after N
 metres of drift lays the same wall down twice, permanently. For a map worth
-keeping use fastlio_lc_pgo's fastlio_lc_l2.launch.py or
-bag_test/rtabmap_fastlio_bag.launch.py. This file is for MEASURING odometry,
+keeping use fastlio_lc_pgo's fastlio_lc_l2.launch.py (bag:
+bag_test/fastlio_lc_bag.launch.py). This file is for MEASURING odometry,
 precisely because nothing here hides the drift.
 
 It exists because fast_lio's own mapping.launch.py is not standalone-usable
@@ -30,28 +30,32 @@ Launch arguments:
     publish_map_identity (default: "true")
         Publish the map -> odom identity transform.
     use_sim_time (default: "false")
-    bridge_level_frame (default: "true")
+    bridge_level_frame (default: "")
         Publish the gravity-leveled odom frame from the bridge.
     config_file (default: "l2_rsimu.yaml")
-        FAST-LIO config (RealSense IMU); l2.yaml uses the L2's own.
+        FAST-LIO config (RealSense IMU), the only L2 config: l2.yaml, which
+        used the L2's own IMU, was removed.
     lidar_imu_frame (default: "camera_imu_optical_frame")
         Body frame matching config_file.
-    flatten_base_frame (default: "true")
+    flatten_base_frame (default: "")
         Clamp z, roll, and pitch to zero. Pass false to see FAST-LIO's own
         drifting estimate.
-    guard_enable (default: "false")
+    guard_enable (default: "")
         Reject LIO poses above a physical speed bound and dead reckon on wheel
         odometry through the gap, rather than republishing a diverged estimate
         onto odom -> base_footprint. Needs wheel_odom_topic flowing.
-    wheel_odom_topic (default: "/pepper_odom")
+    wheel_odom_topic (default: "")
         Wheel odometry the guard dead reckons on. Unused unless guard_enable.
+
+    The four bridge settings above default to "", which keeps the value in
+    config/pepper_slam_configuration.yaml; pass one to override it.
 
 Configuration:
     FAST-LIO's config directory, selected by config_file.
 
 Usage:
     ros2 launch pepper_slam fastlio_odometry.launch.py
-    ros2 bag play <bag> --clock --topics /points /imu/data /tf /tf_static
+    ros2 bag play <bag> --clock --topics /points /camera/imu /tf /tf_static
 
 Author: Yohannes Tadesse Haile
 Affiliation: Carnegie Mellon University Africa
@@ -119,7 +123,7 @@ def generate_launch_description():
         description='false (default) on the robot; true for bag replay with '
                     'ros2 bag play --clock. The bag_test wrappers set this for you.')
     declare_bridge_level_frame_cmd = DeclareLaunchArgument(
-        'bridge_level_frame', default_value='true',
+        'bridge_level_frame', default_value='',
         description='Have lio_odom_bridge publish the static odom -> '
                     'odom leveling frame. Set false when a higher layer owns '
                     'odom (e.g. PGO publishing map -> odom).'
@@ -127,38 +131,38 @@ def generate_launch_description():
     # The L2's own gyro cancels rotation about the gravity axis below ~16 deg/s
     # and cost 139 deg of heading over a 744 s run (utils/L2_IMU/REPORT.md).
     # The RealSense measured 3.8% -> 2.4% mean yaw error, 11.2% -> 4.6% worst,
-    # so it is the permanent choice; l2.yaml is kept for A/B only.
+    # so it is the permanent choice. l2.yaml (the L2's own IMU) was removed
+    # after it diverged on slam_20260823_aligned (FAST_LIO 78a8d0c).
     declare_config_file_cmd = DeclareLaunchArgument(
         'config_file', default_value='l2_rsimu.yaml',
-        description='FAST-LIO config under fast_lio/config. l2_rsimu.yaml uses '
-                    'the RealSense IMU (default); l2.yaml uses the L2 s own.')
+        description='FAST-LIO config under fast_lio/config. l2_rsimu.yaml '
+                    '(RealSense IMU, the default) is the only L2 config.')
     # Hardcoded, matching every other entry point, and NOT derived from
-    # config_file: an A/B run against l2.yaml must pass
-    # lidar_imu_frame:=l2lidar_frame_imu too, or the bridge stamps a frame the
+    # config_file: a config with another publish.body_frame needs
+    # lidar_imu_frame passed to match, or the bridge stamps a frame the
     # estimator never publishes and odom -> base_footprint never closes. An
     # empty string restores the config-derived behaviour.
     declare_lidar_imu_frame_cmd = DeclareLaunchArgument(
         'lidar_imu_frame', default_value='camera_imu_optical_frame',
         description='Static frame the estimated body corresponds to. '
-                    'camera_imu_optical_frame (default) for l2_rsimu.yaml; '
-                    'l2lidar_frame_imu for l2.yaml. Empty derives it from '
-                    'config_file instead.')
+                    'camera_imu_optical_frame (default) for l2_rsimu.yaml. '
+                    'Empty derives it from config_file instead.')
     declare_flatten_base_frame_cmd = DeclareLaunchArgument(
-        'flatten_base_frame', default_value='true',
+        'flatten_base_frame', default_value='',
         description='Zero the leveled z/roll/pitch of odom -> base_footprint '
-                    'every cycle (keep x, y, yaw). Defaults true here: Pepper '
-                    'is confirmed flat-floor-only. Set false to see FAST-LIO\'s '
-                    'own (drifting) z/roll/pitch instead.'
+                    'every cycle (keep x, y, yaw). Empty keeps the configuration '
+                    'file\'s value (true: Pepper is flat-floor-only). Set false '
+                    'to see FAST-LIO\'s own (drifting) z/roll/pitch instead.'
     )
     declare_guard_enable_cmd = DeclareLaunchArgument(
-        'guard_enable', default_value='false',
+        'guard_enable', default_value='',
         description='Reject LIO poses that break a physical speed bound and '
                     'dead reckon on wheel odometry through the gap, instead of '
                     'republishing a diverged estimate onto odom -> '
                     'base_footprint. Needs wheel_odom_topic flowing.'
     )
     declare_wheel_odom_topic_cmd = DeclareLaunchArgument(
-        'wheel_odom_topic', default_value='/pepper_odom',
+        'wheel_odom_topic', default_value='',
         description='Wheel odometry the guard dead reckons on. Unused unless '
                     'guard_enable is true.'
     )
@@ -173,12 +177,9 @@ def generate_launch_description():
             os.path.join(fast_lio_share, 'launch', 'mapping.launch.py')),
         launch_arguments={
             'config_file': LaunchConfiguration('config_file'),
-            'lidar_imu_frame': LaunchConfiguration('lidar_imu_frame'),
             'rviz': rviz,
             'rviz_cfg': rviz_cfg,
             'use_sim_time': use_sim_time,
-            'bridge_level_frame': bridge_level_frame,
-            'flatten_base_frame': flatten_base_frame,
         }.items())
 
     # Odometry only, so the REP-105 map -> odom correction is identity by

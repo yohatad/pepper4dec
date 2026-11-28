@@ -14,16 +14,16 @@ registers the live scan against a prior 3D map inside FAST-LIO's filter.
 
 ## ✨ Key Features
 - **ROS2 Native**: Built for ROS2 Humble and Nav2
-- **Localization profiles**: fastloc (default), pointloc, RTAB-Map and AMCL, chosen at launch time
+- **Localization profiles**: fastloc (default), pointloc and AMCL, chosen at launch time
 - **3D obstacle avoidance**: voxel-layer costmaps built from the Unitree L2 and the bottom RealSense
-- **Independent safety layer**: a collision monitor sits between the controller and the base
+- **Independent safety layer**: a collision monitor sits between the controller and the base, and `sensor_guard` stops it if the monitor's sensor goes silent
 - **Localization watchdog**: holds navigation while localization is lost, and re-arms the search
 
 ## ✅ Prerequisites
 
 - **ROS 2 Humble**
 - **`pepper_slam`** built in the same workspace (supplies the sensor-rig static
-  TF, and `rtabmap_base.launch.py` for the RTAB-Map profile)
+  TF, `cloud_range_filter`, and the LIO bridge the AMCL profile uses)
 - **`fast_lio`** built in the same workspace (odometry for every profile, and
   the `fastlio_localization` node the default profile runs)
 - **Unitree L2 lidar** publishing `/points` and `/imu/data` via `l2lidar_node`.
@@ -65,9 +65,8 @@ ros2 launch dec_launch naoqi_driver.launch.py nao_ip:=<robot-ip>
 
 The RealSense is required for the default fastloc profile: it is the **only**
 obstacle source of that profile's local costmap (see [Costmaps](#-costmaps)).
-It is also required for RTAB-Map, which subscribes to RGB. On pointloc and
-AMCL it is a second, dense forward source next to the L2 and the local costmap
-still works without it.
+On pointloc and AMCL it is a second, dense forward source next to the L2 and
+the local costmap still works without it.
 
 ### 2. Bring up navigation
 
@@ -104,7 +103,6 @@ the others from the L2 and the RealSense (see [Costmaps](#-costmaps)).
 |---|---|---|---|
 | `pepper_nav2_fastloc.launch.py` *(default)* | `fastlio_localization`: prior map inside FAST-LIO's iEKF | keyframe clouds + `pose.json`, plus a 2D grid | automatic (ScanContext) |
 | `pepper_nav2_pointloc.launch.py` | `pointlio_localization`: the Point-LIO equivalent | same as fastloc | automatic |
-| `pepper_nav2_rtabmap_loc.launch.py` | RTAB-Map localization mode | an RTAB-Map `.db` via `database_path:=`, and RGB | RViz **2D Pose Estimate** |
 | `pepper_nav2_amcl.launch.py` | AMCL over a flattened `/scan`, on FAST-LIO odom | a 2D grid via `map:=` | RViz **2D Pose Estimate** |
 
 For the AMCL profile, if the particle cloud never tightens, the flattening
@@ -119,7 +117,7 @@ ros2 launch pepper_navigation pepper_nav2_amcl.launch.py \
 
 ```bash
 ros2 launch pepper_navigation pepper_nav2_fastloc.launch.py use_sim_time:=true
-ros2 bag play <bag> --clock --topics /points /imu/data
+ros2 bag play <bag> --clock --topics /points /camera/imu
 ```
 
 Nav2 will localize and build costmaps, but a bag cannot react to `cmd_vel`;
@@ -144,7 +142,7 @@ ros2 launch pepper_navigation costmap_bag.launch.py params_file:=/path/to/copy.y
 ```
 
 With `localize:=true`, nothing is drawn until FAST-LIO reports a lock (about
-25 s of replay). `config/nav2_params_l2voxel_test.yaml` is a ready-made
+25 s of replay). `config/bag_test/nav2_params_l2voxel_test.yaml` is a ready-made
 `params_file` that puts the L2 back into the local costmap as a voxel layer.
 
 To see what the collision monitor would count, without Nav2 running:
@@ -177,10 +175,11 @@ Standard Nav2 interfaces (`/navigate_to_pose`, `/map`, `/plan`, the costmaps,
 
 | Topic | Type | Notes |
 |---|---|---|
-| `/cmd_vel` | `geometry_msgs/Twist` | Collision-monitor-gated velocity, consumed by `naoqi_driver2` |
+| `/cmd_vel` | `geometry_msgs/Twist` | Safety-gated velocity, consumed by `naoqi_driver2`: from `sensor_guard`, in every profile |
+| `/cmd_vel_safe` | `geometry_msgs/Twist` | The collision monitor's output, gated by `sensor_guard` |
 | `/cmd_vel_raw` | `geometry_msgs/Twist` | Controller and behavior output, before the collision monitor. **Not** what the robot drives on |
-| `/collision_monitor_state` | `nav2_msgs/CollisionMonitorState` | Active safety action: none, slowdown or stop |
-| `/polygon_stop`, `/polygon_slowdown` | `geometry_msgs/PolygonStamped` | Safety zones, 0.40 m and 0.80 m |
+| `/polygon_stop`, `/polygon_slowdown` | `geometry_msgs/PolygonStamped` | Safety zones: 0.40 m and 0.90 m ahead (wedges, not circles) |
+| `/diagnostics` | `diagnostic_msgs/DiagnosticArray` | `sensor_guard: sensor liveness` (ERROR naming any lost required topic) |
 | `/localization/overlap` | `std_msgs/Float32` | fastloc / pointloc: fraction of the live scan on the prior map, 1 Hz |
 
 ### Internal Topics
@@ -200,6 +199,7 @@ Published and consumed inside the stack; listed for debugging.
 |---|---|---|
 | `/localization_recover` | `std_srvs/Trigger` | "I am lost": same call on every profile, dispatched to the running backend |
 | `/relocalize` | `std_srvs/Trigger` | fastloc / pointloc: re-arm the ScanContext search from scratch |
+| `/naoqi_driver/clear_bumper` | `std_srvs/Trigger` | Served by `naoqi_driver2`, not this package: lifts the bumper stop once no bumper is pressed, in every profile |
 
 ## 🎯 Sending goals
 
@@ -282,12 +282,11 @@ and the global costmap lives in `map`:
 | Profile | `map -> odom` | `odom -> base_footprint` | Local costmap frame |
 |---|---|---|---|
 | fastloc / pointloc | the localizer publishes `map -> base_footprint` directly; there is no `odom` edge | | `map` |
-| rtabmap_loc | `rtabmap` | `lio_odom_bridge` (FAST-LIO) | `odom` |
 | amcl | `amcl` | `lio_odom_bridge` (FAST-LIO) | `odom` |
 
 The static sensor chain (`base_footprint -> l2lidar_frame -> cameras`) comes
 from `pepper_slam`'s `pepper_sensor_tf.launch.py`, which every profile nests.
-**Exactly one node may own `map -> odom`**: the AMCL and RTAB-Map profiles run
+**Exactly one node may own `map -> odom`**: the AMCL profile runs
 FAST-LIO with `bridge_level_frame:=false` so the bridge's own `odom -> odom`
 edge does not give `odom` a second parent. Wheel odometry is `pepper_odom`,
 never `odom`: plain `odom` belongs to the LIO sources, and a second publisher
@@ -307,7 +306,7 @@ RViz use the normal topics.
 |---|---|---|---|
 | Global (`map`) | all | static, voxel, inflation | L2 |
 | Local (rolling, 10 x 10 m) | fastloc | voxel, inflation | RealSense only |
-| Local | pointloc, amcl, rtabmap_loc | voxel, inflation | L2 and RealSense |
+| Local | pointloc, amcl | voxel, inflation | L2 and RealSense |
 
 The L2 source is `/points`, except on AMCL, where both costmaps read
 `/points_costmap`: the L2 cloud with the near range and the ground plane
@@ -324,16 +323,36 @@ Nothing reaches the wheels unvetted:
 
 ```
 controller_server ─┐
-                   ├─> /cmd_vel_raw ──> collision_monitor ──> /cmd_vel ──> naoqi_driver2
-behavior_server  ──┘                          ^
-                                     /points_safety
+                   ├─> /cmd_vel_raw ──> collision_monitor ──> /cmd_vel_safe ──> sensor_guard ──> /cmd_vel ──> naoqi_driver2
+behavior_server  ──┘                          ^                                    ^                  (laser/sonar stop,
+                                     /points_safety ───────────────────────────────┘                   bumper stop)
 ```
 
-`collision_monitor` slows to 30 % inside 0.80 m and stops inside 0.40 m when
-more than 3 points fall in a zone, independently of the costmaps and the
-planner. It reads `/points_safety`, the L2 cloud without the lidar's own
-housing (`points_safety_filter`); otherwise those self-hits would stop the
-robot for good. `utils/collision_zone_viewer.py` shows what it counts without
+The chain is the same in all five profiles.
+
+`collision_monitor` slows to 30 % inside a wedge reaching 0.90 m ahead
+(0.45 m to the sides) and stops inside one reaching 0.40 m ahead (0.31 m to
+the sides) when more than 10 points fall in a zone, independently of the
+costmaps and the planner. It reads `/points_safety`, the L2 cloud after
+`points_safety_filter` (C++ `cloud_range_filter`) has removed the lidar's own
+housing and Pepper's body; otherwise those self-hits would stop the robot for
+good. Every profile loads that filter's values, and their measurements, from
+`pepper_slam/config/pepper_slam_configuration.yaml`.
+
+`sensor_guard` is the last gate. It stops translation (rotation stays free)
+while `/points_safety` has been silent for more than 1 s: Humble's collision
+monitor keeps its last verdict when its source stops, so without it a dead
+lidar would leave the robot driving on a stale "clear". It reports
+`sensor_guard: sensor liveness` on `/diagnostics`, which the watchdog also
+treats as lost.
+
+Bumpers are `naoqi_driver`'s: any press stops all motion, turning included,
+for every caller (Nav2, teleop, the behavior controller), and the stop holds
+after release until
+`ros2 service call /naoqi_driver/clear_bumper std_srvs/srv/Trigger`, which is
+refused while a bumper is still pressed. A switch held for more than 10 s is
+reported as ERROR on `/diagnostics`. The driver's proximity backstop
+(Pepper's laser and sonar, 0.35 m stop) also applies with or without Nav2. `utils/collision_zone_viewer.py` shows what it counts without
 Nav2 running (see [Tuning the costmaps on a bag](#tuning-the-costmaps-on-a-bag)).
 
 ## 🔁 Losing localization
@@ -363,57 +382,87 @@ ros2 launch pepper_navigation pepper_nav2_amcl.launch.py map:=~/maps/my_new_map.
 The profiles take an absolute `map:=` path, so a map does not have to live in
 the package.
 
+## ⚙️ Configuration
+
+`config/pepper_navigation_configuration.yaml` holds the parameters of this
+package's own nodes, one section per node (`sensor_guard`, `tf_nav_relay`,
+`localization_watchdog`, `localization_recovery`, `wait_for_map_then_start`).
+Every profile loads the whole file and adds `use_sim_time`, plus what differs
+by profile: `localization_recovery`'s `backend`, Point-LIO's status names for
+the watchdog on pointloc, and `sensor_guard`'s input when
+`collision_monitor:=false`. Nav2's servers read `config/nav2_params_<profile>.yaml`;
+the cloud filters and `wheel_odom_tf` read `pepper_slam_configuration.yaml`.
+
+The nodes every profile starts are defined once, in
+`pepper_navigation/nav2_nodes.py`, which the launch files import.
+
 ## 📁 Package Structure
 
 ```
 pepper_navigation/
 ├── config/
+│   ├── pepper_navigation_configuration.yaml  # this package's nodes, one section each
 │   ├── nav2_params_fastloc.yaml        # Nav2 params, fastloc profile (default)
 │   ├── nav2_params_pointloc.yaml       # Nav2 params, pointloc profile
-│   ├── nav2_params_rtabmap_loc.yaml    # Nav2 params, RTAB-Map profile
 │   ├── nav2_params_amcl.yaml           # Nav2 params, AMCL profile
-│   ├── nav2_params_l2voxel_test.yaml   # fastloc with the L2 as a local voxel layer; bag tests only
+│   ├── nav2_params_kissicp.yaml        # Nav2 params, KISS-ICP profile
 │   ├── docking.yaml                    # docking server, dock_detector and battery relay
-│   └── docks.yaml                      # the charging station's docked pose in the map
+│   ├── docks.yaml                      # the charging station's docked pose in the map
+│   └── bag_test/
+│       └── nav2_params_l2voxel_test.yaml  # fastloc with the L2 as a local voxel layer
+├── include/pepper_navigation/          # headers: topic_liveness.h, localization_health.h
 ├── launch/
 │   ├── pepper_nav2_fastloc.launch.py   # Nav2 + fastlio_localization (default)
 │   ├── pepper_nav2_pointloc.launch.py  # Nav2 + pointlio_localization
-│   ├── pepper_nav2_rtabmap_loc.launch.py # Nav2 + RTAB-Map localization
 │   ├── pepper_nav2_amcl.launch.py      # Nav2 + AMCL on FAST-LIO odom
-│   ├── rviz_remote.launch.py           # RViz only, for a laptop watching the robot
-│   ├── odom_test.launch.py             # odometry-only bringup with a path publisher
+│   ├── pepper_nav2_kissicp.launch.py   # Nav2 + AMCL on KISS-ICP odom
 │   ├── pepper_docking.launch.py        # docking server + dock_detector + battery relay
-│   └── bag_test/
-│       └── costmap_bag.launch.py       # the two costmaps on a recorded bag, for tuning
+│   ├── bag_test/
+│   │   ├── costmap_bag.launch.py       # the two costmaps on a recorded bag, for tuning
+│   │   └── collision_monitor_bag.launch.py  # the collision monitor on a bag, scored
+│   └── tools/
+│       ├── rviz_remote.launch.py       # RViz only, for a laptop watching the robot
+│       ├── safety_cut_viz.launch.py    # colours what the safety chain cuts, live
+│       └── odom_test.launch.py         # odometry-only bringup with a path publisher
 ├── map/
-│   ├── pepper_map_lc.yaml / .pgm       # the 2D grid every profile's map_server defaults to
-│   └── *.png                           # map preview renders
+│   └── pepper_map_lc.yaml / .pgm       # the 2D grid every profile's map_server defaults to
 ├── pcd/
 │   ├── sc_pose_20260823.json           # per-keyframe poses for fastloc / pointloc
 │   ├── pepper_map_lc_poses.txt         # the PGO run's trajectory
 │   └── sc_pcd_20260823/                # matching keyframe clouds; gitignored, copy in
+├── pepper_navigation/
+│   └── nav2_nodes.py                   # the nodes every profile starts, defined once
 ├── rviz/                               # one config per profile, plus voxel, remote and bag-test views
-├── scripts/
-│   ├── wait_for_map_then_start.py      # starts Nav2 once map -> base_footprint exists
-│   ├── localization_watchdog.py        # cancels goals while the localizer reports lost
-│   ├── localization_recovery.py        # /localization_recover, dispatched per backend
+├── scripts/                            # Python docking nodes and tools, installed
 │   ├── dock_detector.py                # node: station pose from the L2 and the bottom camera
 │   ├── dock_perception.py              # its geometry and vision, without ROS
 │   ├── naoqi_battery_state.py          # /diagnostics -> battery_state, docking/battery_state
-│   └── cloud_delay.py, costmap_explain.py, depth_to_cloud.py, points_to_image.py  # costmap_bag helpers
-├── utils/
-│   └── collision_zone_viewer.py/.rviz  # what the collision monitor counts; run by hand
-├── src/
+│   ├── safety_cut_viz.py               # live: what the safety chain cuts
+│   └── bag_test/                       # costmap_bag / collision_monitor_bag helpers
+│       └── cloud_delay.py, costmap_explain.py, depth_to_cloud.py, points_to_image.py, cm_bag_judge.py
+├── src/                                # one executable per node
+│   ├── sensor_guard.cpp                # last gate before cmd_vel: stops translation on sensor loss
 │   ├── tf_nav_relay.cpp                # /tf without Pepper's joint tree, on /tf_nav
+│   ├── localization_watchdog.cpp       # cancels goals while the localizer reports lost
+│   ├── localization_recovery.cpp       # /localization_recover, dispatched per backend
+│   ├── wait_for_map_then_start.cpp     # starts Nav2 once map -> base_footprint exists
+│   ├── lib/
+│   │   └── localization_health.cpp     # pepper_navigation_lib: the watchdog's decisions, ROS-free
 │   └── tools/
 │       ├── send_goal.cpp               # one-shot goal sender
 │       └── odom_path_publisher.cpp     # traversed path for RViz
 ├── test/
+│   ├── test_localization_health.cpp    # the watchdog's timing, cancels and release
+│   ├── test_topic_liveness.cpp         # sensor_guard's sensor-liveness check
 │   ├── test_shared_nav2_params.py      # guards the params blocks shared across profiles
+│   ├── test_collision_monitor_bag.py   # the collision monitor on the benchmark bag
 │   ├── test_dock_perception.py         # station detection on ray-cast scans and images
 │   ├── test_docking_config.py          # docking geometry, wiring and the battery relay
 │   ├── test_docking_sim_launch.py      # docking end to end against a simulated Pepper
 │   └── dock_sim.py, docking_world.py   # the ray caster and simulated world they use
+├── utils/                              # not installed; run by hand
+│   ├── collision_zone_viewer.py/.rviz  # what the collision monitor counts
+│   └── robot/                          # NAOqi probes that run ON Pepper (Python 2.7)
 ├── CMakeLists.txt
 ├── package.xml
 └── README.md
@@ -427,10 +476,18 @@ colcon test --packages-select pepper_navigation
 colcon test-result --verbose
 ```
 
-Besides the linters, this runs `test/test_shared_nav2_params.py`, which fails
-if `behavior_server`, `controller_server` or `planner_server` differ between
-the nav2 param files. It also runs standalone:
-`python3 test/test_shared_nav2_params.py`.
+Besides the linters, this runs:
+
+- the gtests: `test_localization_health` (the watchdog's lost and stale
+  timing, cancel cadence and release, on a simulated clock),
+  and `test_topic_liveness` (`sensor_guard`'s check);
+- `test/test_shared_nav2_params.py`, which fails if `behavior_server`,
+  `controller_server` or `planner_server` differ between the nav2 param files
+  (also runs standalone: `python3 test/test_shared_nav2_params.py`);
+- `test/test_collision_monitor_bag.py` (~75 s), which runs the real collision
+  monitor on the first 65 s of the benchmark bag and fails if any verdict
+  differs from plain polygon geometry. It skips when the bag
+  (`~/ros2_ws/bags/slam_20260823_aligned`, or `PEPPER_NAV_TEST_BAG`) is absent.
 
 The docking tests need no robot:
 
@@ -456,7 +513,7 @@ The docking tests need no robot:
 | Costmaps empty, no plan | `/points` not flowing: `ros2 topic hz /points` (and `/imu/data`) |
 | fastloc: local costmap empty, obstacles ignored | The RealSense is not running: `/camera/depth/color/points` is the local costmap's only source |
 | Local costmap stops updating after a while | The Nav2 nodes are on the full `/tf`: check `ros2 topic hz /tf_nav` |
-| Goal active but the robot does not move | `/cmd_vel_raw` flows but `/cmd_vel` is zero: the collision monitor is stopping it (`ros2 topic echo /collision_monitor_state`). If it never clears, check `/points_safety` exists |
+| Goal active but the robot does not move | `/cmd_vel_raw` flows but `/cmd_vel` is zero. Either the collision monitor is stopping it (`/cmd_vel_safe` zero too), or `sensor_guard` is (`/cmd_vel_safe` moves, `/cmd_vel` has no translation): check `ros2 topic hz /points_safety`. A bumper stop shows in red in the driver's terminal |
 | `map -> odom` jitter or TF warnings | Two publishers of one transform: check `bridge_level_frame`, and `ros2 run tf2_ros tf2_echo map base_footprint` |
 | AMCL particles never tighten | Flattened `/scan` does not match the grid: retune `scan_min_height` / `scan_max_height` |
 | Global costmap all unknown | `/map` never arrived: wrong `map:=` path, or `map_server` never activated |

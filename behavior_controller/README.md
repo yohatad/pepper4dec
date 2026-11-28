@@ -6,7 +6,7 @@
   <img src="../images/upanzi-logo.svg" alt="Upanzi Logo" style="width:70%; height:auto;">
 </div>
 
-The **Behavior Controller** package orchestrates robot behavior on the Pepper robot using [BehaviorTree.CPP v4](https://www.behaviortree.dev/) and [BehaviorTree.ROS2](https://github.com/BehaviorTree/BehaviorTree.ROS2). It loads a mission defined as an XML behavior tree and executes it by dispatching ROS2 action calls to speech, gesture, navigation, conversation, and face-detection nodes. At startup it loads a YAML configuration file and two knowledge bases — a culture knowledge base (utility phrases) and an environment knowledge base (locations and tour stops).
+The **Behavior Controller** package orchestrates robot behavior on the Pepper robot using [BehaviorTree.CPP v4](https://www.behaviortree.dev/) and [BehaviorTree.ROS2](https://github.com/yohatad/BehaviorTree.ROS2/tree/pepper4dec) (a fork; see Prerequisites). It loads a mission defined as an XML behavior tree and executes it by dispatching ROS2 action calls to speech, gesture, navigation, conversation, and face-detection nodes. At startup it loads a YAML configuration file and two knowledge bases — a culture knowledge base (utility phrases) and an environment knowledge base (locations and tour stops).
 
 ## ✨ Key Features
 - **ROS2 Native**: Built for ROS2 Humble
@@ -20,7 +20,14 @@ The **Behavior Controller** package orchestrates robot behavior on the Pepper ro
 ## ✅ Prerequisites
 - **ROS2 Humble** or newer
 - **BehaviorTree.CPP v4** (`behaviortree_cpp`)
-- **BehaviorTree.ROS2** (`behaviortree_ros2`)
+- **BehaviorTree.ROS2** (`behaviortree_ros2`), built from source from the
+  `pepper4dec` branch of the fork
+  [`yohatad/BehaviorTree.ROS2`](https://github.com/yohatad/BehaviorTree.ROS2/tree/pepper4dec),
+  not upstream. It is upstream `humble` plus one commit that stops a halted
+  action node from cancelling its previous, finished goal, which upstream
+  turns into an `UnknownGoalHandleError` abort. The Dockerfile and CI already
+  clone the fork; to switch an existing upstream clone, see the main
+  [README](../README.md#installation)
 - **Nav2** (`nav2_msgs`)
 - **naoqi_bridge_msgs**
 - **dec_interfaces** (custom messages, services, and actions)
@@ -44,7 +51,8 @@ Managed via `config/behavior_controller_configuration.yaml`:
 |-----------|-------------|---------------|
 | `scenario_specification` | XML behavior tree file name (without `.xml`) in `data/` | `asr_cm_tts_pipeline` |
 | `culture_knowledge_base` | YAML file with utility phrases, each put on the BT blackboard under its key (`{welcome_speech}`, …) | `cultureKnowledgeBase.yaml` |
-| `environment_knowledge_base` | YAML file with locations, tour stops, and gesture targets | `decEnvironmentKnowledgeBase_short.yaml` |
+| `environment_knowledge_base` | YAML file with locations, tour stops, and gesture targets; its own `utility_phrases` (the welcome, the tour question) replace the culture file's | `decEnvironmentKnowledgeBase_short.yaml` |
+| `visitor_cooldown` | Seconds the tours wait after a goodbye before looking for the next visitor (0: at once) | `15.0` |
 | `verbose_mode` | Print per-tick action goals, feedback, and results | `true` |
 
 ## 🚀 Running
@@ -105,7 +113,7 @@ All nodes registered in the factory:
 | `IsMutualGazeDiscovered` | `/face_detection/data` topic | `timeout` in |
 | `ListenForSpeech` | `/speech_event/text` topic | `transcription` out |
 | `GetVisitorResponse` | `/speech_event/text` topic | `timeout` in; `visitor_response` out |
-| `IsVisitorResponseYes` | `dec_interfaces::action::ConversationManager` | `visitor_response` in |
+| `IsVisitorResponseYes` | `dec_interfaces::action::ConversationManager` | `visitor_response` in; `answer` out: the classified answer (`yes`, `no`, anything else when unclear) |
 | `CheckBlackboard` | — (pure blackboard) | `key`, `expected` in |
 | `SetBlackboardValue` | — (pure blackboard) | `key`, `value` in |
 | `RetrieveListOfExhibits` | — (knowledge base) | `exhibit_list` out: the tour's location IDs in visit order |

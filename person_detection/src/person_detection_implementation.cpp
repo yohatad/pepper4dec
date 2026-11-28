@@ -19,6 +19,7 @@
 #include "person_detection/person_detection_interface.h"
 
 #include <cv_bridge/cv_bridge.h>
+#include <dec_common/onnx_session.h>
 #include <dec_common/param_loader.h>
 #include <yaml-cpp/yaml.h>
 #include <rmw/qos_profiles.h>
@@ -436,21 +437,6 @@ bool Yolov11Node::initModel()
 {
   try {
     ort_env_ = std::make_unique<Ort::Env>(ORT_LOGGING_LEVEL_WARNING, "person_detection");
-    Ort::SessionOptions session_options;
-    session_options.SetIntraOpNumThreads(static_cast<int>(std::thread::hardware_concurrency()));
-    session_options.SetGraphOptimizationLevel(GraphOptimizationLevel::ORT_ENABLE_ALL);
-
-    bool cuda_enabled = false;
-    try {
-      OrtCUDAProviderOptions cuda_options{};
-      session_options.AppendExecutionProvider_CUDA(cuda_options);
-      cuda_enabled = true;
-    } catch (const std::exception & e) {
-      RCLCPP_WARN(
-        get_logger(), "%s: CUDAExecutionProvider unavailable (%s); running on CPU",
-        node_name_.c_str(), e.what());
-    }
-
     std::string package_path = ament_index_cpp::get_package_share_directory("person_detection");
     std::string model_path = package_path + "/models/person_detection_yolov11m.onnx";
     if (!std::filesystem::exists(model_path)) {
@@ -458,7 +444,14 @@ bool Yolov11Node::initModel()
       return false;
     }
 
-    session_ = std::make_unique<Ort::Session>(*ort_env_, model_path.c_str(), session_options);
+    bool cuda_enabled = false;
+    std::string cuda_error;
+    session_ = dec_common::createSession(*ort_env_, model_path, true, cuda_enabled, cuda_error);
+    if (!cuda_enabled) {
+      RCLCPP_WARN(
+        get_logger(), "%s: CUDAExecutionProvider unavailable (%s); running on CPU",
+        node_name_.c_str(), cuda_error.c_str());
+    }
 
     Ort::AllocatorWithDefaultOptions allocator;
     for (size_t i = 0; i < session_->GetInputCount(); ++i) {
@@ -646,7 +639,12 @@ void Yolov11Node::processOutput(
   std::vector<float> & out_scores, std::vector<int> & out_class_ids)
 {
   // YOLOv11 output: [1, 84, 8400] — 4 box coords (cx,cy,w,h, input-pixel
-  // scale) + 80 class logits (need sigmoid), for 8400 candidate predictions.
+  // scale) + 80 class scores, for 8400 candidate predictions. The Ultralytics
+  // export applies the sigmoid inside the graph, so the scores are already
+  // probabilities in [0, 1]. Applying it again here once mapped every
+  // background score (~0) to 0.5, letting all 8400 boxes past the default 0.5
+  // threshold into the O(n^2) NMS (about 1 frame/s, phantom people) and
+  // squeezing real confidences into 0.5-0.73.
   auto shape = output.GetTensorTypeAndShapeInfo().GetShape();
   int64_t num_attrs = shape[1];
   int64_t num_preds = shape[2];
@@ -661,8 +659,7 @@ void Yolov11Node::processOutput(
     float best_prob = -1.0f;
     int best_class = 0;
     for (int c = 0; c < num_classes; ++c) {
-      float logit = data[(4 + c) * num_preds + i];
-      float prob = 1.0f / (1.0f + std::exp(-logit));
+      float prob = data[(4 + c) * num_preds + i];
       if (prob > best_prob) {
         best_prob = prob;
         best_class = c;
