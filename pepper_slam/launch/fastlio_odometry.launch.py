@@ -177,7 +177,6 @@ def generate_launch_description():
             os.path.join(fast_lio_share, 'launch', 'mapping.launch.py')),
         launch_arguments={
             'config_file': LaunchConfiguration('config_file'),
-            'lidar_imu_frame': LaunchConfiguration('lidar_imu_frame'),
             'rviz': rviz,
             'rviz_cfg': rviz_cfg,
             'use_sim_time': use_sim_time,
