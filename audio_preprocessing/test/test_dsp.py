@@ -154,3 +154,104 @@ def test_unknown_inputs_are_refused():
         dsp.beamformer_weights('superdirective', CM + [dsp.CHANNEL_FRONT_LEFT + 1])
     with pytest.raises(ValueError):
         dsp.beamformer_weights('none', [dsp.CHANNEL_REAR_LEFT])
+
+
+# ----------------------------------------------------------------------------
+# Hum removal
+# ----------------------------------------------------------------------------
+
+FS = dsp.OUTPUT_RATE
+HUM = ((50, 0.3), (171, 0.3), (343, 0.2), (4000, 0.05))   # as in Pepper's recordings
+
+
+def hum_and_noise(seconds=12, seed=0):
+    rng = np.random.default_rng(seed)
+    t = np.arange(FS * seconds) / FS
+    noise = 0.02 * rng.standard_normal(t.size)
+    return t, noise, sum(a * np.sin(2 * np.pi * f * t) for f, a in HUM)
+
+
+def power_at(x, hz):
+    from scipy.signal import welch
+    f, p = welch(x, FS, nperseg=FS)
+    return p[int(hz)]
+
+
+def test_hum_lines_are_found_and_removed():
+    t, noise, tones = hum_and_noise()
+    h = dsp.HumRemover()
+    y = np.concatenate([h.process(b) for b in np.array_split(noise + tones, 40)])
+    assert h.frequencies() == [50.0, 171.0, 343.0, 4000.0]
+    x, y = (noise + tones)[6 * FS:], y[6 * FS:]
+    for hz, _ in HUM:
+        assert 10 * np.log10(power_at(y, hz) / power_at(x, hz)) < -30.0, hz
+
+
+def test_hum_removal_leaves_the_rest_of_the_spectrum():
+    # Frozen at the lines above, the filter is linear: apply it to the noise
+    # alone and compare away from the lines and above the high-pass.
+    _, noise, _ = hum_and_noise()
+    y = dsp.HumRemover(fixed_frequencies=[f for f, _ in HUM]).process(noise)
+    from scipy.signal import welch
+    f, p0 = welch(noise[FS:], FS, nperseg=FS)
+    _, p1 = welch(y[FS:], FS, nperseg=FS)
+    keep = f > 150
+    for hz, _ in HUM:
+        keep &= np.abs(f - hz) > 10
+    assert abs(10 * np.log10(p1[keep].sum() / p0[keep].sum())) < 0.2
+
+
+def test_a_moving_voice_is_not_mistaken_for_hum():
+    rng = np.random.default_rng(4)
+    t = np.arange(FS * 12) / FS
+    voice = 0.3 * np.sin(2 * np.pi * np.cumsum(180 + 60 * np.sin(2 * np.pi * 0.7 * t)) / FS)
+    h = dsp.HumRemover()
+    for b in np.array_split(voice + 0.02 * rng.standard_normal(t.size), 40):
+        h.process(b)
+    assert h.frequencies() == []
+
+
+def test_white_noise_gives_no_lines():
+    h = dsp.HumRemover()
+    for b in np.array_split(np.random.default_rng(5).standard_normal(FS * 12), 30):
+        h.process(b)
+    assert h.frequencies() == []
+
+
+def test_hum_removal_is_block_size_independent():
+    _, noise, tones = hum_and_noise(seconds=10)
+    x = noise + tones
+    a = dsp.HumRemover().process(x)
+    h = dsp.HumRemover()
+    parts, i = [], 0
+    for size in [1365, 1366, 7, 4000, 16000] * 40:
+        if i >= len(x):
+            break
+        parts.append(h.process(x[i:i + size]))
+        i += size
+    np.testing.assert_allclose(np.concatenate(parts), a, atol=1e-9)
+
+
+def test_set_frequencies_keeps_the_state_of_a_line_that_stays():
+    _, noise, tones = hum_and_noise(seconds=4)
+    x = noise + tones
+    ref = dsp.HumRemover(fixed_frequencies=[171.0]).process(x)
+    h = dsp.HumRemover(fixed_frequencies=[171.0])
+    first = h.process(x[:FS * 2])
+    h.set_frequencies([171.0])          # same line again: no restart
+    np.testing.assert_allclose(np.concatenate([first, h.process(x[FS * 2:])]), ref, atol=1e-12)
+
+
+def test_pipeline_applies_hum_removal_last():
+    rng = np.random.default_rng(6)
+    x = rng.standard_normal((48000 * 2, 4)) * 1000
+    plain = dsp.Pipeline(CM).process(x)
+    hum = dsp.Pipeline(CM, hum_remover=dsp.HumRemover(fixed_frequencies=[171.0])).process(x)
+    np.testing.assert_allclose(
+        hum, dsp.HumRemover(fixed_frequencies=[171.0]).process(plain), atol=1e-9)
+
+
+def test_postfilter_gain_is_what_process_applies():
+    spec = np.random.default_rng(7).standard_normal(257) + 0j
+    a, b = dsp.PostFilter(), dsp.PostFilter()
+    np.testing.assert_allclose(a.process(spec), b.gain(spec) * spec)

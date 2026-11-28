@@ -1,8 +1,8 @@
 """audio_preprocessing_implementation.py
 
 AudioPreprocessingNode: subscribes to Pepper's four-microphone /audio stream,
-beamforms it toward the head's look direction and publishes one enhanced
-16 kHz channel for speech recognition. The signal processing lives in
+beamforms it toward the head's look direction, removes the fan and mains hum,
+and publishes one enhanced 16 kHz channel for speech recognition. The signal processing lives in
 audio_preprocessing_dsp.py; this file is only the ROS wiring.
 
 The beam is fixed in the head frame. Pepper's microphones are on its head and
@@ -50,6 +50,15 @@ class AudioPreprocessingNode(Node):
         self.declare_parameter('min_white_noise_gain_db', -10.0)
         self.declare_parameter('postfilter_enabled', False)
         self.declare_parameter('postfilter_gain_floor_db', -12.0)
+        self.declare_parameter('hum_removal_enabled', True)
+        self.declare_parameter('hum_highpass_hz', 70.0)
+        self.declare_parameter('hum_max_frequency_hz', 7500.0)
+        self.declare_parameter('hum_min_prominence_db', 10.0)
+        self.declare_parameter('hum_notch_bandwidth_hz', 4.0)
+        self.declare_parameter('hum_max_lines', 20)
+        # Comma-separated Hz; empty = detect. A string, because an empty list
+        # in a Humble parameter file has no type and fails to load.
+        self.declare_parameter('hum_frequencies_hz', '')
         self.declare_parameter('output_channel_label', int(AudioBuffer.CHANNEL_FRONT_LEFT))
         self.declare_parameter('verbose_mode', False)
 
@@ -61,6 +70,16 @@ class AudioPreprocessingNode(Node):
         self.min_wng_db = float(p('min_white_noise_gain_db').value)
         self.postfilter_enabled = bool(p('postfilter_enabled').value)
         self.postfilter_floor_db = float(p('postfilter_gain_floor_db').value)
+        self.hum_enabled = bool(p('hum_removal_enabled').value)
+        self.hum_args = dict(
+            highpass_hz=float(p('hum_highpass_hz').value),
+            max_frequency_hz=float(p('hum_max_frequency_hz').value),
+            min_prominence_db=float(p('hum_min_prominence_db').value),
+            bandwidth_hz=float(p('hum_notch_bandwidth_hz').value),
+            max_lines=int(p('hum_max_lines').value))
+        fixed = str(p('hum_frequencies_hz').value).strip()
+        self.hum_fixed = [float(f) for f in fixed.split(',') if f.strip()] if fixed else None
+        self.hum_lines = []
         self.output_label = int(p('output_channel_label').value)
         self.verbose_mode = bool(p('verbose_mode').value)
 
@@ -86,14 +105,20 @@ class AudioPreprocessingNode(Node):
                 self.look_azimuth_deg, self.min_wng_db,
                 'on (floor %.0f dB)' % self.postfilter_floor_db if self.postfilter_enabled
                 else 'off'))
+        self.get_logger().info('audio_preprocessing: hum removal %s' % (
+            'off' if not self.hum_enabled else
+            'at %s Hz' % self.hum_fixed if self.hum_fixed else
+            'on (high-pass %.0f Hz, notches at detected lines)' % self.hum_args['highpass_hz']))
 
     def build_pipeline(self, channel_map):
         """(Re)build the DSP chain for this channel order; False if it cannot be built."""
         postfilter = (dsp.PostFilter(gain_floor_db=self.postfilter_floor_db)
                       if self.postfilter_enabled else None)
+        hum = (dsp.HumRemover(fixed_frequencies=self.hum_fixed, **self.hum_args)
+               if self.hum_enabled else None)
         try:
             self.pipeline = dsp.Pipeline(channel_map, self.beamformer, self.look_azimuth_deg,
-                                         self.min_wng_db, postfilter)
+                                         self.min_wng_db, postfilter, hum)
         except ValueError as exc:
             self.get_logger().error('audio_preprocessing: %s; dropping audio' % exc)
             self.pipeline = None
@@ -143,9 +168,14 @@ class AudioPreprocessingNode(Node):
         self.report()
 
     def report(self):
-        """Every 10 s with verbose_mode: messages handled and processing load."""
+        """With verbose_mode: hum lines when they change; the load every 10 s."""
         if not self.verbose_mode:
             return
+        hum = self.pipeline.hum_remover if self.pipeline is not None else None
+        if hum is not None and hum.frequencies() != self.hum_lines:
+            self.hum_lines = hum.frequencies()
+            self.get_logger().info('audio_preprocessing: notching %d hum lines: %s Hz' % (
+                len(self.hum_lines), ' '.join('%.0f' % f for f in self.hum_lines)))
         now = time.monotonic()
         if now - self.last_report < 10.0:
             return

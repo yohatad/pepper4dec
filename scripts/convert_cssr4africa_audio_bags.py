@@ -49,6 +49,7 @@ import shutil
 import sys
 import time
 import urllib.request
+import wave
 
 import numpy as np
 from rosbags.rosbag1 import Reader as Reader1
@@ -175,12 +176,30 @@ def verify(src, dst, ts2):
     return n
 
 
+def write_wav(src, path):
+    """Write the ROS1 bag's microphones as a 4-channel 48 kHz int16 WAV.
+
+    Channels in CHANNEL_MAP order (rear left, rear right, front left, front
+    right), the order speech_event_recorder also writes, so
+    audio_preprocessing/tools/evaluate_front_ends.py reads both alike.
+    """
+    os.makedirs(os.path.dirname(path), exist_ok=True)
+    with wave.open(path, 'wb') as w:
+        w.setnchannels(len(FIELDS))
+        w.setsampwidth(2)
+        w.setframerate(48000)
+        for _, chans in source_messages(src):
+            w.writeframes(np.stack(chans, axis=1).astype('<i2').tobytes())
+
+
 def main():
     ap = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     ap.add_argument('--out', default=os.path.expanduser(
         '~/ros2_ws/bags/staging_cssr4africa_ros2'))
     ap.add_argument('--src-dir', default=None,
                     help='directory already holding the ROS1 .bag files')
+    ap.add_argument('--wav-dir', default=None,
+                    help='also write each recording as a 4-channel 48 kHz WAV here')
     args = ap.parse_args()
 
     ros1_dir = args.src_dir or os.path.join(args.out, 'ros1', 'sound_detection_test', 'data')
@@ -196,6 +215,8 @@ def main():
         checked = verify(src, dst, ts2)
         assert checked == count
         print('%-48s %6d %8.1f %12d  verified' % (stem, count, seconds, samples))
+        if args.wav_dir:
+            write_wav(src, os.path.join(args.wav_dir, name + '.wav'))
     print('ROS2 audio bags ready in %s' % os.path.join(args.out, 'ros2', 'sound_detection_test'))
 
 

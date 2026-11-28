@@ -12,10 +12,10 @@ audio_preprocessing:
     output_topic: "/audio/enhanced"       # naoqi_bridge_msgs/AudioBuffer, 1 ch, 16 kHz
 
     # none | delay_and_sum | superdirective.
-    # superdirective: lowest word error rate on the CSSR4Africa sound bags with
-    # added robot noise (17.8 % vs 42.0 % for the front-left microphone at
-    # about 0 dB SNR, better in 6 of 6 noise draws). none: front-left only,
-    # for A/B tests.
+    # superdirective: with hum removal, the lowest word error rate on the
+    # CSSR4Africa sound bags with Pepper's own noise added (33.1 % vs 54.0 %
+    # for speech_event today at about -2 dB SNR; see README). none:
+    # front-left only, for A/B tests.
     beamformer: "superdirective"
 
     # Look direction in the head frame: 0 = straight ahead, positive = left
@@ -28,15 +28,27 @@ audio_preprocessing:
     # 10*log10(4) = 6 dB would be plain delay-and-sum.
     min_white_noise_gain_db: -10.0
 
-    # Single-channel noise suppression after the beamformer. Off: it made
-    # Whisper worse at the lowest SNR tested (22.0 % vs 17.8 % WER) and caused
-    # the only errors on the clean recordings.
+    # Single-channel noise suppression after the beamformer. Off: it raises
+    # the SNR by ~10 dB but cuts the talker by 4-5 dB, and Whisper did worse
+    # with it at every noise level (36.2 % vs 33.1 % at about -2 dB SNR).
     postfilter_enabled: false
     postfilter_gain_floor_db: -12.0
+
+    # Fan and mains hum: 70-82 % of the noise in speech pauses is narrow lines
+    # (50, 100, 150, 171, 250, 343, 448 Hz ...). A high-pass, then notches at
+    # lines found in the median of the last 8 s of 1 s spectra (speech
+    # harmonics move, hum lines do not), re-checked every 2 s.
+    hum_removal_enabled: true
+    hum_highpass_hz: 70.0                 # 2nd-order Butterworth; 0 = none
+    hum_max_frequency_hz: 7500.0
+    hum_min_prominence_db: 10.0           # a line must stand this far above the local floor
+    hum_notch_bandwidth_hz: 4.0           # -3 dB width of each notch
+    hum_max_lines: 20
+    hum_frequencies_hz: ""                # e.g. "50,100,171,343": notch these, no detection
 
     # AudioBuffer channel enum given to the one output channel. 0
     # (CHANNEL_FRONT_LEFT) is what speech_event reads.
     output_channel_label: 0
 
-    # Log the processing load every 10 s.
+    # Log the notched hum lines when they change, and the load every 10 s.
     verbose_mode: false

@@ -10,6 +10,8 @@ dependency so it is unit-tested with synthetic signals and reused offline:
   2. StreamingEnhancer: a weighted-overlap-add STFT (512-point frames, 50 %
      overlap, square-root Hann) around a fixed beamformer, optionally followed
      by a single-channel post-filter.
+  3. HumRemover: a 70 Hz high-pass and narrow notches at the stationary tonal
+     lines (fans, mains) it finds in the beamformer output.
 
 Beamformers (all fixed, so none of them needs a speech/noise decision):
 
@@ -27,6 +29,13 @@ Both delay_and_sum and superdirective pass a plane wave from the look
 direction unchanged, so they cannot distort the talker the way a spectral
 denoiser can; the post-filter can, which is why it ships disabled.
 
+Fan and mains hum: in the CSSR4Africa recordings 70-82 % of the noise power
+in speech pauses sits in narrow lines (50, 100, 150, 171, 250, 343, 448 Hz
+and others, the same to 1 Hz in all three recordings). They are coherent
+across the microphones but with inter-microphone lags no plane wave can
+produce (2.1 ms across 6.9 cm), i.e. pickup inside the head, so no beam can
+steer away from them; they need notches.
+
 Post-filter: noise power tracked with the speech-presence-probability
 estimator of Gerkmann and Hendriks (IEEE TASLP 20(4), 2012), and a
 decision-directed Wiener gain (Ephraim and Malah, 1984) bounded below by a
@@ -43,8 +52,11 @@ This software is provided 'as-is' for research and educational purposes
 within the DEC project.
 """
 
+from collections import deque
+
 import numpy as np
-from scipy.signal import firwin, lfilter
+from scipy.ndimage import median_filter
+from scipy.signal import butter, firwin, iirnotch, lfilter, sosfilt
 
 SPEED_OF_SOUND = 343.0   # m/s
 INPUT_RATE = 48000       # Hz, what naoqi_driver2 publishes
@@ -267,6 +279,14 @@ class PostFilter:
 
     def process(self, spec):
         """Return the gain-weighted copy of one (F,) complex frame."""
+        return self.gain(spec) * spec
+
+    def gain(self, spec):
+        """Update the noise estimate with one (F,) frame; return its (F,) real gain.
+
+        Separate from process() so an evaluation can apply the gain computed on
+        a mixture to the mixture's speech and noise parts ("shadow filtering").
+        """
         p = np.abs(spec) ** 2 + 1e-12
         if self.noise is None:
             self.noise = p.copy()
@@ -285,7 +305,7 @@ class PostFilter:
               + (1.0 - self.a_dd) * np.maximum(gamma - 1.0, 0.0))
         gain = np.maximum(xi / (1.0 + xi), self.floor)
         self.clean_prev = gain ** 2 * p
-        return gain * spec
+        return gain
 
 
 class StreamingEnhancer:
@@ -330,6 +350,146 @@ class StreamingEnhancer:
         return out
 
 
+class HumRemover:
+    """High-pass plus notches at the stationary tonal lines of a mono stream.
+
+    Line detection: 1 s power spectra (1 Hz bins) of the input are kept for
+    `history_s` seconds; every `update_s` seconds the median over them is
+    compared with its own 51 Hz running median, and local peaks at least
+    `min_prominence_db` above it become notch frequencies. Speech harmonics
+    move from second to second, so the median drops them; fan and mains lines
+    do not move, so it keeps them. Detection reads the unfiltered input, so a
+    notched line stays detected. A line that persists keeps its filter state
+    across updates; a new one starts from rest. A new set of notches takes
+    effect at the sample where the 1 s segment that triggered it ends, so the
+    output does not depend on how the input is split into blocks.
+
+    Args:
+        highpass_hz (float): 2nd-order Butterworth high-pass corner; 0 = none.
+        max_frequency_hz (float): highest line frequency notched.
+        min_prominence_db (float): how far above the local floor a line must be.
+        bandwidth_hz (float): -3 dB width of each notch.
+        max_lines (int): at most this many notches, the most prominent first.
+        history_s (int): seconds of spectra the median is taken over.
+        update_s (int): seconds between line searches.
+        fixed_frequencies (sequence of float or None): notch exactly these
+            frequencies and do no detection; set_frequencies() can change
+            them later. None = detect.
+    """
+
+    SEGMENT = OUTPUT_RATE   # 1 s, 1 Hz bins
+
+    def __init__(self, highpass_hz=70.0, max_frequency_hz=7500.0, min_prominence_db=10.0,
+                 bandwidth_hz=4.0, max_lines=20, history_s=8, update_s=2,
+                 fixed_frequencies=None):
+        """Build the high-pass; notches come from detection or `fixed_frequencies`."""
+        self.highpass_hz = float(highpass_hz)
+        self.max_frequency_hz = float(max_frequency_hz)
+        self.min_prominence_db = float(min_prominence_db)
+        self.bandwidth_hz = float(bandwidth_hz)
+        self.max_lines = int(max_lines)
+        self.update_s = int(update_s)
+        if self.highpass_hz > 0:
+            self.hp_sos = butter(2, self.highpass_hz, 'highpass', fs=OUTPUT_RATE, output='sos')
+        else:
+            self.hp_sos = np.zeros((0, 6))
+        self.hp_zi = np.zeros((self.hp_sos.shape[0], 2))
+        self.lines = {}   # frequency -> [sos (1, 6), zi (1, 2)]
+        self.spectra = deque(maxlen=int(history_s))
+        self.window = np.hanning(self.SEGMENT)
+        self.acc = np.zeros(0)
+        self.since_update = 0
+        self.fixed = fixed_frequencies is not None
+        if self.fixed:
+            self.set_frequencies(fixed_frequencies)
+
+    def frequencies(self):
+        """Return the notch frequencies now in use, Hz, ascending."""
+        return sorted(self.lines)
+
+    def _notch(self, freq):
+        b, a = iirnotch(freq, freq / self.bandwidth_hz, fs=OUTPUT_RATE)
+        return np.concatenate([b, a])[None, :]
+
+    def set_frequencies(self, freqs):
+        """Notch exactly `freqs` (Hz) from the next sample on.
+
+        A line within 2 Hz of one already notched keeps that filter's state.
+        """
+        self._set_lines([float(f) for f in freqs])
+
+    def _set_lines(self, freqs):
+        old = self.lines
+        self.lines = {}
+        for f in freqs:
+            near = [g for g in old if abs(g - f) <= 2.0]
+            zi = old[near[0]][1] if near else np.zeros((1, 2))
+            self.lines[f] = [self._notch(f), zi]
+
+    def _detect(self):
+        spec = np.median(np.array(self.spectra), axis=0)
+        level = 10.0 * np.log10(spec + 1e-20)
+        prominence = level - median_filter(level, size=51, mode='nearest')
+        freqs = np.fft.rfftfreq(self.SEGMENT, 1.0 / OUTPUT_RATE)
+        # From 40 Hz even under the high-pass corner: a 2nd-order high-pass at
+        # 70 Hz takes only ~6 dB off the 50 Hz line, which stands 24-26 dB
+        # above the floor in the CSSR4Africa recordings.
+        lo = 40.0
+        peak = np.r_[False, (prominence[1:-1] >= prominence[:-2])
+                     & (prominence[1:-1] > prominence[2:]), False]
+        cand = np.where(peak & (prominence >= self.min_prominence_db)
+                        & (freqs >= lo) & (freqs <= self.max_frequency_hz))[0]
+        chosen = []
+        for k in cand[np.argsort(-prominence[cand])]:
+            if all(abs(freqs[k] - freqs[j]) > self.bandwidth_hz for j in chosen):
+                chosen.append(k)
+            if len(chosen) == self.max_lines:
+                break
+        return [float(freqs[k]) for k in chosen]
+
+    def samples_to_segment(self):
+        """Samples until the current 1 s analysis segment is complete."""
+        return self.SEGMENT - self.acc.size
+
+    def observe(self, x):
+        """Feed at most samples_to_segment() samples to the line detection.
+
+        Completing a segment may change the notch set, which then applies to
+        the next sample filtered.
+        """
+        self.acc = np.concatenate([self.acc, x])
+        if self.acc.size < self.SEGMENT:
+            return
+        seg, self.acc = self.acc[:self.SEGMENT], self.acc[self.SEGMENT:]
+        self.spectra.append(np.abs(np.fft.rfft(seg * self.window)) ** 2)
+        self.since_update += 1
+        if len(self.spectra) >= 4 and self.since_update >= self.update_s:
+            self._set_lines(self._detect())
+            self.since_update = 0
+
+    def filter(self, x):
+        """High-pass and notch x with the current notch set (no detection)."""
+        y = x
+        if self.hp_sos.shape[0]:
+            y, self.hp_zi = sosfilt(self.hp_sos, y, zi=self.hp_zi)
+        for f in sorted(self.lines):
+            sos, zi = self.lines[f]
+            y, self.lines[f][1] = sosfilt(sos, y, zi=zi)
+        return y
+
+    def process(self, x):
+        """Filter one mono block at 16 kHz; return a block of the same length."""
+        if self.fixed:
+            return self.filter(x)
+        out, i = [], 0
+        while i < len(x):
+            n = min(len(x) - i, self.samples_to_segment())
+            out.append(self.filter(x[i:i + n]))
+            self.observe(x[i:i + n])
+            i += n
+        return np.concatenate(out) if out else x
+
+
 class Pipeline:
     """Decimator + StreamingEnhancer, for 48 kHz int16 frames from /audio.
 
@@ -339,16 +499,18 @@ class Pipeline:
         azimuth_deg (float): look direction, degrees (0 = forward, + = left).
         min_wng_db (float): white-noise-gain bound for 'superdirective'.
         postfilter (PostFilter or None): optional noise suppression.
+        hum_remover (HumRemover or None): applied last, to the mono output.
     """
 
     def __init__(self, channel_map, beamformer='superdirective', azimuth_deg=0.0,
-                 min_wng_db=-10.0, postfilter=None):
+                 min_wng_db=-10.0, postfilter=None, hum_remover=None):
         """Build the weights once; they are fixed for the pipeline's life."""
         self.channel_map = list(channel_map)
         self.decimator = Decimator(len(self.channel_map))
         self.enhancer = StreamingEnhancer(
             beamformer_weights(beamformer, self.channel_map, azimuth_deg, min_wng_db),
             postfilter)
+        self.hum_remover = hum_remover
 
     def process(self, frames):
         """Map an (n, M) int16 or float block at 48 kHz to float mono at 16 kHz.
@@ -356,4 +518,7 @@ class Pipeline:
         Input and output are on the same scale (int16 in, int16-range float out).
         """
         x = np.asarray(frames, dtype=np.float64)
-        return self.enhancer.process(self.decimator.process(x))
+        y = self.enhancer.process(self.decimator.process(x))
+        if self.hum_remover is not None and y.size:
+            y = self.hum_remover.process(y)
+        return y
