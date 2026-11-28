@@ -12,7 +12,7 @@ jobs:
     container:
       image: ros:humble-perception-jammy
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
         with:
           path: src/pepper4dec
 
@@ -95,7 +95,7 @@ jobs:
     container:
       image: ros:humble-perception-jammy
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
         with:
           path: src/pepper4dec
 
@@ -172,7 +172,7 @@ jobs:
             echo "Per-file HTML reports: the coverage-report artifact (cpp/ and python/)."
           } >> "$GITHUB_STEP_SUMMARY"
 
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         with:
           name: coverage-report
           path: |
