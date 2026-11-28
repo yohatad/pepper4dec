@@ -11,8 +11,8 @@ entry point -- with use_sim_time forced true.
     --topics /points /camera/imu /imu/data /tf /tf_static
 
 Launch arguments::
-  config_file         l2lidar_rsimu.yaml = RealSense IMU (default) |
-                      l2lidar_node.yaml = the L2's own
+  config_file         l2lidar_rsimu.yaml = RealSense IMU (default, the only
+                      L2 config)
   rviz                open RViz
   publisher           urdf (default) = republish the rig from the URDF |
                       none = rely on the bag's own /tf_static (only when
@@ -56,8 +56,8 @@ def generate_launch_description():
     declare_config_file_cmd = DeclareLaunchArgument(
         'config_file', default_value='l2lidar_rsimu.yaml',
         description='Point-LIO config under point_lio/config. l2lidar_rsimu.yaml '
-                    '= RealSense IMU (default); l2lidar_node.yaml = the L2 s own, '
-                    'for A/B only (utils/L2_IMU/REPORT.md).')
+                    '= RealSense IMU (default, the only L2 config; '
+                    'utils/L2_IMU/REPORT.md says why).')
     declare_rviz_cmd = DeclareLaunchArgument('rviz', default_value='true')
 
     # 'urdf' with scope 'all' (below): the whole rig is republished even when

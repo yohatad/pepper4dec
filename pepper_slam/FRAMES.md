@@ -42,7 +42,7 @@ The two backends also disagree about that frame:
 * **Point-LIO** can rotate its world frame to align gravity (`gravity_align`).
 
 `mapping.gravity_align` is therefore **false** in
-`point_lio/config/l2lidar_node.yaml`, so both backends define `lio_init`
+`point_lio/config/l2lidar_rsimu.yaml`, so both backends define `lio_init`
 identically. Turning it back on breaks `level_source: calibration` below.
 
 ## The ladder

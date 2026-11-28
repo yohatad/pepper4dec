@@ -157,12 +157,12 @@ def generate_launch_description():
     declare_config_file_cmd = DeclareLaunchArgument(
         'config_file', default_value='l2lidar_rsimu.yaml',
         description='Point-LIO config: l2lidar_rsimu.yaml (RealSense IMU, '
-                    'matches the prior map) or l2lidar_node.yaml (the L2 s own).')
+                    'matches the prior map).')
     declare_body_frame_cmd = DeclareLaunchArgument(
         'body_frame', default_value='camera_imu_optical_frame',
-        description='Frame the filter estimates, matching config_file. '
-                    'camera_imu_optical_frame for l2lidar_rsimu.yaml, '
-                    'l2lidar_frame_imu for l2lidar_node.yaml.')
+        description='Frame the filter estimates, matching config_file s '
+                    'publish.body_frame (camera_imu_optical_frame for '
+                    'l2lidar_rsimu.yaml).')
     declare_rviz_config_cmd = DeclareLaunchArgument(
         'rviz_config',
         default_value=os.path.join(pkg_share, 'rviz', 'nav2_fastloc.rviz'),

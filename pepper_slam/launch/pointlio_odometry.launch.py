@@ -86,14 +86,14 @@ def generate_launch_description():
     flatten_base_frame = LaunchConfiguration('flatten_base_frame')
     bridge_level_frame = LaunchConfiguration('bridge_level_frame')
 
-    # The RealSense IMU is the permanent choice, and lio_odom_bridge hardcodes
-    # the matching camera_imu_optical_frame rather than deriving it, so
-    # l2lidar_node.yaml needs lidar_imu_frame:=l2lidar_frame_imu passed too.
+    # The RealSense IMU is the permanent choice (the L2-IMU config was
+    # removed), and lio_odom_bridge hardcodes the matching
+    # camera_imu_optical_frame rather than deriving it.
     declare_config_file_cmd = DeclareLaunchArgument(
         'config_file', default_value='l2lidar_rsimu.yaml',
-        description='Point-LIO config under point_lio/config. l2lidar_rsimu.yaml '
-                    'uses the RealSense IMU (default); l2lidar_node.yaml uses '
-                    'the L2 s own -- see utils/L2_IMU/REPORT.md.')
+        description='Point-LIO config under point_lio/config: l2lidar_rsimu.yaml, '
+                    'the RealSense IMU (the L2 s own loses heading; see '
+                    'utils/L2_IMU/REPORT.md).')
     declare_rviz_cmd = DeclareLaunchArgument('rviz', default_value='true')
     declare_publish_map_identity_cmd = DeclareLaunchArgument(
         'publish_map_identity', default_value='true',
