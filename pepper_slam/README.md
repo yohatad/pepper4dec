@@ -17,9 +17,19 @@ odom bridges, cloud filters and wheel-odometry TF); the estimators themselves
 https://github.com/user-attachments/assets/ee16bd38-b184-47ee-bdbe-cf9557ad9f97
 
 *Mapping with FAST-LIO and pose-graph loop closure (`fastlio_lc_l2`) on a
-recorded run: about 32 minutes of driving, sped up 16× to 2 minutes. RViz
+recorded 503 m run: about 32 minutes of driving, sped up 16× to 2 minutes. RViz
 (`rviz/slam_complete.rviz`) shows the raw and loop-closed maps, the occupancy
 grid, and Pepper's head and RealSense camera views.*
+
+## 📊 Results
+
+<div align="center">
+  <img src="../images/lio_trajectories.png" alt="Odometry trajectories on the 503 m run against the loop-closed FAST-LIO reference" width="900">
+</div>
+
+Over the same 503 m run, FAST-LIO odometry's position error against the
+loop-closed reference is 0.07 m RMS (0.16 m at worst), while Pepper's fused
+wheel and IMU odometry drifts to 18.3 m.
 
 ## ✨ Key Features
 - **ROS2 Native**: Built for ROS2 Humble
