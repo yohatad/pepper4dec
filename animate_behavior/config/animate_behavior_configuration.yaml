@@ -20,3 +20,8 @@ animate_behavior:
     gesture_interval_min: 2.5         # min seconds between gesture targets
     gesture_interval_max: 4.5         # max seconds between gesture targets
     gesture_rotation_interval: 5.0    # seconds between base rotation changes
+    # Hips and knee in "All"/"body". Off: arms, hands and base rotation only.
+    # The leg joints hold Pepper's posture; animating them through long
+    # waits for visitors overheated them (KneePitch 88 C, warning 720,
+    # 2026-11-29).
+    leg_animation_enabled: false

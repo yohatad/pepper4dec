@@ -76,6 +76,10 @@ AnimateBehaviorNode::AnimateBehaviorNode()
   declare_parameter("gesture_interval_min", 2.5);
   declare_parameter("gesture_interval_max", 4.5);
   declare_parameter("gesture_rotation_interval", 5.0);
+  // false: "All" and "body" leave the hips and knee alone (arms, hands and
+  // base rotation only). Those joints hold Pepper's posture, and animating
+  // them through long waits overheated them (KneePitch 88 C, warning 720).
+  declare_parameter("leg_animation_enabled", true);
 }
 
 // ─────────────────────────────────────────────────────────────────────────────
@@ -95,6 +99,7 @@ AnimateBehaviorNode::CallbackReturn AnimateBehaviorNode::on_configure(
   gesture_interval_min_ = get_parameter("gesture_interval_min").as_double();
   gesture_interval_max_ = get_parameter("gesture_interval_max").as_double();
   rotation_interval_ = get_parameter("gesture_rotation_interval").as_double();
+  leg_animation_enabled_ = get_parameter("leg_animation_enabled").as_bool();
   update_rate_ = get_parameter("gesture_update_rate").as_double();
   smoothing_factor_ = get_parameter("gesture_smoothing_factor").as_double();
   motion_speed_ = get_parameter("gesture_motion_speed").as_double();
@@ -337,7 +342,10 @@ void AnimateBehaviorNode::execute(const std::shared_ptr<GoalHandleAnimateBehavio
 
   std::unordered_set<std::string> limbs;
   if (behavior_ == "All" || behavior_ == "body") {
-    limbs.insert({"RArm", "LArm", "RHand", "LHand", "Leg"});
+    limbs.insert({"RArm", "LArm", "RHand", "LHand"});
+    if (leg_animation_enabled_) {
+      limbs.insert("Leg");
+    }
   }
   if (behavior_ == "All" || behavior_ == "arms") {
     limbs.insert({"RArm", "LArm"});

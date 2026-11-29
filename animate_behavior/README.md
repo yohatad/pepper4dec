@@ -44,6 +44,7 @@ Configuration is managed via `config/animate_behavior_configuration.yaml`:
 | `gesture_interval_min` | Minimum time between gesture targets (sec) | `2.5` |
 | `gesture_interval_max` | Maximum time between gesture targets (sec) | `4.5` |
 | `gesture_rotation_interval` | Time between base rotation changes (sec) | `5.0` |
+| `leg_animation_enabled` | Animate the hips and knee in `All`/`body`; `false` = arms, hands and base rotation only (the leg joints overheated in long waits) | `false` |
 | `gesture_smoothing_factor` | Exponential smoothing coefficient | `0.15` |
 | `gesture_motion_speed` | ALMotion speed parameter | `0.08` |
 | `led_enabled` | Enable/disable LED cascade animation | `true` |
@@ -160,13 +161,17 @@ The node supports multiple animation modes for different interaction scenarios:
 
 | Behavior Type | Limbs Animated | Description |
 |--------------|----------------|-------------|
-| `All` | Arms, Hands, Legs, Base | Full-body animation including all limbs and base rotation |
-| `body` | Arms, Hands, Legs | Torso and limb movements |
+| `All` | Arms, Hands, Legs*, Base | Full-body animation including all limbs and base rotation |
+| `body` | Arms, Hands, Legs*, Base | Same limbs and base rotation as `All` |
 | `arms` | Arms only | Arm movements (excludes hands) |
 | `hands` | Hands only | Hand opening/closing gestures |
 | `idle` | None | LEDs only; no limb gestures or rotation |
 | `rotation` | Base only | Base rotation without limb movement |
 | `home` | All limbs | Moves all joints to neutral home position then stops |
+
+\* Legs (hips and knee) only with `leg_animation_enabled: true`. The shipped
+configuration sets it `false`: those joints hold Pepper's posture, and
+animating them through long waits for visitors overheated them.
 
 > **Note:** The `home` behavior type provides an action-based stop mechanism, immediately returning all limbs to their neutral positions, canceling any ongoing animation, and turning off all face LEDs.
 
