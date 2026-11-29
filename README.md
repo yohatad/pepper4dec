@@ -99,17 +99,19 @@ git clone https://github.com/yohatad/naoqi_bridge_msgs2.git naoqi_bridge_msgs
 git clone https://github.com/yohatad/naoqi_driver2.git
 
 # Behavior trees (BehaviorTree.CPP itself comes from apt, through rosdep below)
-# Fork with a fix for a halt crash (upstream humble + one commit)
+# Fork with two crash fixes in RosActionNode (upstream humble + two commits)
 git clone -b pepper4dec https://github.com/yohatad/BehaviorTree.ROS2.git
 ```
 
 If `src/BehaviorTree.ROS2` was already cloned from upstream
 (`BehaviorTree/BehaviorTree.ROS2`), switch it to the fork rather than
-re-cloning. Without the fix, `behavior_controller` aborts with
+re-cloning. Without the fixes, `behavior_controller` aborts with
 `UnknownGoalHandleError` when an action node is halted before the server
-answers its next goal (e.g. a second tour in a row), and its
-`HaltingAnActionNodeBeforeItsSecondGoalIsAnsweredIsSafe` and
-`test_bt_scenarios` tests fail:
+answers its next goal (e.g. a second tour in a row), and crashes
+(SIGSEGV) when a cancelled goal's late result arrives as the node sends
+its next goal; its `HaltingAnActionNodeBeforeItsSecondGoalIsAnsweredIsSafe`,
+`ALateResultOfACanceledGoalDoesNotCrashTheNextGoal` and `test_bt_scenarios`
+tests fail:
 
 ```bash
 cd ~/ros2_ws/src/BehaviorTree.ROS2

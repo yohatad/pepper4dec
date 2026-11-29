@@ -182,6 +182,59 @@ TEST_F(BtRosTest, HaltingAnActionNodeBeforeItsSecondGoalIsAnsweredIsSafe) {
   }, ::testing::ExitedWithCode(0), "");
 }
 
+// On Pepper (2026-11-29) behavior_controller crashed (SIGSEGV) on the first
+// tick of an AnimateBehavior goal. animate_behavior answered every cancel only
+// after the node's server_timeout, so the cancelled goal's result arrived
+// while the node was not being ticked and waited in its executor. The next
+// goal's first tick processed it while goal_handle_ was still null (it is
+// reset when a goal is sent, until the server answers), and BT.ROS2's result
+// callback dereferenced the null handle. The late result must be ignored.
+TEST_F(BtRosTest, ALateResultOfACanceledGoalDoesNotCrashTheNextGoal) {
+  ::testing::GTEST_FLAG(death_test_style) = "threadsafe";
+  EXPECT_EXIT(
+  {
+    auto server = serveAction<AnimateBehavior>(
+      "/animate_behavior", [](const AnimateBehavior::Goal &) {
+        Reply<AnimateBehavior> reply;
+        reply.outcome = Outcome::kRunUntilCanceled;
+        reply.cancel_delay = std::chrono::milliseconds(2500);   // server_timeout is 2 s
+        return reply;
+      });
+    auto tree = treeFromText(
+      R"(<Parallel success_count="1" failure_count="1">
+           <AnimateBehavior duration_seconds="0"/>
+           <Sleep msec="300"/>
+         </Parallel>)");
+    if (tickUntilDone(tree) != NodeStatus::SUCCESS) {   // halts the goal; its result is late
+      std::_Exit(1);
+    }
+    // Not ticked meanwhile, as between two tour stops: the late result queues up.
+    std::this_thread::sleep_for(std::chrono::milliseconds(1500));
+    // The crash needs that result processed before the server accepts the
+    // next goal; a server slow to accept holds that window open every time.
+    server->setAcceptDelay(std::chrono::milliseconds(500));
+    if (tickUntilDone(tree) != NodeStatus::SUCCESS) {   // the second goal
+      std::_Exit(1);
+    }
+    std::_Exit(server->goals().size() == 2u ? 0 : 1);
+  }, ::testing::ExitedWithCode(0), "");
+}
+
+// A server that finishes a goal in the same instant it accepts it: its result
+// can arrive before tick() has stored the goal handle, and must still count.
+TEST_F(BtRosTest, AResultArrivingWithTheGoalAcceptanceIsNotLost) {
+  auto server = serveAction<AnimateBehavior>(
+    "/animate_behavior", [](const AnimateBehavior::Goal &) {
+      auto reply = withMessage<AnimateBehavior>(true, "instant");
+      reply.delay = std::chrono::milliseconds(0);
+      return reply;
+    });
+  auto tree = treeFromText(R"(<AnimateBehavior duration_seconds="1" message="{message}"/>)");
+  for (int run = 0; run < 20; ++run) {
+    ASSERT_EQ(tickUntilDone(tree), NodeStatus::SUCCESS) << "run " << run;
+  }
+}
+
 TEST_F(BtRosTest, GestureSendsEveryPort) {
   auto server = serveAction<Gesture>(
     "/gesture_execution", [](const Gesture::Goal &) {
