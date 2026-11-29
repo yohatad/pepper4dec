@@ -131,6 +131,7 @@ from .text_to_speech_implementation import (
     prepare_stream_audio,
     resample_chunks,
     split_into_sentences,
+    strip_naoqi_tags,
     synthesize_kokoro,
     stream_elevenlabs,
 )
@@ -521,6 +522,11 @@ class TextToSpeechNode(LifecycleNode):
 
     def speak_sentence(self, sentence: str):
         """Dispatch a single sentence to the active backend."""
+        if self.engine != "naoqi_ros":
+            # NAOqi's inline tags (\\pau=150\\ ...) mean nothing to other voices.
+            sentence = strip_naoqi_tags(sentence)
+            if not sentence:
+                return
         with self.state_lock:
             self.stop_requested = False
             self.is_speaking = True
