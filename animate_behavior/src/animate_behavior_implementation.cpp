@@ -329,7 +329,10 @@ void AnimateBehaviorNode::handleAccepted(
 
 void AnimateBehaviorNode::execute(const std::shared_ptr<GoalHandleAnimateBehavior> goal_handle)
 {
-  current_goal_handle_ = goal_handle;
+  {
+    std::lock_guard<std::mutex> lock(goal_mutex_);
+    current_goal_handle_ = goal_handle;
+  }
   start_time_ = get_clock()->now();
   auto goal = goal_handle->get_goal();
   duration_ = goal->duration_seconds;
@@ -377,10 +380,40 @@ void AnimateBehaviorNode::execute(const std::shared_ptr<GoalHandleAnimateBehavio
     goal_complete_ = false;
   }
 
-  // Block until stop() signals completion (mirrors Python's threading.Event().wait())
+  // Wait for stop() (duration reached, /animate_behavior/stop), a cancel, or
+  // a newer goal. A cancel used to be accepted and then ignored: the
+  // animation ran on, and the canceled result went out only at the next
+  // stop(), typically just as the client sent its next goal, where
+  // BT.ROS2's RosActionNode crashed on it (behavior_controller SIGSEGV,
+  // 2026-11-29). Now a cancel stops the animation and answers at once.
+  bool canceled = false;
+  bool preempted = false;
   {
     std::unique_lock<std::mutex> lock(goal_mutex_);
-    goal_cv_.wait(lock, [this] {return goal_complete_;});
+    while (!goal_complete_) {
+      if (goal_handle->is_canceling()) {
+        canceled = true;
+        break;
+      }
+      if (current_goal_handle_ != goal_handle) {
+        preempted = true;
+        break;
+      }
+      goal_cv_.wait_for(lock, std::chrono::milliseconds(20));
+    }
+  }
+  if (canceled) {
+    bool still_current;
+    {
+      std::lock_guard<std::mutex> lock(goal_mutex_);
+      still_current = current_goal_handle_ == goal_handle;
+    }
+    if (still_current) {
+      if (verbose_mode_) {
+        RCLCPP_INFO(get_logger(), "canceled: stopping the animation");
+      }
+      stop();   // a newer goal's animation is left alone
+    }
   }
 
   double elapsed = (get_clock()->now() - start_time_).seconds();
@@ -390,12 +423,19 @@ void AnimateBehaviorNode::execute(const std::shared_ptr<GoalHandleAnimateBehavio
     result->success = false;
     result->message = "Cancelled";
     goal_handle->canceled(result);
+  } else if (preempted) {
+    result->success = false;
+    result->message = "Replaced by a newer goal";
+    goal_handle->abort(result);
   } else {
     result->success = true;
     result->message = "Completed";
     goal_handle->succeed(result);
   }
-  current_goal_handle_.reset();
+  std::lock_guard<std::mutex> lock(goal_mutex_);
+  if (current_goal_handle_ == goal_handle) {
+    current_goal_handle_.reset();
+  }
 }
 
 void AnimateBehaviorNode::stopServiceCallback(
@@ -436,14 +476,19 @@ void AnimateBehaviorNode::stop()
 
 void AnimateBehaviorNode::feedbackUpdate()
 {
-  if (!current_goal_handle_ || !active_) {return;}
+  std::shared_ptr<GoalHandleAnimateBehavior> goal_handle;
+  {
+    std::lock_guard<std::mutex> lock(goal_mutex_);
+    goal_handle = current_goal_handle_;
+  }
+  if (!goal_handle || !active_) {return;}
   double elapsed = (get_clock()->now() - start_time_).seconds();
   auto feedback = std::make_shared<AnimateBehaviorAction::Feedback>();
   feedback->elapsed_time = static_cast<float>(elapsed);
   feedback->current_limb = limbs_to_animate_.empty() ? "" : limbs_to_animate_.front();
   feedback->gestures_completed = gesture_count_;
   feedback->is_running = active_;
-  current_goal_handle_->publish_feedback(feedback);
+  goal_handle->publish_feedback(feedback);
 
   if (duration_ > 0 && elapsed >= duration_) {
     if (verbose_mode_) {
