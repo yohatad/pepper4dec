@@ -128,6 +128,18 @@ enhanced audio, point `speech_event`'s `microphone_topic` at
 
 All are set in `config/audio_preprocessing_configuration.yaml`.
 
+To switch the processing off, set `beamformer: "none"` and
+`hum_removal_enabled: false`; only the conversion to 16 kHz is left. To
+bypass the node entirely, leave `speech_event`'s `microphone_topic` on
+`/audio`. A parameter file passed later overrides the package one (a bare
+`-p` does not override a node-named YAML entry):
+
+```bash
+ros2 run audio_preprocessing audio_preprocessing --ros-args \
+    --params-file <package share>/config/audio_preprocessing_configuration.yaml \
+    --params-file my_overrides.yaml
+```
+
 ## Running
 
 ```bash

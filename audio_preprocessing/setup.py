@@ -14,7 +14,7 @@ setup(
     zip_safe=True,
     maintainer="Yohannes",
     maintainer_email="yohatad123@gmail.com",
-    description="Beamforming front-end for Pepper's four head microphones",
+    description="Beamforming and hum-removal front-end for Pepper's four head microphones",
     license="BSD-3-Clause",
     entry_points={
         "console_scripts": [

@@ -2,8 +2,9 @@
 
 AudioPreprocessingNode: subscribes to Pepper's four-microphone /audio stream,
 beamforms it toward the head's look direction, removes the fan and mains hum,
-and publishes one enhanced 16 kHz channel for speech recognition. The signal processing lives in
-audio_preprocessing_dsp.py; this file is only the ROS wiring.
+and publishes one enhanced 16 kHz channel for speech recognition. The signal
+processing lives in audio_preprocessing_dsp.py; this file is only the ROS
+wiring.
 
 The beam is fixed in the head frame. Pepper's microphones are on its head and
 overt_attention turns the head toward the person it attends to, so the default

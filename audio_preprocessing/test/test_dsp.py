@@ -2,8 +2,9 @@
 
 Each test pins down a property the node relies on: lossless reconstruction,
 a distortionless beam toward the look direction, the white-noise-gain bound,
-directivity where speech energy is, block-size independence, and the
-decimator's pass and stop bands.
+directivity where speech energy is, block-size independence, the
+decimator's pass and stop bands, and hum removal (lines found and removed,
+the rest of the spectrum kept, voices and white noise left alone).
 """
 
 import numpy as np

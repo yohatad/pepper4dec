@@ -2,7 +2,12 @@
 # audio_preprocessing (node: audio_preprocessing)
 #
 # Beamforms Pepper's four head microphones (/audio, 48 kHz) toward the head's
-# look direction and publishes one enhanced 16 kHz channel for ASR.
+# look direction, removes the fan and mains hum, and publishes one enhanced
+# 16 kHz channel for ASR.
+#
+# To switch the processing off: beamformer "none" and hum_removal_enabled
+# false (only the 48 -> 16 kHz conversion is left). To bypass the node
+# entirely, leave speech_event's microphone_topic on /audio.
 # =============================================================================
 audio_preprocessing:
   ros__parameters:
@@ -13,7 +18,7 @@ audio_preprocessing:
 
     # none | delay_and_sum | superdirective.
     # superdirective: with hum removal, the lowest word error rate on the
-    # CSSR4Africa sound bags with Pepper's own noise added (33.1 % vs 54.0 %
+    # CSSR4Africa sound bags with Pepper's own noise added (35.8 % vs 55.8 %
     # for speech_event today at about -2 dB SNR; see README). none:
     # front-left only, for A/B tests.
     beamformer: "superdirective"
@@ -30,7 +35,7 @@ audio_preprocessing:
 
     # Single-channel noise suppression after the beamformer. Off: it raises
     # the SNR by ~10 dB but cuts the talker by 4-5 dB, and Whisper did worse
-    # with it at every noise level (36.2 % vs 33.1 % at about -2 dB SNR).
+    # with it at every noise level (39.7 % vs 35.8 % at about -2 dB SNR).
     postfilter_enabled: false
     postfilter_gain_floor_db: -12.0
 

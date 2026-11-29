@@ -4,8 +4,9 @@ Launch the audio_preprocessing node against the package configuration.
 
 Nodes started:
     audio_preprocessing/audio_preprocessing (node: audio_preprocessing)
-        Beamforms the four head microphones on /audio into one enhanced
-        16 kHz channel on /audio/enhanced.
+        Beamforms the four head microphones on /audio, removes the fan and
+        mains hum, and publishes one enhanced 16 kHz channel on
+        /audio/enhanced.
 
 Configuration:
     config/audio_preprocessing_configuration.yaml

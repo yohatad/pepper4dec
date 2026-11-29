@@ -1,7 +1,7 @@
 <package format="3">
   <name>audio_preprocessing</name>
   <version>0.1.0</version>
-  <description>Beamforming front-end for Pepper's four head microphones: /audio in, one enhanced 16 kHz channel out for speech recognition</description>
+  <description>Beamforming and hum-removal front-end for Pepper's four head microphones: /audio in, one enhanced 16 kHz channel out for speech recognition</description>
   <maintainer email="yohatad123@gmail.com">Yohannes</maintainer>
   <license>BSD-3-Clause</license>
 
