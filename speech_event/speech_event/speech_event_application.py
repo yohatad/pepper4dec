@@ -48,6 +48,7 @@ Parameters (code defaults; overridden by speech_event_configuration.yaml):
     pre_speech_buffer_ms (int, default: 200)
     intensity_threshold (double, default: 0.001)
     transcription_timeout_s (double, default: 5.0)
+    audio_gap_timeout_s (double, default: 1.0)
     action_server (bool, default: true)
     vad_always_active (bool, default: false)
     noise_cleaning_enabled (bool, default: true)

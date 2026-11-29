@@ -217,6 +217,7 @@ class SpeechRecognitionNode(LifecycleNode):
         self.declare_parameter("pre_speech_buffer_ms", 200)
         self.declare_parameter("intensity_threshold", 0.001)
         self.declare_parameter("transcription_timeout_s", 5.0)
+        self.declare_parameter("audio_gap_timeout_s", 1.0)
         self.declare_parameter("microphone_topic", "/audio")
         self.declare_parameter("action_server", True)
         self.declare_parameter("verbose_mode", False)
@@ -261,6 +262,7 @@ class SpeechRecognitionNode(LifecycleNode):
         self.pre_speech_buffer_ms = int(self.get_parameter("pre_speech_buffer_ms").value)
         self.intensity_threshold = float(self.get_parameter("intensity_threshold").value)
         self.transcription_timeout_s = float(self.get_parameter("transcription_timeout_s").value)
+        self.audio_gap_timeout_s = float(self.get_parameter("audio_gap_timeout_s").value)
         self.microphone_topic = self.get_parameter("microphone_topic").value
         self.action_server_enabled = bool(self.get_parameter("action_server").value)
         self.verbose_mode = bool(self.get_parameter("verbose_mode").value)
@@ -293,6 +295,9 @@ class SpeechRecognitionNode(LifecycleNode):
                 hum_fixed = [float(f) for f in hum_fixed_raw.split(",") if f.strip()]
             except ValueError:
                 errors.append(f"hum_frequencies_hz={hum_fixed_raw!r} must be comma-separated Hz")
+        if self.audio_gap_timeout_s < 0:
+            errors.append(f"audio_gap_timeout_s={self.audio_gap_timeout_s} must be >= 0 "
+                          "(0 = off)")
         if self.front_end_enabled:
             if self.beamformer not in BEAMFORMERS:
                 errors.append(f"beamformer={self.beamformer!r} must be one of {BEAMFORMERS}")
@@ -410,6 +415,11 @@ class SpeechRecognitionNode(LifecycleNode):
             self.sample_rate /
             self.vad_chunk_size)
         self.speech_chunk_count = 0
+        # Audio-gap watchdog: monotonic time the last audio callback ended,
+        # and whether the current gap was already handled.
+        self.last_audio_time = None
+        self.gap_handled = True
+        self.gap_timer = None
 
         # ── Transcription thread pool ─────────────────────────────────────────
         self.transcription_executor = ThreadPoolExecutor(
@@ -462,6 +472,13 @@ class SpeechRecognitionNode(LifecycleNode):
             AudioBuffer, self.microphone_topic, self.audio_callback, 50,
             callback_group=self._audio_cb_group,
         )
+        # Same callback group as the audio: the watchdog never runs during an
+        # audio callback, so the two never touch the VAD state at once.
+        self.last_audio_time = None
+        self.gap_handled = True
+        if self.audio_gap_timeout_s > 0:
+            self.gap_timer = self.create_timer(
+                0.1, self.check_audio_gap, callback_group=self._audio_cb_group)
         self.get_logger().info(
             f"SpeechRecognitionNode activated — listening on {self.microphone_topic}"
         )
@@ -470,6 +487,9 @@ class SpeechRecognitionNode(LifecycleNode):
     def on_deactivate(self, _state) -> TransitionCallbackReturn:
         """Unsubscribe from the microphone topic and deactivate the managed publishers."""
         self.destroy_subscription(self.audio_sub)
+        if self.gap_timer is not None:
+            self.destroy_timer(self.gap_timer)
+            self.gap_timer = None
         super().on_deactivate(_state)
         self.get_logger().info("SpeechRecognitionNode deactivated")
         return TransitionCallbackReturn.SUCCESS
@@ -752,6 +772,15 @@ class SpeechRecognitionNode(LifecycleNode):
         return True
 
     def audio_callback(self, msg: AudioBuffer):
+        """Process one message, then note when it ended for the audio-gap watchdog."""
+        try:
+            self.process_audio(msg)
+        finally:
+            # Taken at the end, so a slow callback is not mistaken for a gap.
+            self.last_audio_time = time.monotonic()
+            self.gap_handled = False
+
+    def process_audio(self, msg: AudioBuffer):
         """
         Process incoming audio:
         1. Front end: four microphones -> one enhanced 16 kHz channel. It runs
@@ -808,6 +837,34 @@ class SpeechRecognitionNode(LifecycleNode):
             vad_chunk = self.vad_pending_buffer[:self.vad_chunk_size]
             self.vad_pending_buffer = self.vad_pending_buffer[self.vad_chunk_size:]
             self.process_vad_chunk(vad_chunk)
+
+    def check_audio_gap(self):
+        """Close a sentence the audio stream stopped in the middle of.
+
+        A segment ends on silence, so when the stream itself stops (driver
+        restart, a dropped link to the robot, the end of a bag) the open
+        segment would never be transcribed, and its words would be prepended
+        to the next sentence once audio returned. After audio_gap_timeout_s
+        without a message, transcribe what was collected, and drop the
+        lookback audio and VAD state, which no longer join up with what comes
+        next.
+        """
+        if self.gap_handled or self.last_audio_time is None:
+            return
+        gap_s = time.monotonic() - self.last_audio_time
+        if gap_s < self.audio_gap_timeout_s:
+            return
+        self.gap_handled = True
+        if self.speech_active:
+            self.get_logger().warning(
+                f"No audio for {gap_s:.1f}s in the middle of speech; transcribing "
+                "what was heard")
+            self.finalize_speech_segment(0.0, reason="audio_gap")
+        else:
+            self._vlog(f"No audio for {gap_s:.1f}s")
+            self.reset_vad_state()
+        self.pre_speech_ring.clear()
+        self.vad_pending_buffer = np.zeros(0, dtype=np.float32)
 
     def log_hum_lines(self):
         """With verbose_mode, log the notched hum lines whenever they change."""
@@ -908,6 +965,8 @@ class SpeechRecognitionNode(LifecycleNode):
             silence_duration_s = self.silence_chunks * self.vad_chunk_size / self.sample_rate
             self._vlog(f"VAD: speech END (prob={speech_prob:.3f}, "
                        f"silence={silence_duration_s:.2f}s)")
+        elif reason == "audio_gap":
+            self._vlog("VAD: speech END (audio stopped)")
         else:
             self.get_logger().info(
                 f"VAD: speech END (max duration {self.max_speech_duration_s}s reached)")
