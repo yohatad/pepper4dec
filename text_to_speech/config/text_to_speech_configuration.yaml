@@ -46,3 +46,20 @@ text_to_speech:
     # Stream volume multiplier (kokoro_pepper / elevenlabs_pepper with playback_method=stream)
     # 1.0 = unity; clips at ±32767. Try 1.5–3.0 to boost Kokoro volume on Pepper.
     stream_volume: 2.0
+
+    # Co-speech gestures: Pepper gestures while it talks, with every engine
+    # (data/co_speech_gestures.yaml: a keyword gesture per sentence, body-talk
+    # between, arms home when speech ends). Needs naoqi_driver's
+    # /naoqi_driver/run_animation action.
+    # Deliberate gestures win: while an action listed in
+    # gesture_yield_to_actions has an active goal, the co-speech gesture is
+    # cancelled and none starts; they resume if Pepper is still talking. No
+    # gestures while the base moves (gesture_cmd_vel_topic). The behavior
+    # tree can switch them with /text_to_speech/set_gestures_enabled.
+    co_speech_gestures_enabled: true
+    gesture_config: "data/co_speech_gestures.yaml"   # relative to the package share, or absolute
+    gesture_yield_to_actions: "/gesture_execution,/animate_behavior"
+    gesture_run_animation_action: "/naoqi_driver/run_animation"
+    gesture_joint_angles_topic: "/joint_angles"
+    gesture_cmd_vel_topic: "/cmd_vel"
+    gesture_home_speed: 0.15                          # fraction of max joint speed

@@ -15,6 +15,7 @@ The **Text-to-Speech (TTS)** package is a ROS2 package designed to synthesize an
 - **ElevenLabs Streaming**: Audio starts playing within ~200 ms of the first API chunk
 - **Sentence Queue**: Background playback thread ensures strict ordering
 - **Microphone Muting**: Automatic mic control during playback
+- **Co-speech Gestures**: Pepper gestures while it talks, with every engine; deliberate gestures (`gesture_execution`) take priority, and the arms go home when speech ends
 - **ROS2 Action Server**: `/text_to_speech` action for programmatic TTS calls with completion feedback
 
 ## ✅ Prerequisites
@@ -96,6 +97,39 @@ also works at runtime; changes take effect on the next `configure`).
 | `elevenlabs_similarity_boost` | ElevenLabs similarity boost (0.0–1.0) | `0.75` |
 | `elevenlabs_style` | ElevenLabs style exaggeration (0.0–1.0) | `0.0` |
 | `elevenlabs_speed` | ElevenLabs speaking speed multiplier | `1.0` |
+| `co_speech_gestures_enabled` | Gesture while talking | `true` |
+| `gesture_config` | Gesture vocabulary, relative to the package share or absolute | `data/co_speech_gestures.yaml` |
+| `gesture_yield_to_actions` | Comma-separated actions whose active goals stop co-speech gestures | `/gesture_execution,/animate_behavior` |
+| `gesture_run_animation_action` | naoqi_driver's animation action | `/naoqi_driver/run_animation` |
+| `gesture_joint_angles_topic` | Where the home pose is sent | `/joint_angles` |
+| `gesture_cmd_vel_topic` | No gestures while this moves the base | `/cmd_vel` |
+| `gesture_home_speed` | Speed of the move home, fraction of max | `0.15` |
+
+## 🙌 Co-speech Gestures
+
+NAOqi gestures only with its own `ALAnimatedSpeech`, which cannot animate audio
+synthesised elsewhere and cannot be interrupted by a deliberate gesture. So
+`text_to_speech_gesture.py` gestures for every engine itself, from Pepper's
+built-in animation library through `naoqi_driver`'s `/naoqi_driver/run_animation`
+action:
+
+- When a sentence's audio starts (not when synthesis starts), the first keyword
+  in it picks a matching gesture: "hello" waves, "you" points to the listener,
+  "this" shows, "I don't know" shrugs ... (`data/co_speech_gestures.yaml`,
+  editable). Body-talk gestures fill the rest of the speech.
+- When speech ends, the running gesture may finish for 0.6 s (an LLM streaming
+  its next sentence keeps it going); then it is cancelled and the arms go to the
+  home pose (arms at the sides, as in `animate_behavior`) on `/joint_angles`.
+- **Deliberate gestures win.** While `/gesture_execution` or `/animate_behavior`
+  has an active goal (seen on its `_action/status` topic), the co-speech gesture
+  is cancelled at once (about 0.1 s) and none starts; the arms are left to that
+  action, not sent home. If Pepper is still talking when it ends, co-speech
+  gestures resume. The behavior tree needs no extra step for this: whatever it
+  runs on those actions takes priority.
+- No gestures while the base moves (`/cmd_vel`), and the tree can switch them
+  off and on with `/text_to_speech/set_gestures_enabled` (`std_srvs/SetBool`).
+
+`naoqi_ros` speaks with `ALTextToSpeech`, so it is gestured the same way.
 
 ## 🚀 Running
 
@@ -124,6 +158,8 @@ ros2 action send_goal /text_to_speech dec_interfaces/action/TTS "{text: 'Hello, 
 | Topic | Type | Description |
 |-------|------|-------------|
 | `/text_to_speech/input` | `std_msgs/String` | Text to speak — accepts sentences from any source |
+| `/gesture_execution/_action/status`, `/animate_behavior/_action/status` | `action_msgs/GoalStatusArray` | Deliberate gestures: co-speech gestures stop while a goal is active |
+| `/cmd_vel` | `geometry_msgs/Twist` | No co-speech gestures while the base moves |
 
 ### Published Topics
 
@@ -131,12 +167,19 @@ ros2 action send_goal /text_to_speech dec_interfaces/action/TTS "{text: 'Hello, 
 |-------|------|-------------|
 | `/text_to_speech/speaking` | `std_msgs/Bool` | `True` while Pepper is speaking |
 | `/speech` | `std_msgs/String` | Text forwarded to NAOqi TTS (naoqi_ros backend only) |
+| `/joint_angles` | `naoqi_bridge_msgs/JointAnglesWithSpeed` | Arms' home pose after speech (co-speech gestures) |
 
 ### Action Servers
 
 | Action | Type | Description |
 |--------|------|-------------|
 | `/text_to_speech` | `dec_interfaces/action/TTS` | Speak text and block until complete |
+
+### Services
+
+| Service | Type | Description |
+|---------|------|-------------|
+| `/text_to_speech/set_gestures_enabled` | `std_srvs/SetBool` | Switch co-speech gestures on or off |
 
 ### Service Clients
 
@@ -152,6 +195,7 @@ ros2 action send_goal /text_to_speech dec_interfaces/action/TTS "{text: 'Hello, 
 | Action | Type | Used when |
 |--------|------|----------|
 | `/naoqi_driver/play_audio` | `naoqi_bridge_msgs/action/PlayAudio` | `file` playback mode |
+| `/naoqi_driver/run_animation` | `naoqi_bridge_msgs/action/RunBehavior` | Co-speech gestures |
 
 ## 🔌 Action Interface
 
@@ -183,6 +227,7 @@ text_to_speech/
 ├── config/
 │   └── text_to_speech_configuration.yaml     # ROS2 parameters
 ├── data/
+│   ├── co_speech_gestures.yaml               # keyword gestures, body talk, home pose
 │   └── pepper_topics.yaml                    # topic name overrides
 ├── launch/
 │   └── text_to_speech.launch.py
@@ -191,6 +236,8 @@ text_to_speech/
 ├── resource/
 │   └── text_to_speech
 ├── test/
+│   ├── test_audio_helpers.py                 # sentence splitting, durations, resampling
+│   ├── test_gesture.py                       # co-speech gesture decisions
 │   ├── test_flake8.py                        # ament_flake8 lint stub (colcon test)
 │   └── test_pep257.py                        # ament_pep257 lint stub (colcon test)
 ├── manual_tests/
@@ -198,6 +245,7 @@ text_to_speech/
 ├── text_to_speech/
 │   ├── __init__.py
 │   ├── text_to_speech_application.py         # node entry point, lifecycle node
+│   ├── text_to_speech_gesture.py             # co-speech gestures
 │   └── text_to_speech_implementation.py      # synthesis/playback backend helpers
 ├── package.xml
 ├── setup.py
@@ -229,7 +277,7 @@ flowchart TD
 
 | Transition | What happens |
 |---|---|
-| `configure` | Create the sentence queue/state; warm up Kokoro (`kokoro_local`/`kokoro_pepper` only); create the local `AudioPlayer` (`kokoro_local`/`elevenlabs_local` only); create the `/text_to_speech/speaking` publisher (+ NAOqi speech topic publisher for `naoqi_ros`); create the mic-mute client, and the pepper-backend load/unload/send-buffer/play_audio clients (`kokoro_pepper`/`elevenlabs_pepper` only); create the `/text_to_speech` action server |
+| `configure` | Create the sentence queue/state; warm up Kokoro (`kokoro_local`/`kokoro_pepper` only); create the local `AudioPlayer` (`kokoro_local`/`elevenlabs_local` only); create the `/text_to_speech/speaking` publisher (+ NAOqi speech topic publisher for `naoqi_ros`); create the mic-mute client, the co-speech gestures (animation client, home-pose publisher, `/text_to_speech/set_gestures_enabled`), and the pepper-backend load/unload/send-buffer/play_audio clients (`kokoro_pepper`/`elevenlabs_pepper` only); create the `/text_to_speech` action server |
 | `activate` | Subscribe to `/text_to_speech/input`, start the background playback thread |
 | `deactivate` | Stop the playback thread, drain the sentence queue, destroy the subscription |
 | `cleanup` | Destroy publishers/clients/action server (engine-dependent, mirroring `configure`), release the audio player |
@@ -243,7 +291,7 @@ colcon test --packages-select text_to_speech
 colcon test-result --verbose
 ```
 
-Besides the linters, this runs unit tests for sentence splitting, speech-duration estimation and the audio resampling/chunking.
+Besides the linters, this runs unit tests for sentence splitting, speech-duration estimation, the audio resampling/chunking, and the co-speech gesture decisions (keyword gestures, body talk, arms home after speech, deliberate gestures taking priority).
 
 To test playback without the node, from `text_to_speech/`:
 
