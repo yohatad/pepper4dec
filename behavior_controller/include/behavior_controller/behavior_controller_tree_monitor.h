@@ -24,8 +24,7 @@
  * within the DEC project.
  */
 
-#ifndef BEHAVIOR_CONTROLLER__BEHAVIOR_CONTROLLER_TREE_MONITOR_H_
-#define BEHAVIOR_CONTROLLER__BEHAVIOR_CONTROLLER_TREE_MONITOR_H_
+#pragma once
 
 #include <behaviortree_cpp/bt_factory.h>
 #include <behaviortree_cpp/loggers/abstract_logger.h>
@@ -84,5 +83,3 @@ private:
 };
 
 }  // namespace behavior_controller
-
-#endif  // BEHAVIOR_CONTROLLER__BEHAVIOR_CONTROLLER_TREE_MONITOR_H_
