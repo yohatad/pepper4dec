@@ -101,6 +101,8 @@ install(PROGRAMS
   scripts/bag_test/cm_bag_judge.py
   # live tuning aid: colours what the safety chain cuts (safety_cut_viz.launch.py)
   scripts/safety_cut_viz.py
+  # wheel-odometry test profile (pepper_nav2_odom.launch.py): map -> odom from a start pose
+  scripts/start_pose_localization.py
   DESTINATION lib/${PROJECT_NAME}
 )
 
