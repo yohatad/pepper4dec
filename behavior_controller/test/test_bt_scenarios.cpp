@@ -324,11 +324,16 @@ protected:
         const std::string lower = TextUtils::toLowerCase(goal.prompt);
         Reply<ConversationManager> reply;
         reply.result.success = true;
+        // As conversation_manager answers: an intent, plus "yes"/"no" for
+        // AFFIRMATIVE/NEGATIVE and a chat reply otherwise.
         if (lower.rfind("yes", 0) == 0) {
+          reply.result.intent = "AFFIRMATIVE";
           reply.result.response = "yes";
         } else if (lower.rfind("no", 0) == 0) {
+          reply.result.intent = "NEGATIVE";
           reply.result.response = "no";
         } else {
+          reply.result.intent = "SOCIAL_SMALL_TALK";
           reply.result.response = "Answer to: " + goal.prompt;
         }
         return reply;

@@ -132,7 +132,7 @@
 
   <!-- Listens for one answer (ASR only, no tablet available). SUCCESS when it
        is yes. {visitor_answer} holds the classified answer: "yes", "no",
-       anything else when unclear, empty when nothing was heard. The
+       "unclear" otherwise, empty when nothing was heard. The
        microphone is switched off again on every path. -->
   <BehaviorTree ID="ListenForYes">
     <Sequence name="ListenOnce">
@@ -425,7 +425,7 @@
 
     <Action ID="IsVisitorResponseYes">
       <input_port name="visitor_response" default="{visitor_response}">Raw ASR utterance classified by ConversationManager</input_port>
-      <output_port name="answer" default="{visitor_answer}">Classified answer: yes, no, anything else (unclear), or empty</output_port>
+      <output_port name="answer" default="{visitor_answer}">Classified answer: yes, no, unclear, or empty (nothing heard)</output_port>
     </Action>
 
     <!-- Conditions -->

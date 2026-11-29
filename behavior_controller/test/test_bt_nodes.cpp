@@ -437,13 +437,30 @@ TEST_F(BtRosTest, TtsSendsTextAndMapsResult) {
   EXPECT_EQ(tree.rootBlackboard()->get<std::string>("message"), "spoken");
 }
 
+TEST(VisitorAnswer, ComesFromTheIntentNotTheReplyText) {
+  using behavior_controller::classifyVisitorAnswer;
+  EXPECT_EQ(classifyVisitorAnswer("AFFIRMATIVE", "yes"), "yes");
+  EXPECT_EQ(classifyVisitorAnswer("NEGATIVE", "no"), "no");
+  // The chat reply from Pepper's test tour: unclear, however it is worded.
+  EXPECT_EQ(
+    classifyVisitorAnswer("OFF_TOPIC", "Sure, \\pau=150\\ enjoy the next video."), "unclear");
+  EXPECT_EQ(classifyVisitorAnswer("SOCIAL_SMALL_TALK", "yes"), "unclear");
+  EXPECT_EQ(classifyVisitorAnswer("AFFIRMATIVE", "Sure, let's go!"), "yes");
+  // Intent not parsed: a bare yes/no reply still counts, anything else is unclear.
+  EXPECT_EQ(classifyVisitorAnswer("UNKNOWN", " Yes. "), "yes");
+  EXPECT_EQ(classifyVisitorAnswer("", "no"), "no");
+  EXPECT_EQ(classifyVisitorAnswer("UNKNOWN", "Yes, the cafe is open."), "unclear");
+}
+
 TEST_F(BtRosTest, IsVisitorResponseYesFollowsTheClassifiedAnswer) {
   auto server = serveAction<ConversationManager>(
     "/conversation_manager", [](const ConversationManager::Goal & goal) {
       Reply<ConversationManager> reply;
       reply.result.success = true;
-      // The conversation manager answers "yes"/"no"; case must not matter.
-      reply.result.response = goal.prompt.rfind("yes", 0) == 0 ? "Yes" : "no";
+      // As conversation_manager answers: an intent, and "yes"/"no" as the reply.
+      const bool yes = goal.prompt.rfind("yes", 0) == 0;
+      reply.result.intent = yes ? "AFFIRMATIVE" : "NEGATIVE";
+      reply.result.response = yes ? "Yes" : "no";
       return reply;
     });
 
@@ -460,6 +477,25 @@ TEST_F(BtRosTest, IsVisitorResponseYesFollowsTheClassifiedAnswer) {
     ASSERT_TRUE(tree.rootBlackboard()->get("visitor_answer", answer));
     EXPECT_EQ(answer, expected == NodeStatus::SUCCESS ? "yes" : "no");
   }
+}
+
+// What happened on Pepper: an overheard sentence, classified OFF_TOPIC, came
+// back with a chat reply. The answer must be "unclear", so the tour asks again.
+TEST_F(BtRosTest, IsVisitorResponseYesTreatsAChatReplyAsUnclear) {
+  serveAction<ConversationManager>(
+    "/conversation_manager", [](const ConversationManager::Goal &) {
+      Reply<ConversationManager> reply;
+      reply.result.success = true;
+      reply.result.intent = "OFF_TOPIC";
+      reply.result.response = "Sure, \\pau=150\\ enjoy the next video.";
+      return reply;
+    });
+  auto tree = treeFromText(R"(<IsVisitorResponseYes visitor_response="{visitor_response}"/>)");
+  tree.rootBlackboard()->set("visitor_response", std::string("I'm going to go to the next video."));
+  EXPECT_EQ(tickUntilDone(tree), NodeStatus::FAILURE);
+  std::string answer;
+  ASSERT_TRUE(tree.rootBlackboard()->get("visitor_answer", answer));
+  EXPECT_EQ(answer, "unclear");
 }
 
 TEST_F(BtRosTest, ActionNodeFailsWhenItsServerIsMissing) {

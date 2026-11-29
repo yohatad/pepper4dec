@@ -777,6 +777,16 @@ public:
 };
 
 /**
+ * @brief The visitor's answer from conversation_manager's classification:
+ * "yes" (AFFIRMATIVE), "no" (NEGATIVE), else "unclear". Only when the
+ * intent is missing or UNKNOWN, a reply of exactly "yes" or "no" counts.
+ */
+namespace behavior_controller
+{
+std::string classifyVisitorAnswer(const std::string & intent, const std::string & response);
+}  // namespace behavior_controller
+
+/**
  * @class IsVisitorResponseYes
  * @brief Sends the raw visitor utterance to ConversationManager.
  *
