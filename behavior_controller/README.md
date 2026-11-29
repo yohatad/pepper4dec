@@ -15,7 +15,7 @@ The **Behavior Controller** package orchestrates robot behavior on the Pepper ro
 - **Streaming TTS**: Sentences stream to `/text_to_speech/input` while the LLM generates; the `TTS` BT node blocks until playback is complete
 - **Configurable**: Configuration via YAML file; active scenario selectable at runtime
 - **Knowledge Base Driven**: Loads location data and cultural phrases from YAML knowledge bases
-- **Groot2 Compatible**: Publishes BT state for live visualization in Groot2
+- **Live tree viewer**: a Groot2-style view of the running tree in a browser (`bt_viewer`), for trees of any size
 
 ## ✅ Prerequisites
 - **ROS2 Humble** or newer
@@ -54,6 +54,7 @@ Managed via `config/behavior_controller_configuration.yaml`:
 | `environment_knowledge_base` | YAML file with locations, tour stops, and gesture targets; its own `utility_phrases` (the welcome, the tour question) replace the culture file's | `decEnvironmentKnowledgeBase_short.yaml` |
 | `visitor_cooldown` | Seconds the tours wait after a goodbye before looking for the next visitor (0: at once) | `15.0` |
 | `verbose_mode` | Print per-tick action goals, feedback, and results | `true` |
+| `tree_monitor_enabled` | Publish the tree and its node statuses for the live viewer (`bt_viewer`) | `true` |
 
 ## 🚀 Running
 
@@ -74,6 +75,32 @@ ros2 launch dec_launch dec_system.launch.py
 ```bash
 ros2 run behavior_controller behavior_controller
 ```
+
+## 👀 Live Tree Viewer
+
+Free Groot2 monitors trees of up to 20 nodes, and the tours have 118, so the
+package has its own live view. `behavior_controller` publishes its tree and
+every node status change (`tree_monitor_enabled`, on by default), and
+`bt_viewer` draws them in a browser the way Groot2 does:
+
+```bash
+ros2 launch behavior_controller behavior_controller.launch.py   # starts bt_viewer too
+ros2 run behavior_controller bt_viewer.py                       # or on its own
+# then open http://localhost:8070, or http://<robot PC>:8070 from another machine
+```
+
+- Boxes by node kind (Control, Decorator, Action, Condition, SubTree), with
+  the values given in the XML (the `TTS` text, the `Navigate` goal ...).
+- Border by status: running (orange, glowing), success (green), failure
+  (red); after BT.CPP resets a node to idle, its last result stays, faded.
+- Subtrees open and close by clicking their header; **Follow** opens the
+  running branch and keeps it in view. Drag to pan, wheel to zoom, **Fit**.
+- Side panel: what is running now and where in the tree, the ports of the
+  node you click, and a timestamped log of transitions.
+
+Topics (`std_msgs/String`, JSON): `/behavior_controller/tree` (latched, the
+structure) and `/behavior_controller/tree_status` (changes every 100 ms, a
+snapshot every 2 s). The page needs no internet access.
 
 ## 🖥️ ROS Interface
 

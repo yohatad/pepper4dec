@@ -1,0 +1,68 @@
+# Environment Knowledge Base: a 3-stop TEST tour in a cleared 3 m x 3 m area
+# of pepper_map_lc (centre (2.1, -0.6), next to the map origin), for running
+# lab_tour/dec_Tour with the wheel-odometry navigation profile
+# (dec_system nav_profile:=odom) before the lidar and the RealSense are back.
+#
+# Pepper starts, and waits between visitors, on the map origin facing +x
+# (east), which is also the odom profile's default start pose: put it on that
+# marked spot before launching, and call /start_pose_localization/reset if it
+# is put back there later.
+#
+# Poses: x, y in metres in the map; theta in degrees (0 = +x/east,
+# 90 = north). Gesture targets: what Pepper points at (x, y, z in metres).
+tour_specification: [1, 2, 3]
+
+standby_pose:
+  x: 0.0
+  y: 0.0
+  theta: 0.0
+
+# No idle animation in this test: the tour's AnimateBehavior and
+# StopAnimateBehavior are skipped (long waits with it overheated the legs,
+# and the base rotation is unexpected while testing).
+idle_animation: false
+
+utility_phrases:
+  english:
+    welcome_speech: "Hello, and welcome!"
+    query_tour_speech: "Would you like a short tour of this room?"
+
+locations:
+  1:
+    robot_location_description: "Test stop 1, facing the north wall"
+    robot_location_pose:
+      x: 1.4
+      y: 0.0
+      theta: 90.0
+    gesture_target:
+      x: 1.4
+      y: 1.1
+      z: 1.0
+    gesture_message_english: "This is our first stop. Over here is the north wall of the room."
+    cultural_knowledge: ["DeicticShape"]
+
+  2:
+    robot_location_description: "Test stop 2, facing the large object to the east"
+    robot_location_pose:
+      x: 2.8
+      y: -0.6
+      theta: 0.0
+    gesture_target:
+      x: 4.2
+      y: -1.6
+      z: 0.8
+    gesture_message_english: "Our second stop. Look at the large object over there, on my right."
+    cultural_knowledge: ["DeicticShape"]
+
+  3:
+    robot_location_description: "Test stop 3, facing the small object to the west"
+    robot_location_pose:
+      x: 2.0
+      y: -1.5
+      theta: 180.0
+    gesture_target:
+      x: 0.5
+      y: -1.0
+      z: 0.5
+    gesture_message_english: "And this is our last stop. There is a small object just over there. Thank you for taking the tour with me."
+    cultural_knowledge: ["DeicticShape"]

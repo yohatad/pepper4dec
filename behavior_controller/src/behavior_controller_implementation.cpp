@@ -1792,6 +1792,14 @@ BT::Blackboard::Ptr createRootBlackboard()
   for (const auto & [phraseId, phrase] : KnowledgeManager::instance().getUtilityPhrases()) {
     blackboard->set(phraseId, phrase);
   }
+  // The tours' start and standby pose ({standby_x/y/theta}, theta in radians,
+  // as Navigate takes it).
+  const auto standby = KnowledgeManager::instance().getStandbyPose();
+  blackboard->set<double>("standby_x", standby.x);
+  blackboard->set<double>("standby_y", standby.y);
+  blackboard->set<double>("standby_theta", standby.theta * M_PI / 180.0);
+  // The tours skip their idle animation when the knowledge base turns it off.
+  blackboard->set<bool>("idle_animation", KnowledgeManager::instance().isIdleAnimationEnabled());
   // The tours' Sleep between visitors (visitor_cooldown, in seconds).
   const double cooldown = std::max(0.0, ConfigManager::instance().getVisitorCooldown());
   blackboard->set<unsigned>(

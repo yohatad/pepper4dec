@@ -31,6 +31,7 @@ find_package(ament_index_cpp REQUIRED)
 add_library(${PROJECT_NAME}_lib
   src/behavior_controller_implementation.cpp
   src/behavior_controller_utilities.cpp
+  src/behavior_controller_tree_monitor.cpp
 )
 target_include_directories(${PROJECT_NAME}_lib PUBLIC
   $<BUILD_INTERFACE:${CMAKE_CURRENT_SOURCE_DIR}/include>
@@ -65,6 +66,9 @@ install(TARGETS behavior_controller ${PROJECT_NAME}_lib
 install(DIRECTORY include/  DESTINATION include/)
 install(DIRECTORY config/   DESTINATION share/${PROJECT_NAME}/config)
 install(DIRECTORY data/     DESTINATION share/${PROJECT_NAME}/data)
+# Live tree viewer: the node and the page it serves.
+install(PROGRAMS scripts/bt_viewer.py DESTINATION lib/${PROJECT_NAME})
+install(DIRECTORY viewer/   DESTINATION share/${PROJECT_NAME}/viewer)
 
 if(EXISTS ${CMAKE_CURRENT_SOURCE_DIR}/launch)
   install(DIRECTORY launch/ DESTINATION share/${PROJECT_NAME}/launch)
@@ -106,6 +110,13 @@ if(BUILD_TESTING)
   ament_cpplint(FILTERS "-legal/copyright")
 
   find_package(ament_cmake_gtest REQUIRED)
+  ament_add_gtest(test_tree_monitor test/test_tree_monitor.cpp)
+  target_link_libraries(test_tree_monitor ${PROJECT_NAME}_lib)
+
+  find_package(ament_cmake_pytest REQUIRED)
+  ament_add_pytest_test(test_bt_viewer test/test_bt_viewer.py
+    WORKING_DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR})
+
   ament_add_gtest(test_behavior_controller_utilities
     test/test_behavior_controller_utilities.cpp
   )

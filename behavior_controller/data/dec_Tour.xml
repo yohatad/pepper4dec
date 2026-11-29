@@ -9,8 +9,22 @@
   on and off around each question.
 
   lab_tour.xml and dec_Tour.xml are the same tree: what differs between the
-  lab and the DEC (exhibits, welcome, tour question) is in the environment
-  knowledge base.
+  lab and the DEC (exhibits, welcome, tour question, the standby pose the tour
+  starts from and returns to) is in the environment knowledge base.
+
+  The idle animation (AnimateBehavior, StopAnimateBehavior) is skipped when
+  the knowledge base sets idle_animation: false (blackboard {idle_animation}).
+  A skipped AnimateBehavior does not end the Parallel it is in: those need one
+  success, and a skipped child is not one.
+
+  Overt attention faces the visitor while Pepper speaks and is off while it
+  moves: every drive (NavigateToLocation, DriveToStandby) and each pointing
+  gesture, whose head movement would otherwise fight it.
+
+  Pepper speaks through text_to_speech (the TTS node), not ALAnimatedSpeech:
+  its co-speech gestures give way to gesture_execution, so the deictic
+  gesture during each exhibit description owns the arm, and any TTS engine
+  (Kokoro, ElevenLabs, NAOqi) can be used.
 -->
 <root BTCPP_format="4" main_tree_to_execute="TourGuide">
 
@@ -38,7 +52,7 @@
             <SubTree ID="VisitExhibit" _autoremap="true"/>
             <Sequence name="TourFailed">
               <Action ID="SetBlackboardValue" key="tour_failed" value="true"/>
-              <Action ID="SpeechWithFeedback" say="{tour_failed_speech}"/>
+              <Action ID="TTS" text="{tour_failed_speech}"/>
             </Sequence>
           </Fallback>
         </Sequence>
@@ -57,7 +71,7 @@
            Parallel succeeds as soon as IsVisitorDiscovered succeeds,
            then halts AnimateBehavior cleanly -->
       <Parallel success_count="1" failure_count="1" name="AnimateWhileDetecting">
-        <Action ID="AnimateBehavior" behavior_type="All" selected_range="0.5" duration_seconds="0"/>
+        <Action ID="AnimateBehavior" _skipIf="!idle_animation" behavior_type="All" selected_range="0.5" duration_seconds="0"/>
         <Action ID="IsVisitorDiscovered" timeout="30.0"/>
       </Parallel>
     </Sequence>
@@ -67,17 +81,17 @@
   <BehaviorTree ID="EngageVisitor">
     <Sequence name="EngageVisitorSequence">
       <!-- Stop animations, perform welcome gesture, then resume -->
-      <Action ID="StopAnimateBehavior"/>
+      <Action ID="StopAnimateBehavior" _skipIf="!idle_animation"/>
       <Action ID="Gesture" gesture_type="iconic" gesture_name="welcome" gesture_duration="2000"/>
 
       <!-- Animate in background for the rest of engagement;
            Parallel succeeds when the inner Sequence completes,
            then halts AnimateBehavior cleanly -->
       <Parallel success_count="1" failure_count="1" name="AnimateWhileEngaging">
-        <Action ID="AnimateBehavior" behavior_type="All" selected_range="0.5" duration_seconds="0"/>
+        <Action ID="AnimateBehavior" _skipIf="!idle_animation" behavior_type="All" selected_range="0.5" duration_seconds="0"/>
         <Sequence name="EngageSequence">
           <!-- Welcome speech -->
-          <Action ID="SpeechWithFeedback" say="{welcome_speech}"/>
+          <Action ID="TTS" text="{welcome_speech}"/>
 
           <!-- Establish mutual gaze with fallback -->
           <Action ID="SetOvertAttention" enabled="true"/>
@@ -87,7 +101,7 @@
           </Fallback>
 
           <!-- Query for tour -->
-          <Action ID="SpeechWithFeedback" say="{query_tour_speech}"/>
+          <Action ID="TTS" text="{query_tour_speech}"/>
         </Sequence>
       </Parallel>
     </Sequence>
@@ -103,13 +117,13 @@
         <SubTree ID="ListenForYes" _autoremap="true"/>
         <Sequence name="AskAgainIfUnclear">
           <ScriptCondition code="visitor_answer != '' &amp;&amp; visitor_answer != 'no'"/>
-          <Action ID="SpeechWithFeedback" say="{repeat_question_speech}"/>
+          <Action ID="TTS" text="{repeat_question_speech}"/>
           <Action ID="SetBlackboardValue" key="visitor_answer" value=""/>
           <SubTree ID="ListenForYes" _autoremap="true"/>
         </Sequence>
         <Sequence name="DeclineTour">
           <Action ID="SetBlackboardValue" key="tour_declined" value="true"/>
-          <Action ID="SpeechWithFeedback" say="{maybe_another_time_speech}"/>
+          <Action ID="TTS" text="{maybe_another_time_speech}"/>
           <AlwaysFailure/>
         </Sequence>
       </Fallback>
@@ -141,7 +155,7 @@
     <Sequence name="VisitExhibitSequence">
       <Action ID="RetrieveListOfExhibits" exhibit_list="{exhibit_queue}"/>
       <!-- Return to starting position before beginning the tour loop -->
-      <Action ID="Navigate" goal_x="4.0" goal_y="6.8" goal_theta="1.5708"/>
+      <SubTree ID="DriveToStandby" _autoremap="true"/>
 
       <!-- Visit exhibits until the queue is empty. WhileDoElse is not a loop
            (it ticks its branch once and returns), so KeepRunningUntilFailure
@@ -163,7 +177,7 @@
                         exhibit_location_x="{exhibit_location_x}"
                         exhibit_location_y="{exhibit_location_y}"
                         exhibit_location_z="{exhibit_location_z}"/>
-                <Action ID="SpeechWithFeedback" say="{follow_me_speech}"/>
+                <Action ID="TTS" text="{follow_me_speech}"/>
 
                 <!-- Navigate to location with recovery -->
                 <SubTree ID="NavigateToLocation" _autoremap="true"/>
@@ -178,15 +192,29 @@
                        and end stops, is described without pointing. A skipped
                        child counts as done (success_count="-1": all children). -->
                   <Parallel success_count="-1" failure_count="1">
-                    <Action ID="SpeechWithFeedback" say="{exhibit_speech}"
+                    <Action ID="TTS" text="{exhibit_speech}"
                             _skipIf="exhibit_speech == ''"/>
-                    <Action ID="Gesture"
-                            gesture_type="deictic"
-                            location_x="{exhibit_location_x}"
-                            location_y="{exhibit_location_y}"
-                            location_z="{exhibit_location_z}"
-                            gesture_duration="3000"
-                            _skipIf="exhibit_location_x == 0 &amp;&amp; exhibit_location_y == 0 &amp;&amp; exhibit_location_z == 0"/>
+                    <!-- The head turns to the exhibit while pointing, so overt
+                         attention pauses for the gesture only and faces the
+                         visitor again for the rest of the description. It is
+                         switched back on even if the gesture fails. -->
+                    <Fallback name="PointAtExhibit"
+                              _skipIf="exhibit_location_x == 0 &amp;&amp; exhibit_location_y == 0 &amp;&amp; exhibit_location_z == 0">
+                      <Sequence>
+                        <Action ID="SetOvertAttention" enabled="false"/>
+                        <Action ID="Gesture"
+                                gesture_type="deictic"
+                                location_x="{exhibit_location_x}"
+                                location_y="{exhibit_location_y}"
+                                location_z="{exhibit_location_z}"
+                                gesture_duration="3000"/>
+                        <Action ID="SetOvertAttention" enabled="true"/>
+                      </Sequence>
+                      <Sequence>
+                        <Action ID="SetOvertAttention" enabled="true"/>
+                        <AlwaysFailure/>
+                      </Sequence>
+                    </Fallback>
                   </Parallel>
                 </Sequence>
 
@@ -194,7 +222,9 @@
                 <Action ID="PopExhibitFromList" exhibit_list="{exhibit_queue}"/>
               </Sequence>
               <Sequence name="SkipExhibit">
-                <Action ID="SpeechWithFeedback" say="{exhibit_unreachable_speech}"/>
+                <!-- A failed drive left attention off: face the visitor to apologise -->
+                <Action ID="SetOvertAttention" enabled="true"/>
+                <Action ID="TTS" text="{exhibit_unreachable_speech}"/>
                 <Action ID="PopExhibitFromList" exhibit_list="{exhibit_queue}"/>
               </Sequence>
             </Fallback>
@@ -218,11 +248,11 @@
       <Fallback name="SelectGoodbye">
         <Sequence name="DeclinedGoodbye">
           <Condition ID="CheckBlackboard" key="tour_declined" expected="true"/>
-          <Action ID="SpeechWithFeedback" say="{brief_goodbye_speech}"/>
+          <Action ID="TTS" text="{brief_goodbye_speech}"/>
         </Sequence>
         <Sequence name="FailedGoodbye">
           <Condition ID="CheckBlackboard" key="tour_failed" expected="true"/>
-          <Action ID="SpeechWithFeedback" say="{brief_goodbye_speech}"/>
+          <Action ID="TTS" text="{brief_goodbye_speech}"/>
         </Sequence>
         <Action ID="LogEvent" name="CompletedTour" level="info" message="Tour completed"/>
       </Fallback>
@@ -233,7 +263,7 @@
               gesture_duration="2000"/>
       <!-- Return to standby position; failing to must not skip the pause -->
       <Fallback name="ReturnToStandby">
-        <Action ID="Navigate" goal_x="4.0" goal_y="6.8" goal_theta="1.5708"/>
+        <SubTree ID="DriveToStandby" _autoremap="true"/>
         <Action ID="LogEvent" level="warn" message="Could not return to the standby position"/>
       </Fallback>
 
@@ -241,17 +271,35 @@
            or Pepper greets them again (visitor_cooldown, in the configuration) -->
       <Parallel success_count="1" failure_count="1" name="VisitorCooldown"
                 _skipIf="visitor_cooldown_msec == 0">
-        <Action ID="AnimateBehavior" behavior_type="All" selected_range="0.5" duration_seconds="0"/>
+        <Action ID="AnimateBehavior" _skipIf="!idle_animation" behavior_type="All" selected_range="0.5" duration_seconds="0"/>
         <Sleep msec="{visitor_cooldown_msec}"/>
       </Parallel>
     </Sequence>
+  </BehaviorTree>
+
+  <!-- Drive to the standby pose (where the tour starts and waits between
+       visitors) with overt attention off, as every drive is: attention faces
+       the visitor while Pepper speaks, never while it moves. Attention is
+       switched back on whether or not the drive succeeds. -->
+  <BehaviorTree ID="DriveToStandby">
+    <Fallback name="DriveToStandbyOrRestoreAttention">
+      <Sequence>
+        <Action ID="SetOvertAttention" enabled="false"/>
+        <Action ID="Navigate" goal_x="{standby_x}" goal_y="{standby_y}" goal_theta="{standby_theta}"/>
+        <Action ID="SetOvertAttention" enabled="true"/>
+      </Sequence>
+      <Sequence>
+        <Action ID="SetOvertAttention" enabled="true"/>
+        <AlwaysFailure/>
+      </Sequence>
+    </Fallback>
   </BehaviorTree>
 
   <!-- Navigation Subtree with Recovery -->
   <BehaviorTree ID="NavigateToLocation">
     <Sequence name="NavigationSequence">
       <Action ID="SetOvertAttention" enabled="false"/>
-      <Action ID="StopAnimateBehavior"/>
+      <Action ID="StopAnimateBehavior" _skipIf="!idle_animation"/>
 
       <!-- Navigation with retry — Nav2 handles recovery internally -->
       <RetryUntilSuccessful num_attempts="3" name="NavigationWithRetry">
@@ -264,7 +312,7 @@
 
       <!-- Animate in background while re-engaging attention and gaze -->
       <Parallel success_count="1" failure_count="1" name="AnimateWhileGazing">
-        <Action ID="AnimateBehavior" behavior_type="All" selected_range="0.5" duration_seconds="0"/>
+        <Action ID="AnimateBehavior" _skipIf="!idle_animation" behavior_type="All" selected_range="0.5" duration_seconds="0"/>
         <Sequence name="PostNavigationEngagement">
           <Action ID="SetOvertAttention" enabled="true"/>
           <Fallback name="PostNavigationGaze">
@@ -279,9 +327,9 @@
   <!-- Node Models for BehaviorTree.CPP -->
   <TreeNodesModel>
     <!-- Actions -->
-    <Action ID="StopAnimateBehavior"/>
+    <Action ID="StopAnimateBehavior" _skipIf="!idle_animation"/>
 
-    <Action ID="AnimateBehavior">
+    <Action ID="AnimateBehavior" _skipIf="!idle_animation">
       <input_port name="behavior_type" default="All">all | body | hands | rotation</input_port>
       <input_port name="selected_range" default="0.5">Movement range [0.0, 1.0]</input_port>
       <input_port name="duration_seconds" default="0">Duration in seconds (0 = indefinite)</input_port>
@@ -304,11 +352,10 @@
       <output_port name="message">Result message from action server</output_port>
     </Action>
 
-    <Action ID="SpeechWithFeedback">
-      <input_port name="say" default="">Text to speak</input_port>
-      <output_port name="started">Feedback: true once speech begins</output_port>
-      <output_port name="bookmark">Feedback: current bookmark ID (-1 if none)</output_port>
-      <output_port name="current_word">Feedback: word currently being spoken</output_port>
+    <Action ID="TTS">
+      <input_port name="text" default="">Text to speak (text_to_speech: any engine, with co-speech gestures)</input_port>
+      <output_port name="status">Feedback: queuing | speaking</output_port>
+      <output_port name="message">Result message from the TTS server</output_port>
     </Action>
 
     <Action ID="Navigate">
