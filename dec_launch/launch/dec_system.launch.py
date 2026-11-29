@@ -32,11 +32,24 @@ Nodes started:
 Launch arguments:
     enable_navigation (default: "true")
         Bring up pepper_navigation (the Nav2 navigation/localization stack).
-    nav_profile (default: "fastloc"; choices: amcl, fastloc, pointloc)
+    nav_profile (default: "fastloc"; choices: amcl, fastloc, odom, pointloc)
         Which Nav2 bringup to use when enable_navigation is true.
         fastloc = fastlio_localization, FAST-LIO with the prior map inside the
         iEKF; pointloc = the Point-LIO equivalent; amcl = AMCL on FAST-LIO
-        odom.
+        odom; odom = TEST profile on wheel odometry from a known start pose,
+        with no lidar and NO obstacle sensing.
+    attention_realsense (default: "true")
+        Start the RealSense for person/face detection and overt attention.
+        false when they use Pepper's own front camera instead.
+    behavior_controller_prefix (default: "")
+        Run behavior_controller under a debugger, e.g.
+        "gdb -batch -ex run -ex bt --args" to get the stack of a crash.
+    tts_engine (default: "", text_to_speech's configuration)
+        Voice for this run, e.g. elevenlabs_pepper instead of the configured
+        naoqi_ros (Pepper's own voice).
+    scenario, environment_knowledge_base (default: "", the configuration's)
+        Passed to behavior_controller: which tree, and which environment
+        knowledge base.
     record_audio (default: "false")
         Passed to speech_event.launch.py: also record the raw microphones to
         WAV (about 1.4 GB an hour, under ~/.ros/speech_event/).
@@ -48,6 +61,11 @@ Usage:
     ros2 launch dec_launch dec_system.launch.py
     ros2 launch dec_launch dec_system.launch.py nav_profile:=amcl
     ros2 launch dec_launch dec_system.launch.py enable_navigation:=false
+    Wheel-odometry test of a tour, with Pepper's camera (see
+    pepper_nav2_odom.launch.py and behavior_controller's
+    testAreaKnowledgeBase.yaml):
+        ros2 launch dec_launch dec_system.launch.py nav_profile:=odom attention_realsense:=false \
+            scenario:=dec_Tour environment_knowledge_base:=testAreaKnowledgeBase.yaml
 
 Design notes:
     The absolute `map -> base_footprint` pose (`/localization/pose`, consumed
@@ -96,6 +114,9 @@ NAV_PROFILES = {
     # Same arrangement with Point-LIO carrying the prior map instead.
     'pointloc': 'pepper_nav2_pointloc.launch.py',
     'amcl': 'pepper_nav2_amcl.launch.py',
+    # TEST profile: wheel odometry from a known start pose, no lidar, no
+    # obstacle sensing (see pepper_nav2_odom.launch.py).
+    'odom': 'pepper_nav2_odom.launch.py',
 }
 
 
@@ -148,8 +169,37 @@ def generate_launch_description():
                         '(speech_event audio_recorder, about 1.4 GB an hour)'
         ),
 
+        DeclareLaunchArgument(
+            'attention_realsense',
+            default_value='true',
+            description="Start the RealSense for perception; false when the "
+                        "detectors use Pepper's own camera (naoqi_driver "
+                        "use_camera:=true)"
+        ),
+        DeclareLaunchArgument(
+            'behavior_controller_prefix', default_value='',
+            description='Run behavior_controller under a debugger, e.g. '
+                        '"gdb -batch -ex run -ex bt --args"'
+        ),
+        DeclareLaunchArgument(
+            'tts_engine', default_value='',
+            description='text_to_speech engine for this run, e.g. naoqi_ros '
+                        '(empty = its configuration)'
+        ),
+        DeclareLaunchArgument(
+            'scenario', default_value='',
+            description='Behaviour tree for behavior_controller (empty = its configuration)'
+        ),
+        DeclareLaunchArgument(
+            'environment_knowledge_base', default_value='',
+            description='Environment knowledge base for behavior_controller '
+                        '(empty = its configuration)'
+        ),
+
         # Perception: shared camera + person/face detection + overt attention
-        _include('overt_attention', 'attention_system.launch.py'),
+        _include('overt_attention', 'attention_system.launch.py',
+                 launch_arguments={
+                     'launch_realsense': LaunchConfiguration('attention_realsense')}.items()),
 
         # Localization, only when no nav profile is nesting it already.
         # Owns map -> odom and publishes /localization/pose.
@@ -171,14 +221,20 @@ def generate_launch_description():
         _include('speech_event', 'speech_event.launch.py',
                  launch_arguments={
                      'record_audio': LaunchConfiguration('record_audio')}.items()),
-        _include('text_to_speech', 'text_to_speech.launch.py'),
+        _include('text_to_speech', 'text_to_speech.launch.py',
+                 launch_arguments={'tts_engine': LaunchConfiguration('tts_engine')}.items()),
         _include('conversation_manager', 'conversation_manager.launch.py'),
 
         # Navigation stack (own internal lifecycle manager)
         OpaqueFunction(function=_nav_stack),
 
         # Top-level behavior orchestration (BT)
-        _include('behavior_controller', 'behavior_controller.launch.py'),
+        _include('behavior_controller', 'behavior_controller.launch.py',
+                 launch_arguments={
+                     'launch_prefix': LaunchConfiguration('behavior_controller_prefix'),
+                     'scenario': LaunchConfiguration('scenario'),
+                     'environment_knowledge_base':
+                         LaunchConfiguration('environment_knowledge_base')}.items()),
 
         # Sequence configure -> activate for the custom lifecycle nodes above,
         # in dependency order. bond_timeout is disabled because these nodes

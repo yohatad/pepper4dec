@@ -23,6 +23,10 @@ Launch arguments:
         Parameter file passed to all three overt_attention nodes.
     enable_viz (default: "true")
         Start the visualization node.
+    launch_realsense (default: "true")
+        Start the RealSense driver. Set false when the detectors use Pepper's
+        own front camera (camera: pepper in their configuration), started with
+        dec_launch naoqi_driver.launch.py use_camera:=true.
 
 Configuration:
     config/overt_attention_configuration.yaml — a shared wildcard block plus
@@ -76,11 +80,20 @@ def generate_launch_description():
             description='Enable visualization'
         ),
 
+        DeclareLaunchArgument(
+            'launch_realsense',
+            default_value='true',
+            description='Start the RealSense driver. false when the detectors use '
+                        "Pepper's own camera (camera: pepper in their configuration), "
+                        "started with naoqi_driver's use_camera:=true"
+        ),
+
         # Shared camera feed for person/face detection and attention
         IncludeLaunchDescription(
             PythonLaunchDescriptionSource(
                 os.path.join(pkg_dir, 'launch', 'realsense_camera.launch.py')
-            )
+            ),
+            condition=IfCondition(LaunchConfiguration('launch_realsense'))
         ),
 
         # Person detection (nested dependency; camera feed shared from above)
