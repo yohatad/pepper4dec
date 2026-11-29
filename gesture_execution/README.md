@@ -103,7 +103,8 @@ stack via `dec_launch`'s `dec_system.launch.py`, which drives these transitions 
 | Topic | Type | Description |
 |-------|------|-------------|
 | `/joint_states` | `sensor_msgs/JointState` | Current joint positions |
-| `/localization/pose` | `nav_msgs/Odometry` | Fused map->base_footprint robot pose for IK |
+| `/tf_nav` (remapped `/tf`), `/tf_static` | `tf2_msgs/TFMessage` | `map -> base_footprint`, the robot pose for pointing, read when a deictic goal runs (as Nav2 sees it) |
+| `/localization/pose` | `nav_msgs/Odometry` | Fused map->base_footprint robot pose for IK, used when TF has no recent `map -> base_footprint` (older than 1 s, or no navigation) |
 
 ### Published Topics
 

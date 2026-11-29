@@ -31,6 +31,8 @@
 #include <dec_interfaces/action/gesture.hpp>
 #include "gesture_execution/gesture_pepper_kinematics.h"
 
+#include <tf2_ros/buffer.h>
+#include <tf2_ros/transform_listener.h>
 #include <yaml-cpp/yaml.h>
 
 #include <string>
@@ -259,8 +261,23 @@ private:
   RobotTopics topics_;
   HomePositions home_positions_;
 
+  /// The robot's map pose for a deictic gesture, and where it came from:
+  /// TF map -> base_footprint now (as Nav2 sees it), else the latest
+  /// /localization/pose. False when neither is available.
+  bool currentRobotPose(RobotPose & pose, std::string & source);
+
+  // Guards robot_pose_, robot_pose_stamp_ and joint_states_, which the
+  // sensor callbacks write while a gesture runs on another thread.
+  std::mutex state_mutex_;
   RobotPose robot_pose_;
+  rclcpp::Time robot_pose_stamp_{0, 0, RCL_ROS_TIME};
+  bool robot_pose_received_ = false;
   std::unordered_map<std::string, double> joint_states_;
+  // Sensor callbacks in their own group, so pose updates go on during a
+  // gesture (the action's execute blocks the node's default group).
+  rclcpp::CallbackGroup::SharedPtr sensor_callback_group_;
+  std::shared_ptr<tf2_ros::Buffer> tf_buffer_;
+  std::shared_ptr<tf2_ros::TransformListener> tf_listener_;
   std::atomic<bool> executing_{false};
   std::atomic<bool> feedback_stop_{false};
   bool lifecycle_active_ = false;
