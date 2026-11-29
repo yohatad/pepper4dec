@@ -13,7 +13,7 @@ cancelled and the arms go back to the home pose.
 
 Priority: deliberate gestures win. While any goal of a watched action
 (/gesture_execution, /animate_behavior by default) is active, the running
-co-speech gesture is cancelled at once (ALAnimationPlayer stops within about
+co-speech gesture is cancelled at once (the animation stops within about
 0.1 s) and no new one starts; the arms are not sent home, as that action
 owns them. If Pepper is still talking when it ends, co-speech gestures
 resume. They also stop while the base moves, and can be switched off.
@@ -169,7 +169,7 @@ class CoSpeechGesturer:
 
             if busy and not may_gesture and not (allowed and in_grace):
                 self.player.cancel()
-                if self.yielding:
+                if self.yielding and self.arms_out:
                     # The deliberate gesture takes the arms where they are.
                     self.arms_out = False
                     self._log('yielding to a deliberate gesture')
