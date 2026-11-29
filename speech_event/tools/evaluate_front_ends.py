@@ -34,7 +34,7 @@ Two kinds of measurement:
 
 Run it in the sound venv (numpy, scipy, faster_whisper):
 
-  ~/ros2_ws/.venvs/sound/bin/python3 audio_preprocessing/tools/evaluate_front_ends.py \
+  ~/ros2_ws/.venvs/sound/bin/python3 speech_event/tools/evaluate_front_ends.py \
       --wav-dir ~/ros2_ws/bags/audio_eval/raw4ch
 
 Author: Yohannes Tadesse Haile
@@ -60,7 +60,7 @@ from scipy.signal import resample_poly, welch
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, os.path.dirname(HERE))
-from audio_preprocessing import audio_preprocessing_dsp as dsp  # noqa: E402
+from speech_event import speech_event_front_end as dsp  # noqa: E402
 
 FS = dsp.OUTPUT_RATE
 BAND = (300.0, 3400.0)

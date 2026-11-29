@@ -181,7 +181,7 @@ def write_wav(src, path):
 
     Channels in CHANNEL_MAP order (rear left, rear right, front left, front
     right), the order speech_event_recorder also writes, so
-    audio_preprocessing/tools/evaluate_front_ends.py reads both alike.
+    speech_event/tools/evaluate_front_ends.py reads both alike.
     """
     os.makedirs(os.path.dirname(path), exist_ok=True)
     with wave.open(path, 'wb') as w:

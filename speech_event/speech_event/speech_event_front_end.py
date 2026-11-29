@@ -1,7 +1,9 @@
-"""audio_preprocessing_dsp.py
+"""speech_event_front_end.py
 
-Streaming signal processing for Pepper's four head microphones, with no ROS
-dependency so it is unit-tested with synthetic signals and reused offline:
+Streaming signal processing for Pepper's four head microphones, the front end
+of the speech_recognition node (FrontEnd, at the end of this file). No ROS
+dependency, so it is unit-tested with synthetic signals and reused offline
+(tools/evaluate_front_ends.py):
 
   1. Decimator: 48 kHz -> 16 kHz (the rate Silero VAD and Whisper use) with
      the FIR state carried across messages, so message boundaries leave no
@@ -522,3 +524,86 @@ class Pipeline:
         if self.hum_remover is not None and y.size:
             y = self.hum_remover.process(y)
         return y
+
+
+class FrontEnd:
+    """The speech_recognition node's front end: one AudioBuffer in, 16 kHz mono out.
+
+    Wraps a Pipeline, rebuilding it when the message's channel_map changes.
+    Returns None for input it cannot use (not 48 kHz, a channel that is not
+    one of the four head microphones, or no front-left microphone for
+    'none'), so the caller can fall back to the
+    front-left microphone resampled per message, as speech_event did before.
+
+    Args:
+        beamformer, azimuth_deg, min_wng_db: as for Pipeline.
+        postfilter_floor_db (float or None): enables the post-filter.
+        hum (dict or None): HumRemover keyword arguments; None disables it.
+        logger: optional rclpy logger.
+    """
+
+    def __init__(self, beamformer='superdirective', azimuth_deg=0.0, min_wng_db=-10.0,
+                 postfilter_floor_db=None, hum=None, logger=None):
+        """Store the settings; the pipeline is built on the first message."""
+        if beamformer not in BEAMFORMERS:
+            raise ValueError('beamformer must be one of %s, not %r' % (BEAMFORMERS, beamformer))
+        self.beamformer = beamformer
+        self.azimuth_deg = float(azimuth_deg)
+        self.min_wng_db = float(min_wng_db)
+        self.postfilter_floor_db = postfilter_floor_db
+        self.hum = dict(hum) if hum is not None else None
+        self.logger = logger
+        self.pipeline = None
+        self.channel_map = None
+        self.unusable = None      # (channel_map, frequency) last refused, logged once
+
+    def _log(self, level, msg):
+        if self.logger is not None:
+            getattr(self.logger, level)(msg)
+
+    def _build(self, channel_map):
+        postfilter = (PostFilter(gain_floor_db=self.postfilter_floor_db)
+                      if self.postfilter_floor_db is not None else None)
+        hum = HumRemover(**self.hum) if self.hum is not None else None
+        self.pipeline = Pipeline(channel_map, self.beamformer, self.azimuth_deg,
+                                 self.min_wng_db, postfilter, hum)
+        self.channel_map = list(channel_map)
+
+    def hum_frequencies(self):
+        """Hum lines currently notched (Hz); [] without hum removal."""
+        if self.pipeline is None or self.pipeline.hum_remover is None:
+            return []
+        return self.pipeline.hum_remover.frequencies()
+
+    def process(self, data, channel_map, frequency):
+        """Enhance one message: int16 interleaved samples -> float32 mono, 16 kHz, +-1.
+
+        Returns None if this input cannot go through the front end.
+        """
+        channel_map = list(channel_map)
+        if frequency != INPUT_RATE or not channel_map:
+            key = (tuple(channel_map), frequency)
+            if key != self.unusable:
+                self._log('warning', 'front end: input at %d Hz with channels %s; it needs '
+                          '%d Hz, so this audio bypasses it' % (frequency, channel_map,
+                                                                INPUT_RATE))
+                self.unusable = key
+            return None
+        if channel_map != self.channel_map:
+            if self.channel_map is not None:
+                self._log('warning', 'front end: channel_map changed to %s; restarting '
+                          'the filters' % channel_map)
+            try:
+                self._build(channel_map)
+            except ValueError as exc:
+                key = (tuple(channel_map), frequency)
+                if key != self.unusable:
+                    self._log('warning', 'front end: %s; this audio bypasses it' % exc)
+                    self.unusable = key
+                self.pipeline = None
+                self.channel_map = None
+                return None
+            self._log('info', 'front end: input channel_map %s' % self.channel_map)
+        data = np.asarray(data, dtype=np.int16)
+        frames = data[:data.size - data.size % len(channel_map)].reshape(-1, len(channel_map))
+        return (self.pipeline.process(frames) / 32768.0).astype(np.float32)

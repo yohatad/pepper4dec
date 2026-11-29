@@ -1,6 +1,6 @@
-"""Unit tests for audio_preprocessing_dsp: exact signals, no ROS, no recordings.
+"""Unit tests for speech_event_front_end: exact signals, no ROS, no recordings.
 
-Each test pins down a property the node relies on: lossless reconstruction,
+Each test pins down a property the speech_recognition node relies on: lossless reconstruction,
 a distortionless beam toward the look direction, the white-noise-gain bound,
 directivity where speech energy is, block-size independence, the
 decimator's pass and stop bands, and hum removal (lines found and removed,
@@ -10,7 +10,7 @@ the rest of the spectrum kept, voices and white noise left alone).
 import numpy as np
 import pytest
 
-from audio_preprocessing import audio_preprocessing_dsp as dsp
+from speech_event import speech_event_front_end as dsp
 
 CM = [dsp.CHANNEL_REAR_LEFT, dsp.CHANNEL_REAR_RIGHT,
       dsp.CHANNEL_FRONT_LEFT, dsp.CHANNEL_FRONT_RIGHT]   # naoqi_driver2's order
@@ -256,3 +256,59 @@ def test_postfilter_gain_is_what_process_applies():
     spec = np.random.default_rng(7).standard_normal(257) + 0j
     a, b = dsp.PostFilter(), dsp.PostFilter()
     np.testing.assert_allclose(a.process(spec), b.gain(spec) * spec)
+
+
+# ----------------------------------------------------------------------------
+# FrontEnd: what the speech_recognition node calls per AudioBuffer
+# ----------------------------------------------------------------------------
+
+HUM_ARGS = dict(highpass_hz=70.0, max_frequency_hz=7500.0, min_prominence_db=10.0,
+                bandwidth_hz=4.0, max_lines=20, fixed_frequencies=None)
+
+
+def messages(x, size=4096):
+    """Split (n, 4) int16 frames into interleaved AudioBuffer-like payloads."""
+    return [x[i:i + size].reshape(-1) for i in range(0, len(x), size)]
+
+
+def test_front_end_equals_the_pipeline_scaled_to_one():
+    x = (np.random.default_rng(8).standard_normal((48000 * 2, 4)) * 1000).astype(np.int16)
+    fe = dsp.FrontEnd(hum=HUM_ARGS)
+    out = np.concatenate([fe.process(m, CM, 48000) for m in messages(x)])
+    ref = dsp.Pipeline(CM, hum_remover=dsp.HumRemover(**HUM_ARGS)).process(x) / 32768.0
+    assert out.dtype == np.float32
+    np.testing.assert_allclose(out, ref[:len(out)], atol=1e-6)
+
+
+def test_front_end_bypasses_audio_it_cannot_beamform():
+    fe = dsp.FrontEnd()
+    assert fe.process(np.zeros(4096 * 4, np.int16), CM, 16000) is None
+    assert fe.process(np.zeros(4096 * 2, np.int16), [dsp.CHANNEL_FRONT_LEFT, 1], 48000) is None
+    assert dsp.FrontEnd('none').process(np.zeros(4096, np.int16),
+                                        [dsp.CHANNEL_REAR_LEFT], 48000) is None
+    assert fe.process(np.zeros(4096, np.int16), [], 48000) is None
+    # and recovers when usable audio arrives
+    assert fe.process(np.zeros(4096 * 4, np.int16), CM, 48000).size > 0
+
+
+def test_front_end_restarts_on_a_new_channel_order():
+    x = (np.random.default_rng(9).standard_normal((4096 * 6, 4)) * 1000).astype(np.int16)
+    fe = dsp.FrontEnd()
+    for m in messages(x[:4096 * 3]):
+        fe.process(m, CM, 48000)
+    swapped = CM[::-1]
+    out = np.concatenate([fe.process(m, swapped, 48000) for m in messages(x[4096 * 3:])])
+    ref = dsp.Pipeline(swapped).process(x[4096 * 3:]) / 32768.0
+    np.testing.assert_allclose(out, ref[:len(out)], atol=1e-6)
+
+
+def test_front_end_refuses_an_unknown_beamformer():
+    with pytest.raises(ValueError):
+        dsp.FrontEnd(beamformer='mvdr')
+
+
+def test_front_end_reports_hum_lines():
+    assert dsp.FrontEnd().hum_frequencies() == []
+    fe = dsp.FrontEnd(hum=dict(HUM_ARGS, fixed_frequencies=[171.0]))
+    fe.process(np.zeros(4096 * 4, np.int16), CM, 48000)
+    assert fe.hum_frequencies() == [171.0]

@@ -1,14 +1,16 @@
 """speech_event_implementation.py
 
-Implements SpeechRecognitionNode, a lifecycle node that runs Silero VAD over
-incoming microphone audio, detects speech segments, applies the
-SpeechDenoiser, and transcribes them with Whisper. Results are either
+Implements SpeechRecognitionNode, a lifecycle node that turns Pepper's four
+microphones into one enhanced 16 kHz channel (the front end in
+speech_event_front_end.py: beamforming toward the head's look direction and
+fan/mains hum removal), runs Silero VAD over it, detects speech segments,
+optionally applies the SpeechDenoiser, and transcribes them with Whisper. Results are either
 published to a topic or returned through an ASR action server, depending on
 the `action_server` parameter.
 
 Lifecycle:
     configure  -> read and validate parameters, load the Silero VAD and Whisper
-                  models, construct the SpeechDenoiser, initialize VAD/speech
+                  models, construct the front end and the SpeechDenoiser, initialize VAD/speech
                   buffers and action-server state, create the set_enabled
                   service, the optional action server, and the managed
                   publishers
@@ -52,6 +54,7 @@ from naoqi_bridge_msgs.msg import AudioBuffer
 from faster_whisper import WhisperModel
 from scipy.signal import resample_poly
 from .speech_event_denoiser import SpeechDenoiser
+from .speech_event_front_end import BEAMFORMERS, FrontEnd
 
 
 class OnnxWrapper():
@@ -221,6 +224,23 @@ class SpeechRecognitionNode(LifecycleNode):
         self.declare_parameter("noise_cleaning_enabled", True)
         self.declare_parameter("noise_profile_path", "")
         self.declare_parameter("noise_alpha", 0.5)
+        # Front end (speech_event_front_end.py). false = the front-left
+        # microphone resampled per message, exactly as before it existed.
+        self.declare_parameter("front_end_enabled", True)
+        self.declare_parameter("beamformer", "superdirective")
+        self.declare_parameter("look_azimuth_deg", 0.0)
+        self.declare_parameter("min_white_noise_gain_db", -10.0)
+        self.declare_parameter("postfilter_enabled", False)
+        self.declare_parameter("postfilter_gain_floor_db", -12.0)
+        self.declare_parameter("hum_removal_enabled", True)
+        self.declare_parameter("hum_highpass_hz", 70.0)
+        self.declare_parameter("hum_max_frequency_hz", 7500.0)
+        self.declare_parameter("hum_min_prominence_db", 10.0)
+        self.declare_parameter("hum_notch_bandwidth_hz", 4.0)
+        self.declare_parameter("hum_max_lines", 20)
+        # Comma-separated Hz; empty = detect. A string, because an empty list
+        # in a Humble parameter file has no type and fails to load.
+        self.declare_parameter("hum_frequencies_hz", "")
 
     # ── Lifecycle callbacks ─────────────────────────────────────────────────────
 
@@ -255,9 +275,30 @@ class SpeechRecognitionNode(LifecycleNode):
             )
         else:
             noise_profile_path = None
+        p = self.get_parameter
+        self.front_end_enabled = bool(p("front_end_enabled").value)
+        self.beamformer = p("beamformer").value
+        look_azimuth_deg = float(p("look_azimuth_deg").value)
+        min_wng_db = float(p("min_white_noise_gain_db").value)
+        postfilter_floor_db = (float(p("postfilter_gain_floor_db").value)
+                               if bool(p("postfilter_enabled").value) else None)
+        hum_enabled = bool(p("hum_removal_enabled").value)
+        hum_fixed_raw = str(p("hum_frequencies_hz").value).strip()
 
         # ── Validate ─────────────────────────────────────────────────────────
         errors = []
+        hum_fixed = None
+        if hum_fixed_raw:
+            try:
+                hum_fixed = [float(f) for f in hum_fixed_raw.split(",") if f.strip()]
+            except ValueError:
+                errors.append(f"hum_frequencies_hz={hum_fixed_raw!r} must be comma-separated Hz")
+        if self.front_end_enabled:
+            if self.beamformer not in BEAMFORMERS:
+                errors.append(f"beamformer={self.beamformer!r} must be one of {BEAMFORMERS}")
+            if self.sample_rate != 16000:
+                errors.append(f"sample_rate={self.sample_rate}: the front end outputs 16000 Hz; "
+                              "set front_end_enabled false for another rate")
         if self.sample_rate <= 0:
             errors.append(f"sample_rate={self.sample_rate} must be > 0")
         if self.input_sample_rate <= 0:
@@ -329,6 +370,29 @@ class SpeechRecognitionNode(LifecycleNode):
             f"alpha={noise_alpha}  profile={noise_profile_path or 'none (online only)'}"
         )
 
+        # ── Front end ─────────────────────────────────────────────────────────
+        self.front_end = None
+        self.hum_lines = []
+        if self.front_end_enabled:
+            hum = None
+            if hum_enabled:
+                hum = dict(
+                    highpass_hz=float(p("hum_highpass_hz").value),
+                    max_frequency_hz=float(p("hum_max_frequency_hz").value),
+                    min_prominence_db=float(p("hum_min_prominence_db").value),
+                    bandwidth_hz=float(p("hum_notch_bandwidth_hz").value),
+                    max_lines=int(p("hum_max_lines").value),
+                    fixed_frequencies=hum_fixed)
+            self.front_end = FrontEnd(self.beamformer, look_azimuth_deg, min_wng_db,
+                                      postfilter_floor_db, hum, logger=self.get_logger())
+            self.get_logger().info(
+                f"Front end: beamformer {self.beamformer} at {look_azimuth_deg:.0f} deg, "
+                f"post-filter {'off' if postfilter_floor_db is None else 'on'}, hum removal "
+                + ("off" if not hum_enabled else
+                   f"at {hum_fixed} Hz" if hum_fixed else "on (detected lines)"))
+        else:
+            self.get_logger().info("Front end: off (front-left microphone, resampled per message)")
+
         # ── VAD / speech buffers ──────────────────────────────────────────────
         self.vad_chunk_size = 512
         self.vad_pending_buffer = np.zeros(0, dtype=np.float32)
@@ -392,8 +456,10 @@ class SpeechRecognitionNode(LifecycleNode):
         """Activate the managed publishers and subscribe to the microphone topic."""
         super().on_activate(_state)
 
+        # 50 messages = 4.3 s of audio: with 10, a stall of under a second
+        # dropped messages, i.e. words, and broke the front end's filter state.
         self.audio_sub = self.create_subscription(
-            AudioBuffer, self.microphone_topic, self.audio_callback, 10,
+            AudioBuffer, self.microphone_topic, self.audio_callback, 50,
             callback_group=self._audio_cb_group,
         )
         self.get_logger().info(
@@ -418,6 +484,7 @@ class SpeechRecognitionNode(LifecycleNode):
         del self.whisper
         del self.silero_model
         del self.cleaner
+        self.front_end = None
         self.get_logger().info("SpeechRecognitionNode cleaned up")
         return TransitionCallbackReturn.SUCCESS
 
@@ -687,12 +754,20 @@ class SpeechRecognitionNode(LifecycleNode):
     def audio_callback(self, msg: AudioBuffer):
         """
         Process incoming audio:
-        1. Parse single-channel audio at 48kHz
-        2. Resample to 16kHz
+        1. Front end: four microphones -> one enhanced 16 kHz channel. It runs
+           on every message, also while listening is gated off, because its
+           filters and hum detection need continuous audio.
+        2. Parse the front-left channel at 48kHz (for the intensity gate, and
+           resampled to 16 kHz when the front end is off or bypassed)
         3. Update pre-speech ring buffer (always)
         4. Intensity gate (bypassed during active speech collection)
         5. VAD + speech collection
         """
+        enhanced = None
+        if self.front_end is not None:
+            enhanced = self.front_end.process(msg.data, msg.channel_map, int(msg.frequency))
+            self.log_hum_lines()
+
         if not self.should_process_audio():
             return
 
@@ -701,8 +776,9 @@ class SpeechRecognitionNode(LifecycleNode):
         if audio_48k is None:
             return
 
-        # Resample to 16kHz
-        resampled_audio = self.resample_to_16k(audio_48k, freq_in)
+        # Enhanced audio, or the front-left microphone resampled to 16kHz
+        resampled_audio = (enhanced if enhanced is not None
+                           else self.resample_to_16k(audio_48k, freq_in))
 
         # =====================================================
         # Always update pre-speech ring buffer.
@@ -716,6 +792,9 @@ class SpeechRecognitionNode(LifecycleNode):
         # Intensity gate — only applied when NOT actively
         # collecting speech, to avoid dropping mid-speech frames.
         # =====================================================
+        # Measured on the raw front-left microphone, as before the front end:
+        # hum removal lowers the pause level to about the 0.001 threshold, so
+        # gating the enhanced audio would start skipping pauses.
         if not self.speech_active and not self.is_intense_enough(audio_48k):
             return
 
@@ -729,6 +808,16 @@ class SpeechRecognitionNode(LifecycleNode):
             vad_chunk = self.vad_pending_buffer[:self.vad_chunk_size]
             self.vad_pending_buffer = self.vad_pending_buffer[self.vad_chunk_size:]
             self.process_vad_chunk(vad_chunk)
+
+    def log_hum_lines(self):
+        """With verbose_mode, log the notched hum lines whenever they change."""
+        if not self.verbose_mode:
+            return
+        lines = self.front_end.hum_frequencies()
+        if lines != self.hum_lines:
+            self.hum_lines = lines
+            self.get_logger().info("Front end: notching %d hum lines: %s Hz" % (
+                len(lines), " ".join("%.0f" % f for f in lines)))
 
     # =========================================================================
     # VAD State Machine (unified)
