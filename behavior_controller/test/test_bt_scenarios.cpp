@@ -253,10 +253,20 @@ protected:
         response.success = true;
       });
     serveAction<Gesture>(
-      "/gesture_execution", [this, iconic = iconicGestures()](const Gesture::Goal & goal) {
+      "/gesture_execution",
+      [this, iconic = iconicGestures(), failing = failing_points_](const Gesture::Goal & goal) {
         const auto gesture = describeGesture(goal, iconic);
         Reply<Gesture> reply;
+        bool fails = false;
         if (gesture) {
+          std::lock_guard<std::mutex> lock(failing->mutex);
+          fails = failing->goals.count(*gesture) != 0;
+        }
+        if (fails) {
+          // As gesture_execution refusing a target it judges behind the robot.
+          log("gesture failed: " + *gesture);
+          reply.outcome = Outcome::kAbort;
+        } else if (gesture) {
           log(*gesture);
           reply.result.success = true;
         } else {
@@ -349,6 +359,13 @@ protected:
     unreachable_->goals.insert(navigation);
   }
 
+  /// The gesture @p point (as describePoint() writes it) aborts from now on.
+  void makePointingFail(const std::string & point)
+  {
+    std::lock_guard<std::mutex> lock(failing_points_->mutex);
+    failing_points_->goals.insert(point);
+  }
+
   void setVisitorSays(const std::string & says)
   {
     std::lock_guard<std::mutex> lock(visitor_->mutex);
@@ -432,6 +449,7 @@ private:
   std::shared_ptr<std::atomic<int>> turns_taken_ = std::make_shared<std::atomic<int>>(0);
   std::shared_ptr<Visitor> visitor_ = std::make_shared<Visitor>();
   std::shared_ptr<Unreachable> unreachable_ = std::make_shared<Unreachable>();
+  std::shared_ptr<Unreachable> failing_points_ = std::make_shared<Unreachable>();
   Events events_;
   mutable std::mutex events_mutex_;
 };
@@ -802,6 +820,45 @@ TEST_F(ScenarioTest, UnclearAnswerThenYesStartsTheTour) {
 
 // An exhibit Pepper cannot reach is skipped with an apology; the tour goes on
 // to the next one and ends as a completed tour, not as a declined one.
+// At stop 2 of a test tour on Pepper, gesture_execution refused to point
+// (target judged behind the robot), and the tour apologised that it could
+// not get to an exhibit it was standing at. A failed pointing gesture must
+// not fail the stop: the exhibit is described without pointing, there is no
+// apology, and attention is back on.
+TEST_F(ScenarioTest, FailedPointingStillDescribesTheExhibitWithoutApology) {
+  ASSERT_NO_FATAL_FAILURE(loadKnowledgeBase("testAreaKnowledgeBase.yaml"));
+  auto & knowledge = KnowledgeManager::instance();
+  const auto & stops = knowledge.getTourSpecification().locationIds;
+  ASSERT_GE(stops.size(), 2u);
+  const LocationInfo stop = knowledge.getLocationInfo(stops[1]);
+  const std::string point =
+    describePoint(stop.gestureTarget.x, stop.gestureTarget.y, stop.gestureTarget.z);
+  startWorld("yes please");
+  makePointingFail(point);
+  auto tree = treeFromFile(dataPath("dec_Tour.xml"), tourBlackboard());
+  StatusRecorder recorder(tree);
+
+  ASSERT_EQ(tickUntilDone(tree, milliseconds(120000)), NodeStatus::SUCCESS)
+    << "Leaf nodes that failed:\n" << recorder.failedLeaves()
+    << "What the robot did:\n" << eventLog();
+
+  EXPECT_EQ(events("gesture failed: " + point).size(), 1u) << eventLog();
+  const Events speech = events("say");
+  EXPECT_EQ(std::count(speech.begin(), speech.end(), "say " + stop.gestureMessage), 1)
+    << "the exhibit is still described\n" << eventLog();
+  EXPECT_EQ(
+    std::count(speech.begin(), speech.end(), say("exhibit_unreachable_speech")), 0)
+    << "no apology for an exhibit Pepper reached\n" << eventLog();
+  // Every stop is still visited, and the tour completes.
+  EXPECT_EQ(events("navigate").size(), stops.size() + 2) << eventLog();
+  EXPECT_TRUE(recorder.reached("CompletedTour", NodeStatus::SUCCESS));
+  // Attention comes back on after the failed gesture.
+  const Events all = events();
+  const auto failed = std::find(all.begin(), all.end(), "gesture failed: " + point);
+  ASSERT_NE(failed, all.end());
+  EXPECT_NE(std::find(failed, all.end(), "attention on"), all.end()) << eventLog();
+}
+
 TEST_F(ScenarioTest, UnreachableExhibitIsSkippedWithAnApology) {
   ASSERT_NO_FATAL_FAILURE(loadKnowledgeBase("labEnvironmentKnowledgeBase.yaml"));
   auto & knowledge = KnowledgeManager::instance();

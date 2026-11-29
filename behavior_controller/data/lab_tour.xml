@@ -196,8 +196,11 @@
                             _skipIf="exhibit_speech == ''"/>
                     <!-- The head turns to the exhibit while pointing, so overt
                          attention pauses for the gesture only and faces the
-                         visitor again for the rest of the description. It is
-                         switched back on even if the gesture fails. -->
+                         visitor again for the rest of the description. If the
+                         gesture fails, attention comes back on and the stop
+                         still succeeds: Pepper describes the exhibit without
+                         pointing. Only a failed drive skips a stop with the
+                         "cannot get to this exhibit" apology. -->
                     <Fallback name="PointAtExhibit"
                               _skipIf="exhibit_location_x == 0 &amp;&amp; exhibit_location_y == 0 &amp;&amp; exhibit_location_z == 0">
                       <Sequence>
@@ -212,7 +215,8 @@
                       </Sequence>
                       <Sequence>
                         <Action ID="SetOvertAttention" enabled="true"/>
-                        <AlwaysFailure/>
+                        <Action ID="LogEvent" level="warn"
+                                message="Could not point at the exhibit; describing it without pointing"/>
                       </Sequence>
                     </Fallback>
                   </Parallel>
