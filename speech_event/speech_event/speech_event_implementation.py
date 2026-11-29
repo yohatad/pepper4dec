@@ -4,13 +4,13 @@ Implements SpeechRecognitionNode, a lifecycle node that turns Pepper's four
 microphones into one enhanced 16 kHz channel (the front end in
 speech_event_front_end.py: beamforming toward the head's look direction and
 fan/mains hum removal), runs Silero VAD over it, detects speech segments,
-optionally applies the SpeechDenoiser, and transcribes them with Whisper. Results are either
+and transcribes them with Whisper. Results are either
 published to a topic or returned through an ASR action server, depending on
 the `action_server` parameter.
 
 Lifecycle:
     configure  -> read and validate parameters, load the Silero VAD and Whisper
-                  models, construct the front end and the SpeechDenoiser, initialize VAD/speech
+                  models, construct the front end, initialize VAD/speech
                   buffers and action-server state, create the set_enabled
                   service, the optional action server, and the managed
                   publishers
@@ -19,7 +19,7 @@ Lifecycle:
     deactivate -> destroy the audio subscription and deactivate the managed
                   publishers
     cleanup    -> destroy the publishers, service, and action server, and
-                  release the Whisper, Silero, and denoiser instances
+                  release the Whisper and Silero instances
     shutdown   -> log that the node is shutting down
 
 Author: Yohannes Tadesse Haile
@@ -53,7 +53,6 @@ from std_srvs.srv import SetBool
 from naoqi_bridge_msgs.msg import AudioBuffer
 from faster_whisper import WhisperModel
 from scipy.signal import resample_poly
-from .speech_event_denoiser import SpeechDenoiser
 from .speech_event_front_end import BEAMFORMERS, FrontEnd
 
 
@@ -222,9 +221,6 @@ class SpeechRecognitionNode(LifecycleNode):
         self.declare_parameter("action_server", True)
         self.declare_parameter("verbose_mode", False)
         self.declare_parameter("vad_always_active", False)
-        self.declare_parameter("noise_cleaning_enabled", True)
-        self.declare_parameter("noise_profile_path", "")
-        self.declare_parameter("noise_alpha", 0.5)
         # Front end (speech_event_front_end.py). false = the front-left
         # microphone resampled per message, exactly as before it existed.
         self.declare_parameter("front_end_enabled", True)
@@ -246,7 +242,7 @@ class SpeechRecognitionNode(LifecycleNode):
     # ── Lifecycle callbacks ─────────────────────────────────────────────────────
 
     def on_configure(self, _state) -> TransitionCallbackReturn:
-        """Load the VAD/Whisper models and denoiser; create publishers/services/action server."""
+        """Load the VAD/Whisper models and front end; create publishers/services/action server."""
         # ── Read parameters ──────────────────────────────────────────────────
         self.sample_rate = int(self.get_parameter("sample_rate").value)
         self.input_sample_rate = int(self.get_parameter("input_sample_rate").value)
@@ -267,16 +263,6 @@ class SpeechRecognitionNode(LifecycleNode):
         self.action_server_enabled = bool(self.get_parameter("action_server").value)
         self.verbose_mode = bool(self.get_parameter("verbose_mode").value)
         self.vad_always_active = bool(self.get_parameter("vad_always_active").value)
-        self.noise_cleaning_enabled = bool(self.get_parameter("noise_cleaning_enabled").value)
-        noise_alpha = float(self.get_parameter("noise_alpha").value)
-        raw_profile_path = self.get_parameter("noise_profile_path").value
-        if raw_profile_path:
-            noise_profile_path = (
-                raw_profile_path if os.path.isabs(raw_profile_path)
-                else os.path.join(get_package_share_directory('speech_event'), raw_profile_path)
-            )
-        else:
-            noise_profile_path = None
         p = self.get_parameter
         self.front_end_enabled = bool(p("front_end_enabled").value)
         self.beamformer = p("beamformer").value
@@ -362,18 +348,6 @@ class SpeechRecognitionNode(LifecycleNode):
         except Exception as e:
             self.get_logger().error(f"Failed to load Whisper: {e}")
             return TransitionCallbackReturn.FAILURE
-
-        # ── SpeechDenoiser ────────────────────────────────────────────────────
-        self.cleaner = SpeechDenoiser(
-            noise_profile_path=noise_profile_path,
-            sr=self.sample_rate,
-            alpha=noise_alpha,
-            logger=self.get_logger(),
-        )
-        self.get_logger().info(
-            f"SpeechDenoiser: enabled={self.noise_cleaning_enabled}  "
-            f"alpha={noise_alpha}  profile={noise_profile_path or 'none (online only)'}"
-        )
 
         # ── Front end ─────────────────────────────────────────────────────────
         self.front_end = None
@@ -503,7 +477,6 @@ class SpeechRecognitionNode(LifecycleNode):
             self.asr_action_server.destroy()
         del self.whisper
         del self.silero_model
-        del self.cleaner
         self.front_end = None
         self.get_logger().info("SpeechRecognitionNode cleaned up")
         return TransitionCallbackReturn.SUCCESS
@@ -1054,13 +1027,6 @@ class SpeechRecognitionNode(LifecycleNode):
 
     def do_transcribe(self, audio: np.ndarray, duration_s: float) -> str:
         """Run Whisper on a speech segment and return the transcript."""
-        if self.noise_cleaning_enabled:
-            audio = self.cleaner.clean(audio)
-            self.get_logger().debug(
-                f"SpeechDenoiser: cleaned {duration_s:.2f}s  "
-                f"RMS={np.sqrt(np.mean(audio**2)):.4f}  peak={np.max(np.abs(audio)):.4f}"
-            )
-
         self._vlog(f"Running Whisper on {duration_s:.2f}s segment...")
         start_time = time.time()
 

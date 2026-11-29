@@ -13,7 +13,6 @@ The **Speech Event Recognition and Localization** package provides real-time spe
 - **Whisper ASR**: State-of-the-art speech recognition with low latency
 - **Silero VAD**: Voice activity detection with two-threshold hysteresis
 - **Front end**: superdirective beamforming over the four head microphones and removal of the fan and mains hum, before VAD and Whisper (see [Front end](#-front-end))
-- **Noise Reduction** (off by default): Post-VAD, pre-ASR pipeline combining bandpass filtering, harmonic notch filters for fan hum, and a Wiener filter with online noise estimation
 - **Sound Localization**: SRP-PHAT beamforming for azimuth estimation
 - **Action Server Interface**: Synchronous transcription requests with feedback
 - **Multi-microphone Array**: 4-channel audio processing for localization
@@ -70,9 +69,6 @@ Configuration is managed via `config/speech_event_configuration.yaml`:
 | `action_server` | Enable action server mode (`false` = continuous, publishes to `/speech_event/text`) | `true` |
 | `verbose_mode` | Log VAD start/end and Whisper timing for every segment (both nodes; `sound_localization`: every direction) | `false` |
 | `vad_always_active` | Keep VAD running (publishing `/speech_event/vad_speech_prob`) even with no active goal, enabling barge-in monitoring during TTS playback | `true` |
-| `noise_cleaning_enabled` | Enable post-VAD noise reduction before ASR | `false` |
-| `noise_profile_path` | Path to a `.npy` mean-magnitude-spectrum file recorded at 16 kHz; leave empty for online-only estimation | `"data/noise_profile.npy"` |
-| `noise_alpha` | Wiener filter aggressiveness (0.0–1.0); higher = more suppression, more distortion risk | `0.5` |
 | `front_end_enabled` | Beamform the four microphones and remove hum before VAD; `false` = the front-left microphone resampled per message, as before | `true` |
 | `beamformer` | `none`, `delay_and_sum` or `superdirective` | `superdirective` |
 | `look_azimuth_deg` | Beam direction in the head frame, + = left (REP 103) | `0.0` |
@@ -299,7 +295,6 @@ speech_event/
 │   └── speech_event_configuration.yaml       # ROS2 parameters
 ├── data/
 │   ├── cssr4africa_sound_references.json     # what is said in the sound bags, for scoring
-│   ├── noise_profile.npy                     # optional precomputed noise spectrum
 │   └── pepper_topics.yaml                    # topic name overrides
 ├── models/
 │   └── silero_vad.onnx                       # Silero VAD weights
@@ -312,7 +307,6 @@ speech_event/
 ├── speech_event/
 │   ├── __init__.py
 │   ├── speech_event_application.py           # node entry point, lifecycle node
-│   ├── speech_event_denoiser.py              # post-VAD, pre-ASR noise reduction
 │   ├── speech_event_front_end.py             # beamforming + hum removal, before VAD
 │   ├── speech_event_implementation.py        # VAD + Whisper transcription
 │   ├── speech_event_localization.py          # SRP-PHAT sound-source localization node
@@ -334,8 +328,7 @@ flowchart TD
     B --> C{"Silero VAD"}
     C -- "per-frame probability" --> D(["/speech_event/vad_speech_prob"])
     C -- "speech segment detected" --> E["Speech Segment Buffer"]
-    E --> F["SpeechDenoiser (off by default)"]
-    F --> G["Whisper ASR"]
+    E --> G["Whisper ASR"]
     G --> H{"action_server mode?"}
     H -- "true (default): gated,\nonly while a goal is active" --> I(["/speech_recognition\naction result"])
     H -- "false: standalone,\nalways listening" --> J(["/speech_event/text"])
@@ -346,23 +339,16 @@ flowchart TD
     K --> N(["/sound_localization/confidence"])
 ```
 
-`SpeechDenoiser`'s post-VAD, pre-ASR cleaning pipeline:
-- Bandpass filter (80 Hz – 7500 Hz)
-- Harmonic IIR notch filters targeting fan hum fundamental and harmonics
-- Wiener filter with online minimum-statistics noise estimation
-- Spectral floor and median smoothing to suppress musical noise
-- RMS normalisation to preserve Whisper's internal level thresholds
-
 ### Node Lifecycle
 
 `SpeechRecognitionNode` is a `LifecycleNode`; `dec_launch`'s `nav2_lifecycle_manager` drives it through these transitions on startup (the standard ROS 2 lifecycle):
 
 | Transition | What happens |
 |---|---|
-| `configure` | Load Silero VAD + Whisper models, construct the front end and `SpeechDenoiser`, create publishers, `set_enabled` service, and action server |
+| `configure` | Load Silero VAD + Whisper models, construct the front end, create publishers, `set_enabled` service, and action server |
 | `activate` | Activate publishers, subscribe to `/audio` |
 | `deactivate` | Destroy the audio subscription, deactivate publishers |
-| `cleanup` | Destroy publishers/service/action server, release Whisper/Silero/denoiser instances |
+| `cleanup` | Destroy publishers/service/action server, release Whisper/Silero instances |
 | `shutdown` | Log shutdown and exit (reachable from any state) |
 
 ## 🧪 Testing
@@ -373,7 +359,7 @@ colcon test --packages-select speech_event
 colcon test-result --verbose
 ```
 
-Besides the linters, this runs unit tests for the front end (`test_front_end.py`: a distortionless beam toward the look direction, the white-noise-gain bound, side rejection, block-size independence, the decimator's bands, hum lines found and removed without notching a moving voice, and the fallback for audio it cannot beamform), the denoiser (bandpass, fan detection, harmonic notches), the localization angle helpers, and the recorder's output path and recording limit.
+Besides the linters, this runs unit tests for the front end (`test_front_end.py`: a distortionless beam toward the look direction, the white-noise-gain bound, side rejection, block-size independence, the decimator's bands, hum lines found and removed without notching a moving voice, and the fallback for audio it cannot beamform), the audio-gap watchdog, the localization angle helpers, and the recorder's output path and recording limit.
 
 ## 💡 Support
 

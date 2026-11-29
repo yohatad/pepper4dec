@@ -51,9 +51,6 @@ Parameters (code defaults; overridden by speech_event_configuration.yaml):
     audio_gap_timeout_s (double, default: 1.0)
     action_server (bool, default: true)
     vad_always_active (bool, default: false)
-    noise_cleaning_enabled (bool, default: true)
-    noise_profile_path (string, default: "")
-    noise_alpha (double, default: 0.5)
     front_end_enabled (bool, default: true)
     beamformer (string, default: "superdirective")
     look_azimuth_deg (double, default: 0.0)
@@ -69,8 +66,7 @@ Parameters (code defaults; overridden by speech_event_configuration.yaml):
     hum_frequencies_hz (string, default: "")
 
 Lifecycle:
-    configure  -> load Silero VAD and Whisper models, create the front end and
-                  the denoiser,
+    configure  -> load Silero VAD and Whisper models, create the front end,
                   set up buffers, and create publishers, the set_enabled
                   service, and the action server (only if `action_server`)
     activate   -> activate publishers and subscribe to the microphone topic
