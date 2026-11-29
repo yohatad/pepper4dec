@@ -444,14 +444,22 @@ class TextToSpeechNode(LifecycleNode):
             """Signal the action callback once this sentence has been spoken."""
             done_event.set()
 
-        for sentence in split_into_sentences(text):
+        sentences = split_into_sentences(text)
+        for sentence in sentences:
             self.sentence_queue.put(sentence)
         self.sentence_queue.put(sentinel)
 
         feedback_msg.status = "speaking"
         goal_handle.publish_feedback(feedback_msg)
 
-        done_event.wait(timeout=60.0)
+        # A fixed 60 s ended the goal while a long text (an exhibit
+        # description runs over a minute) was still being spoken, and the
+        # behaviour tree moved on. Allow twice the estimated speaking time.
+        expected_s = sum(estimate_duration(s, self.chars_per_second, self.speech_padding_s)
+                         for s in sentences)
+        if not done_event.wait(timeout=max(60.0, 2.0 * expected_s + 10.0)):
+            self.get_logger().warning(
+                f"{self.node_name}: speech took over twice its expected {expected_s:.0f} s")
 
         result.success = True
         result.message = "OK"

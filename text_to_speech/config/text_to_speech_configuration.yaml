@@ -10,7 +10,11 @@ text_to_speech:
     #   "kokoro_pepper"      - Kokoro-82M synthesised locally, Pepper's speakers
     #   "elevenlabs_local"   - ElevenLabs API synthesised, laptop speakers
     #   "elevenlabs_pepper"  - ElevenLabs API synthesised, Pepper's speakers
-    engine: "elevenlabs_pepper"
+    # naoqi_ros: Pepper's own voice. Speech ends after an estimate
+    # (chars_per_second + speech_padding_s below), not on a playback signal.
+    # Override per run with the launch argument tts_engine, e.g.
+    # tts_engine:=elevenlabs_pepper.
+    engine: "naoqi_ros"
 
     # Playback method for *_pepper backends:
     #   "file"   - naoqi_driver SCPs WAV to robot, plays via ALAudioPlayer (full feedback)
