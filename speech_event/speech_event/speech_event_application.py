@@ -87,15 +87,22 @@ within the DEC project.
 
 import rclpy
 import rclpy.logging
-from rclpy.executors import MultiThreadedExecutor
+from rclpy.executors import ExternalShutdownException, MultiThreadedExecutor
+from rclpy.signals import SignalHandlerOptions
 from .speech_event_implementation import SpeechRecognitionNode
 
 
 def main(args=None):
     """Initialize and run the speech event node."""
     rclpy_inited = False
+    node = None
+    executor = None
     try:
-        rclpy.init(args=args)
+        # Ctrl+C raises KeyboardInterrupt here instead of going through rclpy's
+        # signal handler, which shuts the context down first: every log line
+        # and cleanup step after that failed with "Failed to publish log
+        # message to rosout: publisher's context is invalid".
+        rclpy.init(args=args, signal_handler_options=SignalHandlerOptions.NO)
         rclpy_inited = True
 
         node_name = "speech_recognition"
@@ -110,11 +117,16 @@ def main(args=None):
 
         executor = MultiThreadedExecutor()
         executor.add_node(node)
-        executor.spin()
+        # Wake every 0.2 s: Python only sees Ctrl+C between waits.
+        while rclpy.ok():
+            executor.spin_once(timeout_sec=0.2)
 
-    except KeyboardInterrupt:
-        # Graceful exit on Ctrl-C
-        pass
+    except (KeyboardInterrupt, ExternalShutdownException):
+        # A /speech_recognition goal still waiting for speech runs on an
+        # executor thread: let it abort (and tell its client) while the
+        # context is still valid, instead of returning with no state after.
+        if node is not None:
+            node.stop_for_shutdown()
 
     except Exception as e:
         # If node exists, use its logger; else fall back to a standalone ROS logger
@@ -124,11 +136,12 @@ def main(args=None):
             rclpy.logging.get_logger("speech_recognition").error(f"Unhandled exception: {e}")
 
     finally:
+        if executor is not None:
+            executor.shutdown(timeout_sec=1.0)
+        if node is not None:
+            node.destroy_node()
         if rclpy_inited:
-            try:
-                rclpy.shutdown()
-            except Exception:
-                pass
+            rclpy.try_shutdown()
 
 
 if __name__ == "__main__":

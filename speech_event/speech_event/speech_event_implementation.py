@@ -239,6 +239,9 @@ class SpeechRecognitionNode(LifecycleNode):
         # in a Humble parameter file has no type and fails to load.
         self.declare_parameter("hum_frequencies_hz", "")
 
+        # Set by stop_for_shutdown() on Ctrl+C; a running goal then aborts.
+        self._shutting_down = False
+
     # ── Lifecycle callbacks ─────────────────────────────────────────────────────
 
     def on_configure(self, _state) -> TransitionCallbackReturn:
@@ -587,10 +590,11 @@ class SpeechRecognitionNode(LifecycleNode):
         speech_started = False
 
         while time.monotonic() < onset_deadline:
-            if not rclpy.ok(context=self.context):
+            if self._stopping():
                 # Ctrl+C: return now so this executor thread does not hold
                 # up process exit for the rest of the wait window.
                 cleanup()
+                self._abort_for_shutdown(goal_handle)
                 return SpeechRecognition.Result()
 
             if goal_handle.is_cancel_requested:
@@ -618,8 +622,9 @@ class SpeechRecognitionNode(LifecycleNode):
         completed = False
 
         while time.monotonic() < transcription_deadline:
-            if not rclpy.ok(context=self.context):
+            if self._stopping():
                 cleanup()
+                self._abort_for_shutdown(goal_handle)
                 return SpeechRecognition.Result()
 
             if goal_handle.is_cancel_requested:
@@ -648,6 +653,37 @@ class SpeechRecognitionNode(LifecycleNode):
             goal_handle.abort()
 
         return result
+
+    def stop_for_shutdown(self, timeout_s: float = 1.0):
+        """End a running /speech_recognition goal before the node goes.
+
+        The goal's executor thread polls `_stopping()` every 0.1 s, aborts the
+        goal while the context is still valid and returns; wait up to
+        `timeout_s` for that.
+        """
+        self._shutting_down = True
+        lock = getattr(self, "action_server_lock", None)
+        if lock is None:   # never configured: no action server, no goal
+            return
+        deadline = time.monotonic() + timeout_s
+        while time.monotonic() < deadline:
+            with lock:
+                if self._current_goal_handle is None:
+                    return
+            time.sleep(0.02)
+
+    def _stopping(self) -> bool:
+        """True once the process is shutting down."""
+        return self._shutting_down or not rclpy.ok(context=self.context)
+
+    def _abort_for_shutdown(self, goal_handle):
+        """Abort a goal ended by shutdown, if the context still allows it."""
+        if not rclpy.ok(context=self.context):
+            return
+        try:
+            goal_handle.abort()
+        except Exception:  # noqa: BLE001 - the action server may be gone already
+            pass
 
     def publish_feedback(self, status: str):
         """Publish action feedback. status: 'waiting', 'speech', 'transcribing'."""
@@ -1076,6 +1112,8 @@ class SpeechRecognitionNode(LifecycleNode):
 
     def destroy_node(self):
         """Clean shutdown."""
-        self.get_logger().info("Shutting down transcription executor...")
-        self.transcription_executor.shutdown(wait=True)
+        transcription_executor = getattr(self, "transcription_executor", None)
+        if transcription_executor is not None:   # None before configure
+            self.get_logger().info("Shutting down transcription executor...")
+            transcription_executor.shutdown(wait=True)
         super().destroy_node()

@@ -111,6 +111,7 @@ from rclpy.action import ActionServer, ActionClient
 from rclpy.callback_groups import MutuallyExclusiveCallbackGroup
 from rclpy.executors import ExternalShutdownException, MultiThreadedExecutor
 from rclpy.lifecycle import LifecycleNode, TransitionCallbackReturn
+from rclpy.signals import SignalHandlerOptions
 
 from std_msgs.msg import Bool, String
 from std_srvs.srv import SetBool
@@ -965,7 +966,11 @@ def main(args=None):
     point) read the declared parameters and acquire/release the synthesis
     backend as the node is brought up and torn down.
     """
-    rclpy.init(args=args)
+    # Ctrl+C raises KeyboardInterrupt here instead of going through rclpy's
+    # signal handler, which shuts the context down first: every log line and
+    # cleanup step after that failed with "Failed to publish log message to
+    # rosout: publisher's context is invalid".
+    rclpy.init(args=args, signal_handler_options=SignalHandlerOptions.NO)
     node = None
     executor = None
 
@@ -976,7 +981,9 @@ def main(args=None):
         # of the *_pepper playback services and the co-speech gesture timer.
         executor = MultiThreadedExecutor(num_threads=4)
         executor.add_node(node)
-        executor.spin()
+        # Wake every 0.2 s: Python only sees Ctrl+C between waits.
+        while rclpy.ok():
+            executor.spin_once(timeout_sec=0.2)
     except (KeyboardInterrupt, ExternalShutdownException):
         pass
     finally:
@@ -986,8 +993,7 @@ def main(args=None):
             executor.shutdown()
         if node is not None:
             node.destroy_node()
-        if rclpy.ok():
-            rclpy.shutdown()
+        rclpy.try_shutdown()
 
 
 if __name__ == "__main__":
