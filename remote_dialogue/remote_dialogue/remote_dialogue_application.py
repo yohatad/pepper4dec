@@ -8,10 +8,10 @@ The remote_dialogue node connects Pepper to the /ws/pepper voice server
 (PEPPER_API.md, v1.1), which does speech recognition, the language model
 and speech synthesis. The audio processing is done here, as speech_event does
 it for Whisper: the microphones are filtered (remote_dialogue_front_end), the
-VAD cuts out each utterance (remote_dialogue_vad), and the server gets one
-16 kHz WAV per utterance. The node plays the spoken replies on Pepper's
-speaker and exposes each conversation turn as an action for the behavior
-tree.
+VAD cuts out each utterance (remote_dialogue_vad), and the server gets only
+that utterance: 16 kHz PCM in 20 ms frames, then 1 s of zeros. The node
+plays the spoken replies on Pepper's speaker and exposes each conversation
+turn as an action for the behavior tree.
 
 Subscribers:
     /audio (naoqi_bridge_msgs/AudioBuffer)
@@ -75,6 +75,7 @@ Parameters (code defaults; overridden by remote_dialogue_configuration.yaml):
     pre_speech_buffer_ms (int, default: 200)
     intensity_threshold (double, default: 0.001)
     audio_gap_timeout_s (double, default: 1.0)
+    end_silence_s (double, default: 1.0)
     send_audio_buffer_service (string, default: "/naoqi_driver/send_audio_buffer")
     playback_piece_s (double, default: 0.2)
     playback_lead_s (double, default: 0.15)

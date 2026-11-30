@@ -54,7 +54,7 @@ class DialogueSession:
     def __init__(self, server_url, token, language='eng', output_sample_rate=48000,
                  greet_on_connect=False, on_event=None, on_audio=None,
                  on_connection=None, logger=None, reconnect_interval_s=3.0,
-                 open_timeout_s=10.0, max_queue=500):
+                 open_timeout_s=10.0, max_queue=2000):
         """Configure the session; nothing connects until start().
 
         Args:
@@ -71,7 +71,8 @@ class DialogueSession:
             reconnect_interval_s: pause between reconnect attempts
             open_timeout_s: WebSocket handshake timeout
             max_queue: outgoing frames kept while the socket is slow; the
-                oldest are dropped beyond this
+                oldest are dropped beyond this. An utterance is queued at
+                once: 10 s (the longest) plus 1 s of silence is 550 frames.
         """
         if output_sample_rate not in SUPPORTED_OUTPUT_RATES:
             raise ValueError(f'output_sample_rate must be one of {SUPPORTED_OUTPUT_RATES}')
@@ -122,7 +123,7 @@ class DialogueSession:
     # ── thread-safe senders ──────────────────────────────────────────────────
 
     def send_audio(self, frame):
-        """Queue one binary message (an utterance's WAV). Dropped if the socket is not open."""
+        """Queue one binary message (a 20 ms PCM frame). Dropped if the socket is not open."""
         if not self.connected or self._loop is None:
             return False
         self._loop.call_soon_threadsafe(self._enqueue, bytes(frame))

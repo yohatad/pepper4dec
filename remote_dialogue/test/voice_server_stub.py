@@ -3,17 +3,19 @@
 A stub of the /ws/pepper voice server (PEPPER_API.md, v1.1), for tests.
 
 It follows the protocol: token check during the handshake, the `config`
-message within 10 s, `ready`, an optional welcome line, one utterance per
-binary message as a complete WAV file (16 kHz, 16-bit, mono, cut out by the
-robot's VAD; the server has none), answered with `thinking`, the user
-transcript and a reply, replies as real-time-paced PCM with
-`speaking`/`idle` states and one `assistant` transcript per sentence,
-`playback_done`, `reset`, `set_language` and `text_input`.
+message within 10 s, `ready`, an optional welcome line, microphone audio as
+raw 16 kHz 16-bit mono PCM frames (an utterance cut out by the robot's VAD,
+closed by 1 s of zeros, which the stub's end-of-speech detection waits for;
+like the real server it ignores a message longer than a frame, such as a
+whole WAV file), answered with `thinking`, the user transcript and a reply,
+replies as real-time-paced PCM with `speaking`/`idle` states and one
+`assistant` transcript per sentence, `playback_done`, `reset`,
+`set_language` and `text_input`.
 
-It also records what the client did: `utterances` (rate, channels, sample
-width, seconds of each WAV), and, for the half-duplex rules,
-`live_audio_while_speaking`, the utterances that arrived while a reply was
-being sent or played.
+It also records what the client did: `utterances` (the seconds of audio up
+to the closing silence), `oversized_messages`, and, for the half-duplex
+rules, `live_audio_while_speaking`, the non-silent frames that arrived while
+a reply was being sent or played.
 
 Author: Yohannes Tadesse Haile
 Affiliation: Carnegie Mellon University Africa
@@ -28,17 +30,17 @@ within the DEC project.
 
 import asyncio
 import http
-import io
 import json
 import threading
 import time
 import urllib.parse
-import wave
 
 import numpy as np
 from websockets.asyncio.server import serve
 
 LANGUAGES = ('eng', 'kin', 'amh', 'swh', 'fra')
+FRAME_BYTES = 640              # 20 ms at 16 kHz, 16-bit mono
+END_SILENCE_FRAMES = 40        # 0.8 s of zero frames ends an utterance
 WELCOME = {'eng': 'Hello, and welcome.', 'kin': 'Muraho, murakaza neza.'}
 
 
@@ -73,7 +75,8 @@ class VoiceServerStub:
         self.controls = []
         self.mic_frames = 0
         self.mic_bytes = 0
-        self.utterances = []          # one dict per WAV received
+        self.utterances = []          # seconds of each utterance, up to its closing silence
+        self.oversized_messages = 0   # longer than a frame: ignored, as the server does
         self.live_audio_while_speaking = 0
         self.playback_done_times = []
         self.reply_end_times = []     # when the last reply byte was sent
@@ -163,6 +166,8 @@ class Session:
         self.replying = False       # from `speaking` until playback_done (or 1.5 s)
         self.reply_task = None
         self.reopen_task = None
+        self.heard = bytearray()      # the open utterance
+        self.zero_frames = 0          # consecutive silent frames at its end
 
     async def send_state(self, state):
         if state != self.state:
@@ -198,22 +203,29 @@ class Session:
             else:
                 await self.on_control(json.loads(message))
 
-    async def on_mic(self, message):
+    async def on_mic(self, frame):
         server = self.server
         server.mic_frames += 1
-        server.mic_bytes += len(message)
-        try:
-            with wave.open(io.BytesIO(message), 'rb') as wav:
-                utterance = {'rate': wav.getframerate(), 'channels': wav.getnchannels(),
-                             'width': wav.getsampwidth(),
-                             'seconds': wav.getnframes() / wav.getframerate()}
-        except (wave.Error, EOFError):
-            return   # not a WAV file: nothing to transcribe
-        server.utterances.append(utterance)
-        if self.replying:
-            server.live_audio_while_speaking += 1
+        server.mic_bytes += len(frame)
+        if len(frame) > FRAME_BYTES:
+            server.oversized_messages += 1
             return
-        await self.answer('Tell me about the Digital Experience Center.')
+        silent = not any(frame)
+        if self.replying:
+            if not silent:
+                server.live_audio_while_speaking += 1
+            return
+        if silent and not self.heard:
+            return
+        self.heard.extend(frame)
+        self.zero_frames = self.zero_frames + 1 if silent else 0
+        if self.zero_frames >= END_SILENCE_FRAMES:
+            # The utterance, without the run of zeros that closed it.
+            speech = bytes(self.heard).rstrip(b'\x00')
+            server.utterances.append(len(speech) / 2 / 16000)
+            self.heard.clear()
+            self.zero_frames = 0
+            await self.answer('Tell me about the Digital Experience Center.')
 
     async def answer(self, question, typed=False):
         self.turn_id += 1

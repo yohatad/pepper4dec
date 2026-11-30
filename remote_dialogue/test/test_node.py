@@ -9,9 +9,9 @@ Stubs, standing in for what the node depends on:
     4 channels, 4096 frames per buffer), serves send_audio_buffer, and echoes
     whatever it is playing back into its own microphones, as the real robot
     does.
-  * VoiceServerStub (/ws/pepper): takes one WAV per utterance, and counts any
-    that reach it while a reply is playing, so a leak in the microphone gate
-    fails the test.
+  * VoiceServerStub (/ws/pepper): takes 20 ms PCM frames, closes an utterance
+    on the silence after it, and counts any live audio that reaches it while
+    a reply is playing, so a leak in the microphone gate fails the test.
   * EnergyVad, in place of Silero (which does not take a sine for speech):
     a loud chunk is speech. The real model is tested in test_vad.py.
 """
@@ -268,12 +268,13 @@ def test_spoken_turn_with_echo_never_leaks_robot_voice(system):
     assert result.success, result.status
     assert result.user_text == 'Tell me about the Digital Experience Center.'
     assert 'thinking' in driver.states
-    # One WAV: 16 kHz mono 16-bit, the 0.2 s lookback, 0.8 s of speech and
-    # the 0.8 s of silence that ended it.
+    # One utterance in 640-byte frames, then 1 s of zeros. The stub measures it
+    # from the first non-silent frame to the closing silence, so here (the
+    # Pepper stub is exactly silent before the visitor) it is the 0.8 s of
+    # speech plus the filters' ringing.
+    assert server.oversized_messages == 0
     assert len(server.utterances) == 1
-    utterance = server.utterances[0]
-    assert (utterance['rate'], utterance['channels'], utterance['width']) == (16000, 1, 2)
-    assert 1.5 <= utterance['seconds'] <= 2.2, utterance
+    assert 0.75 <= server.utterances[0] <= 1.2, server.utterances
     assert ('assistant', 'This is the second sentence.') in driver.transcripts
     assert_playback_done_after_audio_ended(pepper, server)
     # Pepper's speaker was echoed into its microphones the whole reply.
@@ -289,7 +290,7 @@ def test_utterance_cut_by_a_stopped_audio_stream_is_still_sent(system):
     time.sleep(1.0)
     pepper.stop()                 # the driver dies mid-sentence
     assert wait_for(lambda: server.utterances, timeout=3.0)
-    assert 0.8 <= server.utterances[0]['seconds'] <= 1.3   # lookback + ~1 s of speech
+    assert 0.8 <= server.utterances[0] <= 1.4   # lookback + ~1 s of speech
 
 
 def test_two_turns_in_a_row(system):
@@ -402,6 +403,22 @@ def test_configure_fails_without_token(monkeypatch):
         assert node.trigger_configure() == TransitionCallbackReturn.FAILURE
     finally:
         node.destroy_node()
+
+
+def test_an_utterance_is_sent_as_20_ms_frames_then_1_s_of_zeros():
+    import types
+    sent = []
+    session = types.SimpleNamespace(send_audio=sent.append)
+    node = types.SimpleNamespace(end_silence_s=1.0)
+    audio = (np.arange(16000 * 7 // 10) % 200 - 100).astype(np.float32) / 32768.0   # 0.7 s
+    RemoteDialogueNode._send_utterance(node, session, audio)
+    assert all(len(frame) <= 640 for frame in sent)          # never one large message
+    assert all(len(frame) == 640 for frame in sent[:-1])
+    pcm = b''.join(sent)
+    assert len(pcm) == 2 * audio.size + 32000                 # the audio, then 1 s of zeros
+    assert np.array_equal(np.frombuffer(pcm[:2 * audio.size], '<i2'),
+                          (np.arange(audio.size) % 200 - 100).astype(np.int16))
+    assert not any(pcm[2 * audio.size:])
 
 
 def test_configure_fails_without_the_vad_model(monkeypatch):

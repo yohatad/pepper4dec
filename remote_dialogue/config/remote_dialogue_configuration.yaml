@@ -60,7 +60,8 @@ remote_dialogue:
     # -------------------------------------------------------------------------
     # VAD on the robot: the server has none. Each utterance is cut out of the
     # filtered stream exactly as speech_event cuts it for Whisper (same
-    # Silero model and settings) and sent as one WAV (16 kHz, 16-bit, mono).
+    # Silero model and settings) and sent as raw 16 kHz 16-bit mono PCM in
+    # 20 ms frames, then end_silence_s of zeros.
     # -------------------------------------------------------------------------
     # "" = models/silero_vad.onnx in this package (scripts/fetch_models.sh)
     vad_model_path: ""
@@ -76,6 +77,9 @@ remote_dialogue:
     # If the audio stops mid-utterance (driver restart, lost link), send what
     # was heard after this long without a message. 0 = off.
     audio_gap_timeout_s: 1.0
+    # Zeros sent after each utterance, so the server's end-of-speech
+    # detection closes it (it ignores one large message such as a WAV file).
+    end_silence_s: 1.0
 
     # front_end_enabled false only: the AudioBuffer channel sent alone
     # (0 front-left, 2 front-right, 3 rear-left, 5 rear-right). Also used

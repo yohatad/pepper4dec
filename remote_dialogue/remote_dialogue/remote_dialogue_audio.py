@@ -3,8 +3,9 @@
 Audio format conversion between Pepper and the /ws/pepper voice server.
 
     Pepper /audio          48 kHz, 16-bit, all microphones interleaved
-    server microphone in   one WAV file per utterance (wav_bytes): 16 kHz,
-                           16-bit PCM, mono; the front end's filtered speech
+    server microphone in   each utterance as raw 16 kHz 16-bit mono PCM in
+                           20 ms frames, then 1 s of zeros; the front end's
+                           filtered speech
                            (FilteredMicrophoneConverter), or one microphone
                            (MicrophoneConverter) with front_end_enabled false,
                            cut out by the robot's VAD (remote_dialogue_vad)
@@ -25,9 +26,7 @@ This software is provided 'as-is' for research and educational purposes
 within the DEC project.
 """
 
-import io
 import math
-import wave
 
 import numpy as np
 from scipy.signal import firwin, lfilter, lfilter_zi, resample_poly
@@ -155,19 +154,6 @@ class FrameChunker:
         rest = bytes(self._pending)
         self._pending.clear()
         return rest
-
-
-def wav_bytes(samples, rate=SERVER_INPUT_RATE):
-    """A complete WAV file (RIFF, 16-bit PCM, mono) of float samples (+-1)."""
-    pcm = np.clip(np.round(np.asarray(samples, dtype=np.float64) * 32768.0),
-                  -32768, 32767).astype('<i2').tobytes()
-    out = io.BytesIO()
-    with wave.open(out, 'wb') as wav:
-        wav.setnchannels(1)
-        wav.setsampwidth(2)
-        wav.setframerate(int(rate))
-        wav.writeframes(pcm)
-    return out.getvalue()
 
 
 def channel_rms(data, channel_map, channel=0):

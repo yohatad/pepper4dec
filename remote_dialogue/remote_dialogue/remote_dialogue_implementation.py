@@ -6,7 +6,7 @@ The server does speech recognition, the language model and speech
 synthesis; the audio processing is done here, as speech_event does it:
 
     /audio ──► front end (4 mics → filtered 16 kHz) ──► gate ──► Silero VAD
-           ──► one WAV per utterance ──► server
+           ──► utterance + 1 s of zeros, in 20 ms PCM frames ──► server
     server ──► reply PCM ──► 48 kHz stereo, paced pieces ──► send_audio_buffer
     server ──► state / transcript / language ──► ROS topics
 
@@ -49,8 +49,8 @@ from naoqi_bridge_msgs.srv import SendAudioBuffer
 from std_msgs.msg import Bool, String
 from std_srvs.srv import SetBool
 
-from .remote_dialogue_audio import (channel_rms, FilteredMicrophoneConverter,
-                                    MicrophoneConverter, mono_to_robot_stereo, wav_bytes)
+from .remote_dialogue_audio import (channel_rms, FilteredMicrophoneConverter, FRAME_BYTES,
+                                    MicrophoneConverter, mono_to_robot_stereo)
 from .remote_dialogue_front_end import BEAMFORMERS, FrontEnd
 from .remote_dialogue_logic import MicrophoneGate, PlaybackScheduler, TurnTracker
 from .remote_dialogue_session import DialogueSession, SUPPORTED_OUTPUT_RATES
@@ -103,6 +103,9 @@ class RemoteDialogueNode(LifecycleNode):
         self.declare_parameter('pre_speech_buffer_ms', 200)
         self.declare_parameter('intensity_threshold', 0.001)
         self.declare_parameter('audio_gap_timeout_s', 1.0)
+        # Silence sent after each utterance, so the server's end-of-speech
+        # detection closes it.
+        self.declare_parameter('end_silence_s', 1.0)
         self.declare_parameter('turn_timeout_s', 90.0)
         self.declare_parameter('language_timeout_s', 5.0)
         self.declare_parameter('reconnect_interval_s', 3.0)
@@ -185,12 +188,13 @@ class RemoteDialogueNode(LifecycleNode):
         self.pre_speech_ms = int(p('pre_speech_buffer_ms').value)
         self.intensity_threshold = float(p('intensity_threshold').value)
         self.audio_gap_timeout_s = float(p('audio_gap_timeout_s').value)
+        self.end_silence_s = float(p('end_silence_s').value)
         if not 0.0 <= self.neg_threshold <= self.speech_threshold <= 1.0:
             errors.append('need 0 <= neg_threshold <= speech_threshold <= 1')
         if self.min_silence_ms <= 0 or self.max_speech_s <= 0:
             errors.append('min_silence_duration_ms and max_speech_duration_s must be > 0')
         for name in ('min_speech_duration', 'pre_speech_buffer_ms', 'intensity_threshold',
-                     'audio_gap_timeout_s'):
+                     'audio_gap_timeout_s', 'end_silence_s'):
             if float(p(name).value) < 0.0:
                 errors.append(f'{name} must be >= 0')
         if not self.server_url.startswith(('ws://', 'wss://')):
@@ -481,8 +485,21 @@ class RemoteDialogueNode(LifecycleNode):
         if session is not None and session.connected:
             self._send_events(session, events)
 
+    def _send_utterance(self, session, audio):
+        """Send an utterance as raw 16 kHz 16-bit mono PCM in 20 ms frames, then silence.
+
+        One frame per binary message, as the server reads its microphone
+        stream: it ignores one large message (a whole WAV file). The
+        trailing `end_silence_s` of zeros lets its end-of-speech detection
+        close the utterance.
+        """
+        pcm = np.clip(np.round(audio * 32768.0), -32768, 32767).astype('<i2').tobytes()
+        pcm += bytes(2 * int(round(self.end_silence_s * 16000)))
+        for i in range(0, len(pcm), FRAME_BYTES):
+            session.send_audio(pcm[i:i + FRAME_BYTES])
+
     def _send_events(self, session, events):
-        """Act on the segmenter's events: collect an utterance, send it as one WAV."""
+        """Act on the segmenter's events: collect an utterance, then send it."""
         for kind, value in events:
             if kind == 'start':
                 self._utterance = [value]
@@ -496,8 +513,9 @@ class RemoteDialogueNode(LifecycleNode):
             elif kind == 'end':
                 audio = np.concatenate(self._utterance)
                 self._utterance = []
-                session.send_audio(wav_bytes(audio))
-                self._vlog(f'VAD: speech end ({value}); sent {audio.size / 16000:.2f} s as WAV')
+                self._send_utterance(session, audio)
+                self._vlog(f'VAD: speech end ({value}); sent {audio.size / 16000:.2f} s '
+                           f'+ {self.end_silence_s:.1f} s silence as 20 ms PCM frames')
                 with self._lock:
                     if self._turn is not None:
                         self._turn.on_speech_end()
