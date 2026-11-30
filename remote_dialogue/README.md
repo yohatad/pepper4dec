@@ -11,7 +11,8 @@ The **Remote Dialogue Package** connects Pepper to the remote `/ws/pepper` voice
 It replaces the local `SpeechRecognition → ConversationManager → SpeechWithFeedback` sequence with one `RemoteDialogueTurn`. The local pipeline is untouched and stays available.
 
 ## ✨ Key Features
-- **Follows the API's audio contract**: one microphone channel streamed continuously at 16 kHz mono in 20 ms frames, silence included; no voice detection on the robot
+- **Follows the API's audio contract**: one channel streamed continuously at 16 kHz mono in 20 ms frames, silence included; no voice detection on the robot
+- **Filtered speech, the same as speech_event's**: the four microphones go through speech_event's front end (a superdirective beamformer toward where the head looks, and fan and mains hum removal) before the server hears them. `remote_dialogue_front_end.py` is a copy of `speech_event_front_end.py`, so each package stands alone: change both together
 - **Half duplex**: zeros instead of live audio whenever no turn is listening, while the robot speaks, and for 300 ms after
 - **Exact end of playback**: replies are paced to Pepper's speaker in short pieces, and `playback_done` is timed from the samples actually sent
 - **Self-reconnecting session**: reconnects after a drop with `"greet": false`, as the API asks
@@ -53,7 +54,12 @@ Parameters are in `config/remote_dialogue_configuration.yaml`. Two settings come
 | `output_sample_rate` | Reply audio rate; 48000 is Pepper's speaker rate | `48000` |
 | `greet_on_connect` | Speak the welcome line on first connect | `false` |
 | `microphone_topic` | naoqi microphone topic | `/audio` |
-| `microphone_channel` | AudioBuffer channel sent: 0 front-left, 2 front-right, 3 rear-left, 5 rear-right | `0` |
+| `front_end_enabled` | Send the front end's filtered speech; false sends `microphone_channel` alone | `true` |
+| `beamformer` | `none`, `delay_and_sum` or `superdirective` | `superdirective` |
+| `look_azimuth_deg` | Beam direction in the head frame, 0 = straight ahead, positive = left | `0.0` |
+| `postfilter_enabled` | Noise suppression after the beam (cuts the talker by 4-5 dB) | `false` |
+| `hum_removal_enabled` | High-pass plus notches at the fan and mains lines | `true` |
+| `microphone_channel` | Channel sent with the front end off, or for audio it cannot take: 0 front-left, 2 front-right, 3 rear-left, 5 rear-right | `0` |
 | `mic_guard_s` | Keep sending zeros this long after the robot's speech ends | `0.3` |
 | `send_audio_buffer_service` | Speaker service | `/naoqi_driver/send_audio_buffer` |
 | `playback_piece_s` | Length of each piece sent to the speaker (max ~0.34 s) | `0.2` |
@@ -162,7 +168,8 @@ A turn that ends without a reply is aborted with the result filled in, so the be
 ## 🏗️ Architecture
 
 ```
-/audio (48 kHz, 4 mics) ─► pick channel ─► 16 kHz ─► 20 ms frames ─► gate ─► server
+/audio (48 kHz, 4 mics) ─► front end ─► 16 kHz ─► 20 ms frames ─► gate ─► server
+                           (beamformer, hum removal)
                                                                       │
                                                     live only while a turn listens,
                                                     zeros otherwise and while Pepper speaks
@@ -186,10 +193,12 @@ remote_dialogue/
 │   ├── remote_dialogue_implementation.py        # lifecycle node
 │   ├── remote_dialogue_session.py               # WebSocket client, reconnects
 │   ├── remote_dialogue_logic.py                 # playback pacing, mic gate, turn outcome
-│   └── remote_dialogue_audio.py                 # format conversion
+│   ├── remote_dialogue_audio.py                 # format conversion
+│   └── remote_dialogue_front_end.py             # beamformer, hum removal (copy of speech_event's)
 ├── test/
 │   ├── voice_server_stub.py                     # stub of the /ws/pepper server
 │   ├── test_audio.py, test_logic.py             # pure unit tests
+│   ├── test_front_end.py                        # the front end (same tests as speech_event's)
 │   ├── test_session.py                          # client against the server stub
 │   ├── test_node.py                             # node + driver + Pepper and server stubs
 │   └── test_flake8.py, test_pep257.py

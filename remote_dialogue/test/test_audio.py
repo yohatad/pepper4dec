@@ -3,10 +3,12 @@
 import numpy as np
 import pytest
 
-from remote_dialogue.remote_dialogue_audio import (FRAME_BYTES, FrameChunker,
+from remote_dialogue.remote_dialogue_audio import (FilteredMicrophoneConverter,
+                                                   FRAME_BYTES, FrameChunker,
                                                    MicrophoneConverter,
                                                    mono_to_robot_stereo, pcm_duration,
                                                    ROBOT_OUTPUT_RATE)
+from remote_dialogue.remote_dialogue_front_end import FrontEnd
 
 # naoqi_driver's channel_map for Pepper's four microphones
 PEPPER_MAP = [0, 2, 3, 5]
@@ -112,3 +114,39 @@ def test_mono_to_robot_stereo_odd_and_empty():
 def test_pcm_duration():
     assert pcm_duration(96000, 48000) == pytest.approx(1.0)
     assert pcm_duration(192000, 48000, channels=2) == pytest.approx(1.0)
+
+
+def filtered_converter():
+    return FilteredMicrophoneConverter(FrontEnd('superdirective', hum={}),
+                                       MicrophoneConverter(channel=0))
+
+
+def test_filtered_converter_sends_the_front_end_output_as_16k_int16():
+    rate = 48000
+    rng = np.random.default_rng(0)
+    data = pepper_buffer([sine(700, 2.0, rate) + 300 * rng.standard_normal(2 * rate)
+                          for _ in range(4)])
+    reference = FrontEnd('superdirective', hum={})
+    converter = filtered_converter()
+
+    total = 0
+    for start in range(0, data.size - 4 * 4096 + 1, 4 * 4096):   # Pepper-sized messages
+        chunk = data[start:start + 4 * 4096]
+        sent = np.frombuffer(converter.convert(chunk, PEPPER_MAP, rate), dtype='<i2')
+        expected = reference.process(chunk, PEPPER_MAP, rate) * 32768.0
+        assert sent.size == expected.size
+        assert np.max(np.abs(sent - np.round(expected))) <= 1
+        total += sent.size
+        fed = (start + 4 * 4096) // 4   # samples per microphone so far
+    # 16 kHz out, give or take one 512-sample STFT frame still being filled
+    assert abs(total - fed // 3) <= 512
+
+
+def test_filtered_converter_falls_back_to_one_microphone_when_it_cannot_filter():
+    rate = 32000   # not 48 kHz: the front end refuses it
+    data = pepper_buffer([sine(1000, 1.0, rate)] + [sine(3000, 1.0, rate)] * 3)
+
+    sent = filtered_converter().convert(data, PEPPER_MAP, rate)
+
+    assert sent == MicrophoneConverter(channel=0).convert(data, PEPPER_MAP, rate)
+    assert len(sent) == 2 * 16000

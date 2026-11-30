@@ -47,8 +47,9 @@ from naoqi_bridge_msgs.srv import SendAudioBuffer
 from std_msgs.msg import Bool, String
 from std_srvs.srv import SetBool
 
-from .remote_dialogue_audio import (FrameChunker, MicrophoneConverter,
-                                    mono_to_robot_stereo)
+from .remote_dialogue_audio import (FilteredMicrophoneConverter, FrameChunker,
+                                    MicrophoneConverter, mono_to_robot_stereo)
+from .remote_dialogue_front_end import BEAMFORMERS, FrontEnd
 from .remote_dialogue_logic import MicrophoneGate, PlaybackScheduler, TurnTracker
 from .remote_dialogue_session import DialogueSession, SUPPORTED_OUTPUT_RATES
 
@@ -73,6 +74,22 @@ class RemoteDialogueNode(LifecycleNode):
         self.declare_parameter('playback_lead_s', 0.15)
         self.declare_parameter('playback_tail_s', 0.15)
         self.declare_parameter('mic_guard_s', 0.3)
+        # Front end, the same as speech_event's (remote_dialogue_front_end.py)
+        self.declare_parameter('front_end_enabled', True)
+        self.declare_parameter('beamformer', 'superdirective')
+        self.declare_parameter('look_azimuth_deg', 0.0)
+        self.declare_parameter('min_white_noise_gain_db', -10.0)
+        self.declare_parameter('postfilter_enabled', False)
+        self.declare_parameter('postfilter_gain_floor_db', -12.0)
+        self.declare_parameter('hum_removal_enabled', True)
+        self.declare_parameter('hum_highpass_hz', 70.0)
+        self.declare_parameter('hum_max_frequency_hz', 7500.0)
+        self.declare_parameter('hum_min_prominence_db', 10.0)
+        self.declare_parameter('hum_notch_bandwidth_hz', 4.0)
+        self.declare_parameter('hum_max_lines', 20)
+        # Comma-separated Hz; empty = detect. A string, because an empty list
+        # in a Humble parameter file has no type and fails to load.
+        self.declare_parameter('hum_frequencies_hz', '')
         self.declare_parameter('turn_timeout_s', 90.0)
         self.declare_parameter('language_timeout_s', 5.0)
         self.declare_parameter('reconnect_interval_s', 3.0)
@@ -112,8 +129,33 @@ class RemoteDialogueNode(LifecycleNode):
         self.language_timeout_s = float(p('language_timeout_s').value)
         self.reconnect_interval_s = float(p('reconnect_interval_s').value)
         self.verbose = bool(p('verbose_mode').value)
+        self.front_end_enabled = bool(p('front_end_enabled').value)
+        self.beamformer = p('beamformer').value
+        self.look_azimuth_deg = float(p('look_azimuth_deg').value)
+        self.min_wng_db = float(p('min_white_noise_gain_db').value)
+        self.postfilter_floor_db = (float(p('postfilter_gain_floor_db').value)
+                                    if bool(p('postfilter_enabled').value) else None)
+        self.hum_enabled = bool(p('hum_removal_enabled').value)
 
         errors = []
+        hum_fixed_raw = str(p('hum_frequencies_hz').value).strip()
+        self.hum_fixed = None
+        if hum_fixed_raw:
+            try:
+                self.hum_fixed = [float(f) for f in hum_fixed_raw.split(',') if f.strip()]
+            except ValueError:
+                errors.append(f'hum_frequencies_hz={hum_fixed_raw!r} must be comma-separated Hz')
+        self.hum = None
+        if self.hum_enabled:
+            self.hum = dict(
+                highpass_hz=float(p('hum_highpass_hz').value),
+                max_frequency_hz=float(p('hum_max_frequency_hz').value),
+                min_prominence_db=float(p('hum_min_prominence_db').value),
+                bandwidth_hz=float(p('hum_notch_bandwidth_hz').value),
+                max_lines=int(p('hum_max_lines').value),
+                fixed_frequencies=self.hum_fixed)
+        if self.front_end_enabled and self.beamformer not in BEAMFORMERS:
+            errors.append(f'beamformer={self.beamformer!r} must be one of {BEAMFORMERS}')
         if not self.server_url.startswith(('ws://', 'wss://')):
             errors.append(f'server_url must start with ws:// or wss:// (set it or ${URL_ENV})')
         if not self.token:
@@ -167,7 +209,21 @@ class RemoteDialogueNode(LifecycleNode):
             goal_callback=self._goal_cb, cancel_callback=lambda _goal: CancelResponse.ACCEPT,
             callback_group=self._services_group)
 
-        self.converter = MicrophoneConverter(channel=self.microphone_channel)
+        single_microphone = MicrophoneConverter(channel=self.microphone_channel)
+        if self.front_end_enabled:
+            front_end = FrontEnd(self.beamformer, self.look_azimuth_deg, self.min_wng_db,
+                                 self.postfilter_floor_db, self.hum, logger=self.get_logger())
+            self.converter = FilteredMicrophoneConverter(front_end, single_microphone)
+            hum = ('off' if not self.hum_enabled else
+                   f'at {self.hum_fixed} Hz' if self.hum_fixed else 'on (detected lines)')
+            self.get_logger().info(
+                f'Microphone to server: front end, beamformer {self.beamformer} at '
+                f'{self.look_azimuth_deg:.0f} deg, post-filter '
+                f'{"off" if self.postfilter_floor_db is None else "on"}, hum removal {hum}')
+        else:
+            self.converter = single_microphone
+            self.get_logger().info(
+                f'Microphone to server: channel {self.microphone_channel} alone (front end off)')
         self.chunker = FrameChunker()
         self.gate = MicrophoneGate(guard_s=self.mic_guard_s)
         self.scheduler = PlaybackScheduler(self.output_rate, piece_s=self.piece_s,
@@ -312,14 +368,16 @@ class RemoteDialogueNode(LifecycleNode):
     # ── microphone (ROS audio thread) ────────────────────────────────────────
 
     def _audio_cb(self, msg):
-        session = self.session
-        if session is None or not session.connected:
-            return
+        # Convert every message, connected or not: the front end's filters and
+        # its hum-line detector (8 s of history) stay current for the next turn.
         try:
             pcm = self.converter.convert(msg.data, msg.channel_map, msg.frequency)
         except ValueError as e:
             self.get_logger().error(f'Microphone audio rejected: {e}',
                                     throttle_duration_sec=10.0)
+            return
+        session = self.session
+        if session is None or not session.connected:
             return
         now = time.monotonic()
         with self._lock:

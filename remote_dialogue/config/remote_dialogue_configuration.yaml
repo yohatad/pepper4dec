@@ -27,11 +27,40 @@ remote_dialogue:
     # Microphone
     # =========================================================================
     microphone_topic: "/audio"
-    # AudioBuffer channel sent to the server: 0 front-left, 2 front-right,
-    # 3 rear-left, 5 rear-right
-    microphone_channel: 0
     # Keep sending zeros this long after the robot's own speech ends
     mic_guard_s: 0.3
+
+    # Front end: Pepper's four microphones -> one filtered 16 kHz channel for
+    # the server, the same processing as speech_event's (see its
+    # configuration for the measurements): a beamformer and hum removal.
+    # remote_dialogue_front_end.py is a copy of speech_event_front_end.py.
+    front_end_enabled: true
+    # none | delay_and_sum | superdirective. superdirective: MVDR against
+    # diffuse noise, distortionless toward the look direction. none: the
+    # front-left microphone alone.
+    beamformer: "superdirective"
+    # Look direction in the head frame: 0 = straight ahead, positive = left.
+    # The microphones are on the head, so 0 follows whoever the head
+    # (overt_attention) is turned to.
+    look_azimuth_deg: 0.0
+    # superdirective only: lower bound on the white-noise gain.
+    min_white_noise_gain_db: -10.0
+    # Streaming noise suppression after the beam. Off, as in speech_event:
+    # it cuts the talker by 4-5 dB and made Whisper worse.
+    postfilter_enabled: false
+    postfilter_gain_floor_db: -12.0
+    # Fan and mains hum: a high-pass, then notches at the stationary lines.
+    hum_removal_enabled: true
+    hum_highpass_hz: 70.0                 # 2nd-order Butterworth; 0 = none
+    hum_max_frequency_hz: 7500.0
+    hum_min_prominence_db: 10.0           # a line must stand this far above the local floor
+    hum_notch_bandwidth_hz: 4.0           # -3 dB width of each notch
+    hum_max_lines: 20
+    hum_frequencies_hz: ""                # e.g. "50,100,171,343": notch these, no detection
+    # front_end_enabled false only: the AudioBuffer channel sent alone
+    # (0 front-left, 2 front-right, 3 rear-left, 5 rear-right). Also used
+    # when the front end cannot take the audio (not 48 kHz, other channels).
+    microphone_channel: 0
 
     # =========================================================================
     # Speaker

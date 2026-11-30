@@ -53,7 +53,16 @@ Parameters (code defaults; overridden by remote_dialogue_configuration.yaml):
     output_sample_rate (int, default: 48000)
     greet_on_connect (bool, default: false)
     microphone_topic (string, default: "/audio")
-    microphone_channel (int, default: 0 = CHANNEL_FRONT_LEFT)
+    microphone_channel (int, default: 0 = CHANNEL_FRONT_LEFT; front end off or bypassed)
+    front_end_enabled (bool, default: true)
+    beamformer (string, default: "superdirective")
+    look_azimuth_deg (double, default: 0.0)
+    min_white_noise_gain_db (double, default: -10.0)
+    postfilter_enabled (bool, default: false)
+    postfilter_gain_floor_db (double, default: -12.0)
+    hum_removal_enabled (bool, default: true)
+    hum_highpass_hz, hum_max_frequency_hz, hum_min_prominence_db,
+    hum_notch_bandwidth_hz, hum_max_lines, hum_frequencies_hz: as speech_event's
     send_audio_buffer_service (string, default: "/naoqi_driver/send_audio_buffer")
     playback_piece_s (double, default: 0.2)
     playback_lead_s (double, default: 0.15)

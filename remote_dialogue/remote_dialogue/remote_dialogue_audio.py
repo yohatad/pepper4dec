@@ -3,7 +3,10 @@
 Audio format conversion between Pepper and the /ws/pepper voice server.
 
     Pepper /audio          48 kHz, 16-bit, all microphones interleaved
-    server microphone in   16 kHz, 16-bit little-endian, mono, raw PCM
+    server microphone in   16 kHz, 16-bit little-endian, mono, raw PCM:
+                           the front end's filtered speech
+                           (FilteredMicrophoneConverter), or one microphone
+                           (MicrophoneConverter) with front_end_enabled false
     server speech out      16/24/48 kHz (as configured), 16-bit LE, mono
     Pepper speaker         48 kHz, 16-bit, stereo interleaved, at most
                            16384 frames per send_audio_buffer call
@@ -99,6 +102,28 @@ class MicrophoneConverter:
             self._phase = (self._phase + filtered.size) % self._factor
 
         return np.clip(np.round(mono), -32768, 32767).astype('<i2').tobytes()
+
+
+class FilteredMicrophoneConverter:
+    """The front end's filtered 16 kHz speech as int16 bytes for the server.
+
+    `front_end` is a remote_dialogue_front_end.FrontEnd (beamformer, hum
+    removal, optional post-filter; float32 mono at 16 kHz, +-1). Audio it
+    cannot take (not 48 kHz, or not the four head microphones) goes through
+    `fallback`, a MicrophoneConverter, so the stream never stops.
+    """
+
+    def __init__(self, front_end, fallback):
+        """Wrap `front_end`, with `fallback` for audio it refuses."""
+        self.front_end = front_end
+        self.fallback = fallback
+
+    def convert(self, data, channel_map, frequency):
+        """Return one AudioBuffer as filtered 16 kHz int16 little-endian bytes."""
+        out = self.front_end.process(data, channel_map, int(frequency))
+        if out is None:
+            return self.fallback.convert(data, channel_map, frequency)
+        return np.clip(np.round(out * 32768.0), -32768, 32767).astype('<i2').tobytes()
 
 
 class FrameChunker:
