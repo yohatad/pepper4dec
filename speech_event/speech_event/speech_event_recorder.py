@@ -46,6 +46,7 @@ import numpy as np
 import rclpy
 from rclpy.executors import ExternalShutdownException
 from rclpy.node import Node
+from rclpy.signals import SignalHandlerOptions
 from naoqi_bridge_msgs.msg import AudioBuffer
 
 SAMPLE_WIDTH = 2  # bytes per sample (int16)
@@ -280,7 +281,11 @@ def main():
     Ctrl-C or until the node reaches its recording limit, closing the WAV files
     on the way out.
     """
-    rclpy.init()
+    # Ctrl+C raises KeyboardInterrupt here instead of going through rclpy's
+    # signal handler, which shuts the context down first: the "Stopping
+    # recording" log line then failed with "Failed to publish log message to
+    # rosout: publisher's context is invalid".
+    rclpy.init(signal_handler_options=SignalHandlerOptions.NO)
     node = AudioRecorderNode()
     try:
         while rclpy.ok() and not node.done:

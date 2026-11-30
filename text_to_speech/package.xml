@@ -11,6 +11,8 @@
   <depend>std_msgs</depend>
   <depend>std_srvs</depend>
   <depend>naoqi_bridge_msgs</depend>
+  <depend>action_msgs</depend>
+  <depend>geometry_msgs</depend>
   <depend>dec_interfaces</depend>
   <depend>ament_index_python</depend>
   <!-- numpy is imported at module scope. scipy.signal.resample_poly is imported

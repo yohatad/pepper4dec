@@ -57,5 +57,10 @@ def generate_launch_description():
             name='gesture_action_server',
             parameters=[config],
             output='screen',
+            # The robot pose for pointing comes from TF map -> base_footprint.
+            # /tf_nav is /tf without Pepper's joint tree (~4150 transforms/s),
+            # as the Nav2 servers read it; without navigation it is absent and
+            # the node falls back to /localization/pose.
+            remappings=[('/tf', '/tf_nav')],
         ),
     ])

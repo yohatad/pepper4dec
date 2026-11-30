@@ -262,3 +262,22 @@ def test_robot_chunks_reassemble_the_whole_stream():
 
 def test_robot_chunks_on_empty_generator():
     assert list(tts.iter_robot_chunks(iter([]), 24_000)) == []
+
+
+# ─────────────────────────────────────────────────────────────────────────────
+# strip_naoqi_tags
+# ─────────────────────────────────────────────────────────────────────────────
+
+@pytest.mark.parametrize("text,expected", [
+    ("Sure, \\pau=150\\ enjoy the next video.", "Sure, enjoy the next video."),
+    ("\\rspd=85\\Welcome to the center.", "Welcome to the center."),
+    ("One \\mrk=1\\ two \\rst\\ three", "One two three"),
+    ("No tags here.", "No tags here."),
+    ("\\pau=500\\", ""),
+])
+def test_strip_naoqi_tags(text, expected):
+    assert tts.strip_naoqi_tags(text) == expected
+
+
+def test_strip_naoqi_tags_leaves_ordinary_backslashes_alone():
+    assert tts.strip_naoqi_tags("C:\\temp is a path") == "C:\\temp is a path"

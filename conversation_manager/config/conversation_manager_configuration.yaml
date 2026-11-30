@@ -12,13 +12,13 @@ conversation_manager:
     # =========================================================================
     # LLM Settings
     # =========================================================================
-    llm_base_url: https://api.deepseek.com/v1
-    llm_model: deepseek-chat
+    llm_base_url: https://api.deepseek.com/v1   # OpenAI-compatible LLM endpoint
+    llm_model: deepseek-chat   # LLM model name
 
     # =========================================================================
     # Embedding Model
     # =========================================================================
-    embedding_model: all-MiniLM-L6-v2
+    embedding_model: all-MiniLM-L6-v2   # Sentence-transformer embedding model
 
     # =========================================================================
     # Retrieval Settings
@@ -30,8 +30,8 @@ conversation_manager:
     # =========================================================================
     # Search Settings (only used when retrieval_mode is "rag")
     # =========================================================================
-    similarity_threshold: 0.15
-    top_k: 5
+    similarity_threshold: 0.15   # Minimum similarity for a retrieved document (0.0-1.0)
+    top_k: 5   # Documents retrieved per question
 
     # =========================================================================
     # Conversation Settings
@@ -43,14 +43,14 @@ conversation_manager:
     # =========================================================================
     # Data Settings
     # =========================================================================
-    data_default_path: ./data/upanzi_data.json
+    data_default_path: ./data/upanzi_data.json   # JSON knowledge base, relative to the package share
 
     # =========================================================================
     # Collection Settings
     # =========================================================================
-    collection_name: upanzi_knowledge
+    collection_name: upanzi_knowledge   # ChromaDB collection (rag mode only)
 
     # =========================================================================
     # Debug Settings
     # =========================================================================
-    verbose_mode: true
+    verbose_mode: true   # Verbose logging

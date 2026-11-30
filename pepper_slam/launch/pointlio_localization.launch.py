@@ -28,12 +28,11 @@ Launch arguments:
         would give those edges two publishers and the last one silently wins.
     rviz (default: "true")
     config_file (default: "l2lidar_rsimu.yaml")
-        Point-LIO config (RealSense IMU, matches the prior map);
-        l2lidar_node.yaml uses the L2's own IMU.
+        Point-LIO config (RealSense IMU, matches the prior map).
     body_frame (default: "camera_imu_optical_frame")
-        Frame the filter estimates. MUST match config_file:
-        camera_imu_optical_frame for l2lidar_rsimu.yaml, l2lidar_frame_imu
-        for l2lidar_node.yaml. Forwarded explicitly rather than left to the
+        Frame the filter estimates. MUST match config_file's
+        publish.body_frame (camera_imu_optical_frame for
+        l2lidar_rsimu.yaml). Forwarded explicitly rather than left to the
         include's default so a config_file override cannot silently pair
         with the wrong frame.
     map_dir, map_pose_file, map_scan_dir
@@ -103,12 +102,12 @@ def generate_launch_description():
     declare_config_file_cmd = DeclareLaunchArgument(
         'config_file', default_value='l2lidar_rsimu.yaml',
         description='Point-LIO config: l2lidar_rsimu.yaml (RealSense IMU, '
-                    'matches the prior map) or l2lidar_node.yaml (the L2 s own).')
+                    'matches the prior map).')
     declare_body_frame_cmd = DeclareLaunchArgument(
         'body_frame', default_value='camera_imu_optical_frame',
-        description='Frame the filter estimates; MUST match config_file. '
-                    'camera_imu_optical_frame for l2lidar_rsimu.yaml, '
-                    'l2lidar_frame_imu for l2lidar_node.yaml.')
+        description='Frame the filter estimates; MUST match config_file s '
+                    'publish.body_frame (camera_imu_optical_frame for '
+                    'l2lidar_rsimu.yaml).')
     declare_map_dir_cmd = DeclareLaunchArgument(
         'map_dir',
         default_value=os.path.join(

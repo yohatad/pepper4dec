@@ -65,6 +65,9 @@ struct Reply
   std::optional<typename ActionT::Feedback> feedback;
   /// Time between accepting the goal and finishing it.
   std::chrono::milliseconds delay{20};
+  /// Time between a cancel request and the canceled result: a server slower
+  /// than the client's server_timeout delivers it after the client gave up.
+  std::chrono::milliseconds cancel_delay{0};
 };
 
 /**
@@ -88,6 +91,7 @@ public:
     server_ = rclcpp_action::create_server<ActionT>(
       node, name,
       [this](const rclcpp_action::GoalUUID &, std::shared_ptr<const Goal>) {
+        std::this_thread::sleep_for(std::chrono::milliseconds(accept_delay_ms_.load()));
         return reject_ ? rclcpp_action::GoalResponse::REJECT :
         rclcpp_action::GoalResponse::ACCEPT_AND_EXECUTE;
       },
@@ -119,6 +123,9 @@ public:
   }
 
   void rejectGoals() {reject_ = true;}
+
+  /// Answer each goal request only after this long (a busy server).
+  void setAcceptDelay(std::chrono::milliseconds delay) {accept_delay_ms_ = delay.count();}
 
   /// Every goal received so far, in arrival order.
   std::vector<Goal> goals() const
@@ -158,6 +165,10 @@ private:
     }
 
     if (handle->is_canceling()) {
+      const auto answer_at = std::chrono::steady_clock::now() + reply.cancel_delay;
+      while (!stopping_ && std::chrono::steady_clock::now() < answer_at) {
+        std::this_thread::sleep_for(std::chrono::milliseconds(5));
+      }
       ++canceled_;
       handle->canceled(result);
     } else if (reply.outcome == Outcome::kSucceed) {
@@ -172,6 +183,7 @@ private:
   std::vector<Goal> goals_;
   std::vector<std::thread> workers_;
   std::atomic<bool> reject_{false};
+  std::atomic<int64_t> accept_delay_ms_{0};
   std::atomic<bool> stopping_{false};
   std::atomic<int> canceled_{0};
   mutable std::mutex mutex_;

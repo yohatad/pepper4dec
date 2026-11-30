@@ -59,6 +59,8 @@ int main(int argc, char ** argv)
 {
   return dec_common::runNode<GestureExecutionNode>(
     argc, argv,
+    // Two threads: a gesture blocks the action's callback group while it
+    // runs; the sensor callbacks (joint states, robot pose) have their own.
     {"gesture_execution v1.0 — This program comes with ABSOLUTELY NO WARRANTY.",
-      "gesture_execution"});
+      "gesture_execution", 2});
 }

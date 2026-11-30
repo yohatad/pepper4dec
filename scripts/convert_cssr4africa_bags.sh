@@ -1,10 +1,12 @@
 #!/usr/bin/env bash
 # convert_cssr4africa_bags.sh [OUT]
 #
-# Maintainer script: build the ROS2 copy of the CSSR4Africa RealSense test
-# bags that scripts/fetch_test_bags.sh downloads. Users do not need it.
+# Maintainer script: build the ROS2 copy of the CSSR4Africa test bags that
+# scripts/fetch_test_bags.sh downloads. Users do not need it.
 #
 #   Source (ROS1): https://huggingface.co/cssr4africa/cssr4africa_unit_tests_data_files
+#                  (RealSense), and unit_tests/sound_detection_test/data in
+#                  https://github.com/cssr4africa/cssr4africa (microphones)
 #   Target (ROS2): https://huggingface.co/cssr4africa/dec_unit_test_data_files
 #
 # Downloads the nine ROS1 bags into OUT/ros1 and writes OUT/ros2, which mirrors
@@ -18,7 +20,9 @@
 # cannot parse version 9 and rosbags writes nothing older. The four
 # person_detection bags are byte-identical to face_detection ones in the
 # source, so each recording is converted once and copied under both names.
-# The converter (rosbags) is installed into its own venv.
+# The converter (rosbags) is installed into its own venv. The three sound
+# detection bags need a message conversion rosbags-convert cannot do, so
+# convert_cssr4africa_audio_bags.py writes them (see that script).
 #
 # Author: Yohannes Tadesse Haile
 # Affiliation: Carnegie Mellon University Africa
@@ -84,6 +88,9 @@ for p in "${!PERSON[@]}"; do
   echo "copy  $name (= $face)"
 done
 
+# Pepper's four head microphones, ROS1 AudioCustomMsg -> ROS2 AudioBuffer.
+"$VENV/bin/python" "$(dirname "$0")/convert_cssr4africa_audio_bags.py" --out "$OUT"
+
 cat > "$OUT/ros2/README.md" <<'EOF'
 ---
 pretty_name: DEC unit test data files (ROS 2)
@@ -92,16 +99,21 @@ tags:
 - ros2
 - rosbag2
 - realsense
+- audio
+- microphone-array
 ---
 
 # DEC unit test data files (ROS 2)
 
-ROS 2 copies of the Intel RealSense D435i recordings in
-[cssr4africa/cssr4africa_unit_tests_data_files](https://huggingface.co/cssr4africa/cssr4africa_unit_tests_data_files)
-(ROS 1 bags), used by the face and person detection tests of
+ROS 2 copies of the CSSR4Africa ROS 1 test recordings, used by the tests of
 [pepper4dec](https://github.com/yohatad/pepper4dec), the ROS 2 Pepper tour
 guide for the Upanzi Digital Experience Center at Carnegie Mellon University
-Africa. The layout mirrors the ROS 1 repository: each bag is a rosbag2
+Africa: the Intel RealSense D435i recordings in
+[cssr4africa/cssr4africa_unit_tests_data_files](https://huggingface.co/cssr4africa/cssr4africa_unit_tests_data_files)
+(face and person detection), and the recordings of Pepper's four head
+microphones in
+[cssr4africa/cssr4africa](https://github.com/cssr4africa/cssr4africa/tree/main/unit_tests/sound_detection_test/data)
+(sound detection). The layout mirrors the ROS 1 repository: each bag is a rosbag2
 directory (`metadata.yaml` plus one sqlite3 `.db3` file) at the path of the
 ROS 1 `.bag` file without the extension.
 
@@ -143,6 +155,31 @@ in pepper4dec.
 ros2 bag info face_detection_test/data/face_detection_test_input_realsense_single_face
 ros2 bag play face_detection_test/data/face_detection_test_input_realsense_single_face
 ```
+
+## Sound detection bags
+
+Pepper's four head microphones, 48 kHz, as published by
+[naoqi_driver2](https://github.com/yohatad/naoqi_driver2). Recorded with the
+CSSR4Africa ROS 1 driver on 13 April 2025 and described in deliverable
+[D4.2.3 Sound Detection and Localization](https://cssr4africa.github.io/deliverables/CSSR4Africa_Deliverable_D4.2.3.pdf).
+
+| Bag | Duration | Messages | Content |
+|---|---|---|---|
+| `sound_detection_test/data/sound_detection_test_input_sound_angle` | 27.8 s | 327 | A speaker moving from the robot's right to its left |
+| `sound_detection_test/data/sound_detection_test_input_sound_distance` | 22.8 s | 268 | Speech at different distances from the robot |
+| `sound_detection_test/data/sound_detection_test_input_sound_noise` | 39.6 s | 465 | Counting with pauses, over background noise |
+
+| Topic | Type |
+|---|---|
+| `/audio` | `naoqi_bridge_msgs/msg/AudioBuffer`: 4096 samples per microphone per message, interleaved; `channel_map` `[3, 5, 0, 2]` = rear left, rear right, front left, front right |
+
+The ROS 1 bags carry `/naoqi_driver/audio` as `naoqi_driver/AudioCustomMsg`
+(one array per microphone). The conversion interleaves the four arrays in
+that order, stamps each message with its ROS 1 record time, and checks every
+message against its source sample for sample. It was cross-checked with
+GCC-PHAT on the front pair: the angle bag sweeps from +44 to -62 degrees
+(positive = the robot's right), as the recording describes. The recordings
+carry no ground-truth angle, distance or transcript.
 
 The recordings show people and are provided for testing the CSSR4Africa and
 pepper4dec software, on the same terms as the ROS 1 originals.

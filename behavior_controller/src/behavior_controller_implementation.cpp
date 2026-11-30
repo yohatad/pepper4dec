@@ -1918,6 +1918,28 @@ BT::PortsList IsVisitorResponseYes::providedPorts()
   };
 }
 
+namespace behavior_controller
+{
+std::string classifyVisitorAnswer(const std::string & intent, const std::string & response)
+{
+  if (intent == "AFFIRMATIVE") {
+    return "yes";
+  }
+  if (intent == "NEGATIVE") {
+    return "no";
+  }
+  if (intent.empty() || intent == "UNKNOWN") {
+    std::string reply = TextUtils::toLowerCase(response);
+    reply.erase(0, reply.find_first_not_of(" \t\n.!"));
+    reply.erase(reply.find_last_not_of(" \t\n.!") + 1);
+    if (reply == "yes" || reply == "no") {
+      return reply;
+    }
+  }
+  return "unclear";
+}
+}  // namespace behavior_controller
+
 bool IsVisitorResponseYes::setGoal(Goal & goal)
 {
   auto response = getInput<std::string>("visitor_response");
@@ -1954,14 +1976,21 @@ BT::NodeStatus IsVisitorResponseYes::onResultReceived(const WrappedResult & resu
     return BT::NodeStatus::FAILURE;
   }
 
-  const std::string answer = TextUtils::toLowerCase(result.result->response);
+  // The classification is conversation_manager's intent. Its response is a
+  // spoken reply, which for anything but a yes or a no is a chat sentence:
+  // on Pepper an overheard "I'm going to go to the next video." came back as
+  // "Sure, \pau=150\ enjoy the next video..." and was used as the answer.
+  // Only when the intent could not be parsed (UNKNOWN) is a bare "yes"/"no"
+  // reply taken instead.
+  const std::string answer = behavior_controller::classifyVisitorAnswer(
+    result.result->intent, result.result->response);
   setOutput("answer", answer);
   const bool yes = (answer == "yes");
 
   RCLCPP_INFO(
     rclcpp::get_logger("behavior_controller"),
-    "[IsVisitorResponseYes] classified answer=\"%s\" → %s",
-    result.result->response.c_str(), yes ? "SUCCESS" : "FAILURE");
+    "[IsVisitorResponseYes] intent=%s → answer \"%s\" → %s",
+    result.result->intent.c_str(), answer.c_str(), yes ? "SUCCESS" : "FAILURE");
 
   return yes ? BT::NodeStatus::SUCCESS : BT::NodeStatus::FAILURE;
 }
@@ -2045,6 +2074,14 @@ BT::Blackboard::Ptr createRootBlackboard()
   for (const auto & [phraseId, phrase] : KnowledgeManager::instance().getUtilityPhrases()) {
     blackboard->set(phraseId, phrase);
   }
+  // The tours' start and standby pose ({standby_x/y/theta}, theta in radians,
+  // as Navigate takes it).
+  const auto standby = KnowledgeManager::instance().getStandbyPose();
+  blackboard->set<double>("standby_x", standby.x);
+  blackboard->set<double>("standby_y", standby.y);
+  blackboard->set<double>("standby_theta", standby.theta * M_PI / 180.0);
+  // The tours skip their idle animation when the knowledge base turns it off.
+  blackboard->set<bool>("idle_animation", KnowledgeManager::instance().isIdleAnimationEnabled());
   // The tours' Sleep between visitors (visitor_cooldown, in seconds).
   const double cooldown = std::max(0.0, ConfigManager::instance().getVisitorCooldown());
   blackboard->set<unsigned>(

@@ -24,10 +24,14 @@ Subscribers:
 Publishers:
     /text_to_speech/speaking (std_msgs/Bool)
         True while Pepper is actively speaking, false otherwise.
+    /joint_angles (naoqi_bridge_msgs/JointAnglesWithSpeed)
+        The arms' home pose once speech ends (co-speech gestures).
     <naoqi_speech_topic> (std_msgs/String)
         Plain-text sentences for naoqi_bridge to speak (naoqi_ros engine only).
 
 Services:
+    /text_to_speech/set_gestures_enabled (std_srvs/SetBool)
+        Server: switch co-speech gestures on or off.
     /speech_event/set_enabled (std_srvs/SetBool)
         Client used to mute/unmute the microphone during playback.
     /naoqi_driver/load_audio_file (naoqi_bridge_msgs/srv/LoadAudioFile)
@@ -38,6 +42,11 @@ Services:
         Client used to stream raw PCM audio buffers to the robot (stream playback method).
 
 Actions:
+    /naoqi_driver/run_animation (naoqi_bridge_msgs/action/RunBehavior)
+        Client playing co-speech gestures from Pepper's animation library.
+    /gesture_execution, /animate_behavior (status topics only)
+        Watched: while either has an active goal, co-speech gestures stop
+        and wait (deliberate gestures take priority).
     /naoqi_driver/play_audio (naoqi_bridge_msgs/action/PlayAudio)
         Client used to play an uploaded audio file on Pepper's speakers.
     /text_to_speech (dec_interfaces/action/TTS)
@@ -61,6 +70,13 @@ text_to_speech_configuration.yaml at launch or `ros2 param set` at runtime):
     elevenlabs_similarity_boost (float, default: 0.75)
     elevenlabs_style (float, default: 0.0)
     elevenlabs_speed (float, default: 1.0)
+    co_speech_gestures_enabled (bool, default: true)
+    gesture_config (str, default: "data/co_speech_gestures.yaml")
+    gesture_yield_to_actions (str, default: "/gesture_execution,/animate_behavior")
+    gesture_run_animation_action (str, default: "/naoqi_driver/run_animation")
+    gesture_joint_angles_topic (str, default: "/joint_angles")
+    gesture_cmd_vel_topic (str, default: "/cmd_vel")
+    gesture_home_speed (float, default: 0.15)
 
 Lifecycle:
     configure  -> read parameters, initialize the selected TTS backend, and
@@ -93,7 +109,9 @@ import rclpy
 import rclpy.logging
 from rclpy.action import ActionServer, ActionClient
 from rclpy.callback_groups import MutuallyExclusiveCallbackGroup
+from rclpy.executors import ExternalShutdownException, MultiThreadedExecutor
 from rclpy.lifecycle import LifecycleNode, TransitionCallbackReturn
+from rclpy.signals import SignalHandlerOptions
 
 from std_msgs.msg import Bool, String
 from std_srvs.srv import SetBool
@@ -102,6 +120,9 @@ from dec_interfaces.action import TTS
 from naoqi_bridge_msgs.action import PlayAudio
 from naoqi_bridge_msgs.srv import LoadAudioFile, UnloadAudioFile, SendAudioBuffer
 
+from ament_index_python.packages import get_package_share_directory
+
+from .text_to_speech_gesture import RosGestureIo, load_gesture_config
 from .text_to_speech_implementation import (
     AudioPlayer,
     audio_to_wav_bytes,
@@ -111,6 +132,7 @@ from .text_to_speech_implementation import (
     prepare_stream_audio,
     resample_chunks,
     split_into_sentences,
+    strip_naoqi_tags,
     synthesize_kokoro,
     stream_elevenlabs,
 )
@@ -160,6 +182,14 @@ class TextToSpeechNode(LifecycleNode):
         self.declare_parameter("elevenlabs_similarity_boost", 0.75)
         self.declare_parameter("elevenlabs_style", 0.0)
         self.declare_parameter("elevenlabs_speed", 1.0)
+        # Co-speech gestures (text_to_speech_gesture.py)
+        self.declare_parameter("co_speech_gestures_enabled", True)
+        self.declare_parameter("gesture_config", "data/co_speech_gestures.yaml")
+        self.declare_parameter("gesture_yield_to_actions", "/gesture_execution,/animate_behavior")
+        self.declare_parameter("gesture_run_animation_action", "/naoqi_driver/run_animation")
+        self.declare_parameter("gesture_joint_angles_topic", "/joint_angles")
+        self.declare_parameter("gesture_cmd_vel_topic", "/cmd_vel")
+        self.declare_parameter("gesture_home_speed", 0.15)
 
     # ── Lifecycle callbacks ─────────────────────────────────────────────────────
 
@@ -229,6 +259,16 @@ class TextToSpeechNode(LifecycleNode):
         # Service clients
         self.mic_client = self.create_client(SetBool, "/speech_event/set_enabled")
 
+        # Co-speech gestures
+        self.gestures = None
+        self._current_sentence = None
+        self._gesture_cb_group = MutuallyExclusiveCallbackGroup()
+        if not self.configure_gestures():
+            return TransitionCallbackReturn.FAILURE
+        self.set_gestures_service = self.create_service(
+            SetBool, "/text_to_speech/set_gestures_enabled", self._set_gestures_callback,
+            callback_group=self._gesture_cb_group)
+
         if self.engine in ("kokoro_pepper", "elevenlabs_pepper"):
             self.load_client = self.create_client(LoadAudioFile, "/naoqi_driver/load_audio_file")
             self.unload_client = self.create_client(
@@ -285,6 +325,10 @@ class TextToSpeechNode(LifecycleNode):
 
         self._tts_action.destroy()
         self.destroy_client(self.mic_client)
+        self.destroy_service(self.set_gestures_service)
+        if self.gestures is not None:
+            self.gestures.destroy()
+            self.gestures = None
 
         if self.engine in ("kokoro_pepper", "elevenlabs_pepper"):
             self.destroy_client(self.load_client)
@@ -302,6 +346,52 @@ class TextToSpeechNode(LifecycleNode):
         """Log the shutdown transition before the node is destroyed."""
         self.get_logger().info(f"{self.node_name}: shutting down")
         return TransitionCallbackReturn.SUCCESS
+
+    # ── Co-speech gestures ──────────────────────────────────────────────────────
+
+    def configure_gestures(self) -> bool:
+        """Load the gesture vocabulary and connect the gesturer; False on a bad config."""
+        p = self.get_parameter
+        enabled = bool(p("co_speech_gestures_enabled").value)
+        path = p("gesture_config").value
+        if not os.path.isabs(path):
+            path = os.path.join(get_package_share_directory("text_to_speech"), path)
+        try:
+            config = load_gesture_config(path)
+        except (OSError, ValueError, KeyError, TypeError) as e:
+            self.get_logger().error(f"{self.node_name}: gesture_config {path}: {e}")
+            return False
+        actions = [a.strip() for a in str(p("gesture_yield_to_actions").value).split(",")
+                   if a.strip()]
+        self.gestures = RosGestureIo(
+            self, config,
+            run_animation_action=p("gesture_run_animation_action").value,
+            joint_angles_topic=p("gesture_joint_angles_topic").value,
+            cmd_vel_topic=p("gesture_cmd_vel_topic").value,
+            yield_to_actions=actions,
+            home_speed=float(p("gesture_home_speed").value),
+            callback_group=self._gesture_cb_group,
+            logger=self._vlog)
+        self.gestures.gesturer.set_enabled(enabled)
+        self.get_logger().info(
+            f"{self.node_name}: co-speech gestures {'on' if enabled else 'off'} "
+            f"({len(config['body_talk'])} body-talk, {len(config['keyword_groups'])} keyword "
+            f"groups); yielding to {', '.join(actions) or 'nothing'}")
+        return True
+
+    def _set_gestures_callback(self, request, response):
+        """Switch co-speech gestures on or off (/text_to_speech/set_gestures_enabled)."""
+        self.gestures.gesturer.set_enabled(request.data)
+        response.success = True
+        response.message = f"co-speech gestures {'on' if request.data else 'off'}"
+        self.get_logger().info(f"{self.node_name}: {response.message}")
+        return response
+
+    def playback_started(self):
+        """Audio of the current sentence starts now: start gesturing to it."""
+        sentence, self._current_sentence = self._current_sentence, None
+        if sentence is not None and self.gestures is not None:
+            self.gestures.gesturer.sentence_started(sentence)
 
     # ── Kokoro warm-up ──────────────────────────────────────────────────────────
 
@@ -356,14 +446,22 @@ class TextToSpeechNode(LifecycleNode):
             """Signal the action callback once this sentence has been spoken."""
             done_event.set()
 
-        for sentence in split_into_sentences(text):
+        sentences = split_into_sentences(text)
+        for sentence in sentences:
             self.sentence_queue.put(sentence)
         self.sentence_queue.put(sentinel)
 
         feedback_msg.status = "speaking"
         goal_handle.publish_feedback(feedback_msg)
 
-        done_event.wait(timeout=60.0)
+        # A fixed 60 s ended the goal while a long text (an exhibit
+        # description runs over a minute) was still being spoken, and the
+        # behaviour tree moved on. Allow twice the estimated speaking time.
+        expected_s = sum(estimate_duration(s, self.chars_per_second, self.speech_padding_s)
+                         for s in sentences)
+        if not done_event.wait(timeout=max(60.0, 2.0 * expected_s + 10.0)):
+            self.get_logger().warning(
+                f"{self.node_name}: speech took over twice its expected {expected_s:.0f} s")
 
         result.success = True
         result.message = "OK"
@@ -394,15 +492,48 @@ class TextToSpeechNode(LifecycleNode):
                     item()
                 except Exception:
                     pass
+                self.finish_speech_if_idle()
                 continue
 
             self.speak_sentence(item)
+            self.finish_speech_if_idle()
+
+    def speech_pending(self) -> bool:
+        """True if a sentence (not just an action's done-marker) is still queued."""
+        with self.sentence_queue.mutex:
+            return any(isinstance(item, str) for item in self.sentence_queue.queue)
+
+    def finish_speech_if_idle(self):
+        """Mark speech over once no sentence is left to play.
+
+        An action goal queues a done-marker after its last sentence, so the
+        queue is not empty when that sentence ends; checking for sentences
+        instead keeps /text_to_speech/speaking from staying true after every
+        goal, and lets the arms go home.
+        """
+        if self.speech_pending():
+            return
+        with self.state_lock:
+            was_speaking = self.is_speaking
+            self.is_speaking = False
+        if was_speaking:
+            self.publish_speaking(False)
+            if self.gestures is not None:
+                self.gestures.gesturer.speech_ended()
 
     def speak_sentence(self, sentence: str):
         """Dispatch a single sentence to the active backend."""
+        if self.engine != "naoqi_ros":
+            # NAOqi's inline tags (\\pau=150\\ ...) mean nothing to other voices.
+            sentence = strip_naoqi_tags(sentence)
+            if not sentence:
+                return
         with self.state_lock:
             self.stop_requested = False
             self.is_speaking = True
+        # Gestures start when the audio does (playback_started), not now:
+        # synthesis, or copying the file to the robot, can take seconds.
+        self._current_sentence = sentence
 
         self.publish_speaking(True)
 
@@ -426,10 +557,7 @@ class TextToSpeechNode(LifecycleNode):
                 f"{self.node_name}: playback error — '{sentence[:40]}': {e}"
             )
         finally:
-            with self.state_lock:
-                if self.sentence_queue.empty():
-                    self.is_speaking = False
-                    self.publish_speaking(False)
+            self._current_sentence = None
 
     # ── naoqi_ros backend ────────────────────────────────────────────────────────
 
@@ -442,6 +570,7 @@ class TextToSpeechNode(LifecycleNode):
         """
         msg = String()
         msg.data = sentence
+        self.playback_started()
         self.naoqi_pub.publish(msg)
         self._vlog(f"{self.node_name}: [naoqi_ros] speaking: '{sentence}'")
 
@@ -478,6 +607,7 @@ class TextToSpeechNode(LifecycleNode):
             self._vlog(
                 f"{self.node_name}: [kokoro_local] playing {duration_s:.2f}s"
             )
+            self.playback_started()
             completed = self.audio_player.play(audio)
             if not completed:
                 self.get_logger().info(
@@ -544,6 +674,7 @@ class TextToSpeechNode(LifecycleNode):
                 style=self.elevenlabs_style,
                 speed=self.elevenlabs_speed,
             )
+            self.playback_started()
             completed = self.audio_player.play_chunks(
                 resample_chunks(gen, api_rate, self.sample_rate)
             )
@@ -606,6 +737,7 @@ class TextToSpeechNode(LifecycleNode):
         volume = float(self.stream_volume)
         self.set_mic_enabled(False)
         try:
+            self.playback_started()
             for audio_list, wait_time in iter_robot_chunks(gen, api_rate, volume):
                 with self.state_lock:
                     if self.stop_requested:
@@ -636,6 +768,7 @@ class TextToSpeechNode(LifecycleNode):
         goal.pan = 0.0
         goal.loop = False
 
+        self.playback_started()
         send_future = self._play_client.send_goal_async(goal)
         send_future.add_done_callback(self.on_play_goal_response)
         self.play_done_event.wait(timeout=60.0)
@@ -647,6 +780,7 @@ class TextToSpeechNode(LifecycleNode):
         volume = float(self.stream_volume)
         self.set_mic_enabled(False)
         try:
+            self.playback_started()
             for audio_list, wait_time in prepare_stream_audio(wav_bytes, volume):
                 with self.state_lock:
                     if self.stop_requested:
@@ -832,19 +966,34 @@ def main(args=None):
     point) read the declared parameters and acquire/release the synthesis
     backend as the node is brought up and torn down.
     """
-    rclpy.init(args=args)
+    # Ctrl+C raises KeyboardInterrupt here instead of going through rclpy's
+    # signal handler, which shuts the context down first: every log line and
+    # cleanup step after that failed with "Failed to publish log message to
+    # rosout: publisher's context is invalid".
+    rclpy.init(args=args, signal_handler_options=SignalHandlerOptions.NO)
     node = None
+    executor = None
 
     try:
         node = TextToSpeechNode()
-        rclpy.spin(node)
-    except KeyboardInterrupt:
+        # Multi-threaded: a /text_to_speech goal waits for its speech to end,
+        # and on one thread that wait blocked everything else -- the futures
+        # of the *_pepper playback services and the co-speech gesture timer.
+        executor = MultiThreadedExecutor(num_threads=4)
+        executor.add_node(node)
+        # Wake every 0.2 s: Python only sees Ctrl+C between waits.
+        while rclpy.ok():
+            executor.spin_once(timeout_sec=0.2)
+    except (KeyboardInterrupt, ExternalShutdownException):
         pass
     finally:
+        if executor is not None:
+            # Stop the executor's threads before the node goes: destroying it
+            # under a running callback crashed the process.
+            executor.shutdown()
         if node is not None:
             node.destroy_node()
-        if rclpy.ok():
-            rclpy.shutdown()
+        rclpy.try_shutdown()
 
 
 if __name__ == "__main__":

@@ -592,18 +592,26 @@ def main(args=None):
     until shutdown.
     """
     import rclpy
-    rclpy.init(args=args)
+    from rclpy.executors import ExternalShutdownException
+    from rclpy.signals import SignalHandlerOptions
+
+    # Ctrl+C raises KeyboardInterrupt here instead of going through rclpy's
+    # signal handler, which shuts the context down first: every log line and
+    # cleanup step after that failed with "Failed to publish log message to
+    # rosout: publisher's context is invalid".
+    rclpy.init(args=args, signal_handler_options=SignalHandlerOptions.NO)
 
     node = SoundLocalizationNode()
 
     try:
-        rclpy.spin(node)
-    except KeyboardInterrupt:
+        # Wake every 0.2 s: Python only sees Ctrl+C between waits.
+        while rclpy.ok():
+            rclpy.spin_once(node, timeout_sec=0.2)
+    except (KeyboardInterrupt, ExternalShutdownException):
         pass
     finally:
         node.destroy_node()
-        if rclpy.ok():
-            rclpy.shutdown()
+        rclpy.try_shutdown()
 
 
 if __name__ == '__main__':

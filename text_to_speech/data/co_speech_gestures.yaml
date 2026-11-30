@@ -1,0 +1,78 @@
+# Co-speech gestures: what Pepper does with its arms while it talks.
+#
+# Every name is an animation in Pepper's built-in library, played through
+# naoqi_driver's /naoqi_driver/run_animation action (ALAnimationPlayer). All
+# of them were listed as installed on the DEC Pepper (NAOqi 2.5.5.5,
+# 2026-11-29); one that is missing on another robot only fails that gesture.
+#
+# Each sentence gets at most one keyword gesture: the first group, in the
+# order below, with a word or phrase in the sentence. The rest of the
+# sentence, and sentences without a keyword, get body_talk gestures. Matching
+# is on whole words, case-insensitive.
+
+prefix: "animations/Stand/"
+
+keyword_groups:
+  - name: greeting
+    words: ["hello", "hi", "hey", "welcome", "goodbye", "bye"]
+    animations: ["Gestures/Hey_1", "Gestures/Hey_3", "Gestures/Hey_4", "Gestures/Hey_6"]
+  - name: dont_know
+    words: ["don't know", "do not know", "not sure", "no idea"]
+    animations: ["Gestures/IDontKnow_1", "Gestures/IDontKnow_2", "Gestures/IDontKnow_3"]
+  - name: "yes"   # quoted: bare yes/no are booleans in YAML
+    words: ["yes", "sure", "exactly", "correct", "absolutely"]
+    animations: ["Gestures/Yes_1", "Gestures/Yes_2", "Gestures/Yes_3"]
+  - name: "no"
+    words: ["no", "never"]
+    animations: ["Gestures/No_3", "Gestures/No_8", "Gestures/No_9"]
+  - name: please
+    words: ["please", "thank you", "thanks"]
+    animations: ["Gestures/Please_1", "Gestures/Please_2", "Gestures/Please_3"]
+  - name: great
+    words: ["great", "wonderful", "amazing", "excellent", "fantastic"]
+    animations: ["Gestures/Great_1", "Gestures/Enthusiastic_4", "Gestures/Enthusiastic_5"]
+  - name: you
+    words: ["you", "your", "yours"]
+    animations: ["Gestures/You_1", "Gestures/You_4", "Gestures/You_5"]
+  - name: me
+    words: ["i", "me", "my", "myself", "i'm"]
+    animations: ["Gestures/Me_1", "Gestures/Me_2", "Gestures/Me_4"]
+  - name: this
+    words: ["this", "here", "these"]
+    animations: ["Gestures/This_1", "Gestures/This_2", "Gestures/This_3", "Gestures/This_4"]
+  - name: everything
+    words: ["everything", "everyone", "all of"]
+    animations: ["Gestures/Everything_1", "Gestures/Everything_2", "Gestures/Everything_3"]
+  - name: thinking
+    words: ["think", "maybe", "perhaps", "let me see"]
+    animations: ["Gestures/Thinking_1", "Gestures/Maybe_1"]
+  - name: far
+    words: ["far", "away"]
+    animations: ["Gestures/Far_1", "Gestures/Far_2"]
+
+# Talking motion between and after keyword gestures, as ALAnimatedSpeech uses.
+body_talk: [
+  "BodyTalk/Speaking/BodyTalk_1", "BodyTalk/Speaking/BodyTalk_2",
+  "BodyTalk/Speaking/BodyTalk_3", "BodyTalk/Speaking/BodyTalk_4",
+  "BodyTalk/Speaking/BodyTalk_5", "BodyTalk/Speaking/BodyTalk_6",
+  "BodyTalk/Speaking/BodyTalk_7", "BodyTalk/Speaking/BodyTalk_8",
+  "BodyTalk/Speaking/BodyTalk_9", "BodyTalk/Speaking/BodyTalk_10",
+  "BodyTalk/Speaking/BodyTalk_11", "BodyTalk/Speaking/BodyTalk_12",
+  "BodyTalk/Speaking/BodyTalk_13", "BodyTalk/Speaking/BodyTalk_14",
+  "BodyTalk/Speaking/BodyTalk_15", "BodyTalk/Speaking/BodyTalk_16"]
+
+# Where the arms go once Pepper stops talking (radians; hands 0-1 open). The
+# neutral pose animate_behavior uses: arms hanging at the sides.
+home_pose:
+  RShoulderPitch: 1.7410
+  RShoulderRoll: -0.09664
+  RElbowYaw: 1.6981
+  RElbowRoll: 0.09664
+  RWristYaw: -0.05679
+  LShoulderPitch: 1.7625
+  LShoulderRoll: 0.09970
+  LElbowYaw: -1.7150
+  LElbowRoll: -0.1334
+  LWristYaw: 0.06592
+  RHand: 0.67
+  LHand: 0.67

@@ -1,14 +1,16 @@
 """speech_event_implementation.py
 
-Implements SpeechRecognitionNode, a lifecycle node that runs Silero VAD over
-incoming microphone audio, detects speech segments, applies the
-SpeechDenoiser, and transcribes them with Whisper. Results are either
+Implements SpeechRecognitionNode, a lifecycle node that turns Pepper's four
+microphones into one enhanced 16 kHz channel (the front end in
+speech_event_front_end.py: beamforming toward the head's look direction and
+fan/mains hum removal), runs Silero VAD over it, detects speech segments,
+and transcribes them with Whisper. Results are either
 published to a topic or returned through an ASR action server, depending on
 the `action_server` parameter.
 
 Lifecycle:
     configure  -> read and validate parameters, load the Silero VAD and Whisper
-                  models, construct the SpeechDenoiser, initialize VAD/speech
+                  models, construct the front end, initialize VAD/speech
                   buffers and action-server state, create the set_enabled
                   service, the optional action server, and the managed
                   publishers
@@ -17,7 +19,7 @@ Lifecycle:
     deactivate -> destroy the audio subscription and deactivate the managed
                   publishers
     cleanup    -> destroy the publishers, service, and action server, and
-                  release the Whisper, Silero, and denoiser instances
+                  release the Whisper and Silero instances
     shutdown   -> log that the node is shutting down
 
 Author: Yohannes Tadesse Haile
@@ -51,7 +53,7 @@ from std_srvs.srv import SetBool
 from naoqi_bridge_msgs.msg import AudioBuffer
 from faster_whisper import WhisperModel
 from scipy.signal import resample_poly
-from .speech_event_denoiser import SpeechDenoiser
+from .speech_event_front_end import BEAMFORMERS, FrontEnd
 
 
 class OnnxWrapper():
@@ -214,18 +216,36 @@ class SpeechRecognitionNode(LifecycleNode):
         self.declare_parameter("pre_speech_buffer_ms", 200)
         self.declare_parameter("intensity_threshold", 0.001)
         self.declare_parameter("transcription_timeout_s", 5.0)
+        self.declare_parameter("audio_gap_timeout_s", 1.0)
         self.declare_parameter("microphone_topic", "/audio")
         self.declare_parameter("action_server", True)
         self.declare_parameter("verbose_mode", False)
         self.declare_parameter("vad_always_active", False)
-        self.declare_parameter("noise_cleaning_enabled", True)
-        self.declare_parameter("noise_profile_path", "")
-        self.declare_parameter("noise_alpha", 0.5)
+        # Front end (speech_event_front_end.py). false = the front-left
+        # microphone resampled per message, exactly as before it existed.
+        self.declare_parameter("front_end_enabled", True)
+        self.declare_parameter("beamformer", "superdirective")
+        self.declare_parameter("look_azimuth_deg", 0.0)
+        self.declare_parameter("min_white_noise_gain_db", -10.0)
+        self.declare_parameter("postfilter_enabled", False)
+        self.declare_parameter("postfilter_gain_floor_db", -12.0)
+        self.declare_parameter("hum_removal_enabled", True)
+        self.declare_parameter("hum_highpass_hz", 70.0)
+        self.declare_parameter("hum_max_frequency_hz", 7500.0)
+        self.declare_parameter("hum_min_prominence_db", 10.0)
+        self.declare_parameter("hum_notch_bandwidth_hz", 4.0)
+        self.declare_parameter("hum_max_lines", 20)
+        # Comma-separated Hz; empty = detect. A string, because an empty list
+        # in a Humble parameter file has no type and fails to load.
+        self.declare_parameter("hum_frequencies_hz", "")
+
+        # Set by stop_for_shutdown() on Ctrl+C; a running goal then aborts.
+        self._shutting_down = False
 
     # ── Lifecycle callbacks ─────────────────────────────────────────────────────
 
     def on_configure(self, _state) -> TransitionCallbackReturn:
-        """Load the VAD/Whisper models and denoiser; create publishers/services/action server."""
+        """Load the VAD/Whisper models and front end; create publishers/services/action server."""
         # ── Read parameters ──────────────────────────────────────────────────
         self.sample_rate = int(self.get_parameter("sample_rate").value)
         self.input_sample_rate = int(self.get_parameter("input_sample_rate").value)
@@ -241,23 +261,38 @@ class SpeechRecognitionNode(LifecycleNode):
         self.pre_speech_buffer_ms = int(self.get_parameter("pre_speech_buffer_ms").value)
         self.intensity_threshold = float(self.get_parameter("intensity_threshold").value)
         self.transcription_timeout_s = float(self.get_parameter("transcription_timeout_s").value)
+        self.audio_gap_timeout_s = float(self.get_parameter("audio_gap_timeout_s").value)
         self.microphone_topic = self.get_parameter("microphone_topic").value
         self.action_server_enabled = bool(self.get_parameter("action_server").value)
         self.verbose_mode = bool(self.get_parameter("verbose_mode").value)
         self.vad_always_active = bool(self.get_parameter("vad_always_active").value)
-        self.noise_cleaning_enabled = bool(self.get_parameter("noise_cleaning_enabled").value)
-        noise_alpha = float(self.get_parameter("noise_alpha").value)
-        raw_profile_path = self.get_parameter("noise_profile_path").value
-        if raw_profile_path:
-            noise_profile_path = (
-                raw_profile_path if os.path.isabs(raw_profile_path)
-                else os.path.join(get_package_share_directory('speech_event'), raw_profile_path)
-            )
-        else:
-            noise_profile_path = None
+        p = self.get_parameter
+        self.front_end_enabled = bool(p("front_end_enabled").value)
+        self.beamformer = p("beamformer").value
+        look_azimuth_deg = float(p("look_azimuth_deg").value)
+        min_wng_db = float(p("min_white_noise_gain_db").value)
+        postfilter_floor_db = (float(p("postfilter_gain_floor_db").value)
+                               if bool(p("postfilter_enabled").value) else None)
+        hum_enabled = bool(p("hum_removal_enabled").value)
+        hum_fixed_raw = str(p("hum_frequencies_hz").value).strip()
 
         # ── Validate ─────────────────────────────────────────────────────────
         errors = []
+        hum_fixed = None
+        if hum_fixed_raw:
+            try:
+                hum_fixed = [float(f) for f in hum_fixed_raw.split(",") if f.strip()]
+            except ValueError:
+                errors.append(f"hum_frequencies_hz={hum_fixed_raw!r} must be comma-separated Hz")
+        if self.audio_gap_timeout_s < 0:
+            errors.append(f"audio_gap_timeout_s={self.audio_gap_timeout_s} must be >= 0 "
+                          "(0 = off)")
+        if self.front_end_enabled:
+            if self.beamformer not in BEAMFORMERS:
+                errors.append(f"beamformer={self.beamformer!r} must be one of {BEAMFORMERS}")
+            if self.sample_rate != 16000:
+                errors.append(f"sample_rate={self.sample_rate}: the front end outputs 16000 Hz; "
+                              "set front_end_enabled false for another rate")
         if self.sample_rate <= 0:
             errors.append(f"sample_rate={self.sample_rate} must be > 0")
         if self.input_sample_rate <= 0:
@@ -317,17 +352,28 @@ class SpeechRecognitionNode(LifecycleNode):
             self.get_logger().error(f"Failed to load Whisper: {e}")
             return TransitionCallbackReturn.FAILURE
 
-        # ── SpeechDenoiser ────────────────────────────────────────────────────
-        self.cleaner = SpeechDenoiser(
-            noise_profile_path=noise_profile_path,
-            sr=self.sample_rate,
-            alpha=noise_alpha,
-            logger=self.get_logger(),
-        )
-        self.get_logger().info(
-            f"SpeechDenoiser: enabled={self.noise_cleaning_enabled}  "
-            f"alpha={noise_alpha}  profile={noise_profile_path or 'none (online only)'}"
-        )
+        # ── Front end ─────────────────────────────────────────────────────────
+        self.front_end = None
+        self.hum_lines = []
+        if self.front_end_enabled:
+            hum = None
+            if hum_enabled:
+                hum = dict(
+                    highpass_hz=float(p("hum_highpass_hz").value),
+                    max_frequency_hz=float(p("hum_max_frequency_hz").value),
+                    min_prominence_db=float(p("hum_min_prominence_db").value),
+                    bandwidth_hz=float(p("hum_notch_bandwidth_hz").value),
+                    max_lines=int(p("hum_max_lines").value),
+                    fixed_frequencies=hum_fixed)
+            self.front_end = FrontEnd(self.beamformer, look_azimuth_deg, min_wng_db,
+                                      postfilter_floor_db, hum, logger=self.get_logger())
+            self.get_logger().info(
+                f"Front end: beamformer {self.beamformer} at {look_azimuth_deg:.0f} deg, "
+                f"post-filter {'off' if postfilter_floor_db is None else 'on'}, hum removal "
+                + ("off" if not hum_enabled else
+                   f"at {hum_fixed} Hz" if hum_fixed else "on (detected lines)"))
+        else:
+            self.get_logger().info("Front end: off (front-left microphone, resampled per message)")
 
         # ── VAD / speech buffers ──────────────────────────────────────────────
         self.vad_chunk_size = 512
@@ -346,6 +392,11 @@ class SpeechRecognitionNode(LifecycleNode):
             self.sample_rate /
             self.vad_chunk_size)
         self.speech_chunk_count = 0
+        # Audio-gap watchdog: monotonic time the last audio callback ended,
+        # and whether the current gap was already handled.
+        self.last_audio_time = None
+        self.gap_handled = True
+        self.gap_timer = None
 
         # ── Transcription thread pool ─────────────────────────────────────────
         self.transcription_executor = ThreadPoolExecutor(
@@ -392,10 +443,19 @@ class SpeechRecognitionNode(LifecycleNode):
         """Activate the managed publishers and subscribe to the microphone topic."""
         super().on_activate(_state)
 
+        # 50 messages = 4.3 s of audio: with 10, a stall of under a second
+        # dropped messages, i.e. words, and broke the front end's filter state.
         self.audio_sub = self.create_subscription(
-            AudioBuffer, self.microphone_topic, self.audio_callback, 10,
+            AudioBuffer, self.microphone_topic, self.audio_callback, 50,
             callback_group=self._audio_cb_group,
         )
+        # Same callback group as the audio: the watchdog never runs during an
+        # audio callback, so the two never touch the VAD state at once.
+        self.last_audio_time = None
+        self.gap_handled = True
+        if self.audio_gap_timeout_s > 0:
+            self.gap_timer = self.create_timer(
+                0.1, self.check_audio_gap, callback_group=self._audio_cb_group)
         self.get_logger().info(
             f"SpeechRecognitionNode activated — listening on {self.microphone_topic}"
         )
@@ -404,6 +464,9 @@ class SpeechRecognitionNode(LifecycleNode):
     def on_deactivate(self, _state) -> TransitionCallbackReturn:
         """Unsubscribe from the microphone topic and deactivate the managed publishers."""
         self.destroy_subscription(self.audio_sub)
+        if self.gap_timer is not None:
+            self.destroy_timer(self.gap_timer)
+            self.gap_timer = None
         super().on_deactivate(_state)
         self.get_logger().info("SpeechRecognitionNode deactivated")
         return TransitionCallbackReturn.SUCCESS
@@ -417,7 +480,7 @@ class SpeechRecognitionNode(LifecycleNode):
             self.asr_action_server.destroy()
         del self.whisper
         del self.silero_model
-        del self.cleaner
+        self.front_end = None
         self.get_logger().info("SpeechRecognitionNode cleaned up")
         return TransitionCallbackReturn.SUCCESS
 
@@ -527,10 +590,11 @@ class SpeechRecognitionNode(LifecycleNode):
         speech_started = False
 
         while time.monotonic() < onset_deadline:
-            if not rclpy.ok(context=self.context):
+            if self._stopping():
                 # Ctrl+C: return now so this executor thread does not hold
                 # up process exit for the rest of the wait window.
                 cleanup()
+                self._abort_for_shutdown(goal_handle)
                 return SpeechRecognition.Result()
 
             if goal_handle.is_cancel_requested:
@@ -558,8 +622,9 @@ class SpeechRecognitionNode(LifecycleNode):
         completed = False
 
         while time.monotonic() < transcription_deadline:
-            if not rclpy.ok(context=self.context):
+            if self._stopping():
                 cleanup()
+                self._abort_for_shutdown(goal_handle)
                 return SpeechRecognition.Result()
 
             if goal_handle.is_cancel_requested:
@@ -588,6 +653,37 @@ class SpeechRecognitionNode(LifecycleNode):
             goal_handle.abort()
 
         return result
+
+    def stop_for_shutdown(self, timeout_s: float = 1.0):
+        """End a running /speech_recognition goal before the node goes.
+
+        The goal's executor thread polls `_stopping()` every 0.1 s, aborts the
+        goal while the context is still valid and returns; wait up to
+        `timeout_s` for that.
+        """
+        self._shutting_down = True
+        lock = getattr(self, "action_server_lock", None)
+        if lock is None:   # never configured: no action server, no goal
+            return
+        deadline = time.monotonic() + timeout_s
+        while time.monotonic() < deadline:
+            with lock:
+                if self._current_goal_handle is None:
+                    return
+            time.sleep(0.02)
+
+    def _stopping(self) -> bool:
+        """True once the process is shutting down."""
+        return self._shutting_down or not rclpy.ok(context=self.context)
+
+    def _abort_for_shutdown(self, goal_handle):
+        """Abort a goal ended by shutdown, if the context still allows it."""
+        if not rclpy.ok(context=self.context):
+            return
+        try:
+            goal_handle.abort()
+        except Exception:  # noqa: BLE001 - the action server may be gone already
+            pass
 
     def publish_feedback(self, status: str):
         """Publish action feedback. status: 'waiting', 'speech', 'transcribing'."""
@@ -685,14 +781,31 @@ class SpeechRecognitionNode(LifecycleNode):
         return True
 
     def audio_callback(self, msg: AudioBuffer):
+        """Process one message, then note when it ended for the audio-gap watchdog."""
+        try:
+            self.process_audio(msg)
+        finally:
+            # Taken at the end, so a slow callback is not mistaken for a gap.
+            self.last_audio_time = time.monotonic()
+            self.gap_handled = False
+
+    def process_audio(self, msg: AudioBuffer):
         """
         Process incoming audio:
-        1. Parse single-channel audio at 48kHz
-        2. Resample to 16kHz
+        1. Front end: four microphones -> one enhanced 16 kHz channel. It runs
+           on every message, also while listening is gated off, because its
+           filters and hum detection need continuous audio.
+        2. Parse the front-left channel at 48kHz (for the intensity gate, and
+           resampled to 16 kHz when the front end is off or bypassed)
         3. Update pre-speech ring buffer (always)
         4. Intensity gate (bypassed during active speech collection)
         5. VAD + speech collection
         """
+        enhanced = None
+        if self.front_end is not None:
+            enhanced = self.front_end.process(msg.data, msg.channel_map, int(msg.frequency))
+            self.log_hum_lines()
+
         if not self.should_process_audio():
             return
 
@@ -701,8 +814,9 @@ class SpeechRecognitionNode(LifecycleNode):
         if audio_48k is None:
             return
 
-        # Resample to 16kHz
-        resampled_audio = self.resample_to_16k(audio_48k, freq_in)
+        # Enhanced audio, or the front-left microphone resampled to 16kHz
+        resampled_audio = (enhanced if enhanced is not None
+                           else self.resample_to_16k(audio_48k, freq_in))
 
         # =====================================================
         # Always update pre-speech ring buffer.
@@ -716,6 +830,9 @@ class SpeechRecognitionNode(LifecycleNode):
         # Intensity gate — only applied when NOT actively
         # collecting speech, to avoid dropping mid-speech frames.
         # =====================================================
+        # Measured on the raw front-left microphone, as before the front end:
+        # hum removal lowers the pause level to about the 0.001 threshold, so
+        # gating the enhanced audio would start skipping pauses.
         if not self.speech_active and not self.is_intense_enough(audio_48k):
             return
 
@@ -729,6 +846,44 @@ class SpeechRecognitionNode(LifecycleNode):
             vad_chunk = self.vad_pending_buffer[:self.vad_chunk_size]
             self.vad_pending_buffer = self.vad_pending_buffer[self.vad_chunk_size:]
             self.process_vad_chunk(vad_chunk)
+
+    def check_audio_gap(self):
+        """Close a sentence the audio stream stopped in the middle of.
+
+        A segment ends on silence, so when the stream itself stops (driver
+        restart, a dropped link to the robot, the end of a bag) the open
+        segment would never be transcribed, and its words would be prepended
+        to the next sentence once audio returned. After audio_gap_timeout_s
+        without a message, transcribe what was collected, and drop the
+        lookback audio and VAD state, which no longer join up with what comes
+        next.
+        """
+        if self.gap_handled or self.last_audio_time is None:
+            return
+        gap_s = time.monotonic() - self.last_audio_time
+        if gap_s < self.audio_gap_timeout_s:
+            return
+        self.gap_handled = True
+        if self.speech_active:
+            self.get_logger().warning(
+                f"No audio for {gap_s:.1f}s in the middle of speech; transcribing "
+                "what was heard")
+            self.finalize_speech_segment(0.0, reason="audio_gap")
+        else:
+            self._vlog(f"No audio for {gap_s:.1f}s")
+            self.reset_vad_state()
+        self.pre_speech_ring.clear()
+        self.vad_pending_buffer = np.zeros(0, dtype=np.float32)
+
+    def log_hum_lines(self):
+        """With verbose_mode, log the notched hum lines whenever they change."""
+        if not self.verbose_mode:
+            return
+        lines = self.front_end.hum_frequencies()
+        if lines != self.hum_lines:
+            self.hum_lines = lines
+            self.get_logger().info("Front end: notching %d hum lines: %s Hz" % (
+                len(lines), " ".join("%.0f" % f for f in lines)))
 
     # =========================================================================
     # VAD State Machine (unified)
@@ -819,6 +974,8 @@ class SpeechRecognitionNode(LifecycleNode):
             silence_duration_s = self.silence_chunks * self.vad_chunk_size / self.sample_rate
             self._vlog(f"VAD: speech END (prob={speech_prob:.3f}, "
                        f"silence={silence_duration_s:.2f}s)")
+        elif reason == "audio_gap":
+            self._vlog("VAD: speech END (audio stopped)")
         else:
             self.get_logger().info(
                 f"VAD: speech END (max duration {self.max_speech_duration_s}s reached)")
@@ -906,13 +1063,6 @@ class SpeechRecognitionNode(LifecycleNode):
 
     def do_transcribe(self, audio: np.ndarray, duration_s: float) -> str:
         """Run Whisper on a speech segment and return the transcript."""
-        if self.noise_cleaning_enabled:
-            audio = self.cleaner.clean(audio)
-            self.get_logger().debug(
-                f"SpeechDenoiser: cleaned {duration_s:.2f}s  "
-                f"RMS={np.sqrt(np.mean(audio**2)):.4f}  peak={np.max(np.abs(audio)):.4f}"
-            )
-
         self._vlog(f"Running Whisper on {duration_s:.2f}s segment...")
         start_time = time.time()
 
@@ -962,6 +1112,8 @@ class SpeechRecognitionNode(LifecycleNode):
 
     def destroy_node(self):
         """Clean shutdown."""
-        self.get_logger().info("Shutting down transcription executor...")
-        self.transcription_executor.shutdown(wait=True)
+        transcription_executor = getattr(self, "transcription_executor", None)
+        if transcription_executor is not None:   # None before configure
+            self.get_logger().info("Shutting down transcription executor...")
+            transcription_executor.shutdown(wait=True)
         super().destroy_node()

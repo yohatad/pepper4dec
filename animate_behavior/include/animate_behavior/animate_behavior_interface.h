@@ -161,6 +161,7 @@ private:
   // ── Parameters ────────────────────────────────────────────────────────────
   bool verbose_mode_ = true;
   bool led_enabled_ = true;
+  bool leg_animation_enabled_ = true;
   double led_white_step_ = 0.06;
   double led_dark_step_ = 0.04;
   double led_fade_duration_ = 0.10;

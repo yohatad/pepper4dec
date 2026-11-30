@@ -155,8 +155,16 @@ GestureExecutionNode::CallbackReturn GestureExecutionNode::on_configure(
   topics_ = loadRobotTopics(package_path + "/data/pepper_topics.yaml");
   home_positions_ = HomePositions();
 
-  robot_pose_ = RobotPose();
-  joint_states_.clear();
+  {
+    std::lock_guard<std::mutex> lock(state_mutex_);
+    robot_pose_ = RobotPose();
+    robot_pose_received_ = false;
+    joint_states_.clear();
+  }
+  // The listener spins on its own thread. The launch file remaps /tf to
+  // /tf_nav (the navigation edges only, as Nav2 reads them).
+  tf_buffer_ = std::make_shared<tf2_ros::Buffer>(get_clock());
+  tf_listener_ = std::make_shared<tf2_ros::TransformListener>(*tf_buffer_, this, true);
   executing_ = false;
   feedback_stop_ = false;
   lifecycle_active_ = false;
@@ -195,12 +203,17 @@ GestureExecutionNode::CallbackReturn GestureExecutionNode::on_activate(
   LifecycleNode::on_activate(state);
   lifecycle_active_ = true;
 
+  sensor_callback_group_ = create_callback_group(rclcpp::CallbackGroupType::MutuallyExclusive);
+  rclcpp::SubscriptionOptions sensor_options;
+  sensor_options.callback_group = sensor_callback_group_;
   joint_sub_ = create_subscription<sensor_msgs::msg::JointState>(
     topics_.joint_states, 10,
-    std::bind(&GestureExecutionNode::jointStatesCallback, this, std::placeholders::_1));
+    std::bind(&GestureExecutionNode::jointStatesCallback, this, std::placeholders::_1),
+    sensor_options);
   pose_sub_ = create_subscription<nav_msgs::msg::Odometry>(
     topics_.robot_pose, 10,
-    std::bind(&GestureExecutionNode::robotPoseCallback, this, std::placeholders::_1));
+    std::bind(&GestureExecutionNode::robotPoseCallback, this, std::placeholders::_1),
+    sensor_options);
 
   RCLCPP_INFO(
     get_logger(),
@@ -233,6 +246,8 @@ GestureExecutionNode::CallbackReturn GestureExecutionNode::on_cleanup(
   joint_traj_pub_.reset();
   marker_pub_.reset();
   action_server_.reset();
+  tf_listener_.reset();
+  tf_buffer_.reset();
   RCLCPP_INFO(get_logger(), "GestureExecutionNode cleaned up");
   return CallbackReturn::SUCCESS;
 }
@@ -275,6 +290,7 @@ void GestureExecutionNode::initJointStates()
 
 void GestureExecutionNode::jointStatesCallback(const sensor_msgs::msg::JointState::SharedPtr msg)
 {
+  std::lock_guard<std::mutex> lock(state_mutex_);
   for (size_t i = 0; i < msg->name.size() && i < msg->position.size(); ++i) {
     auto it = joint_states_.find(msg->name[i]);
     if (it != joint_states_.end()) {
@@ -286,6 +302,9 @@ void GestureExecutionNode::jointStatesCallback(const sensor_msgs::msg::JointStat
 void GestureExecutionNode::robotPoseCallback(const nav_msgs::msg::Odometry::SharedPtr msg)
 {
   const auto & p = msg->pose.pose;
+  std::lock_guard<std::mutex> lock(state_mutex_);
+  robot_pose_received_ = true;
+  robot_pose_stamp_ = rclcpp::Time(msg->header.stamp, RCL_ROS_TIME);
   robot_pose_.x = p.position.x;
   robot_pose_.y = p.position.y;
   // Yaw from quaternion (roll/pitch are ~0 for a ground robot).
@@ -432,14 +451,60 @@ bool GestureExecutionNode::executeGesture(
   }
 }
 
+bool GestureExecutionNode::currentRobotPose(RobotPose & pose, std::string & source)
+{
+  try {
+    const auto t = tf_buffer_->lookupTransform(
+      "map", "base_footprint", tf2::TimePointZero, tf2::durationFromSec(0.2));
+    // The latest transform can be any age: one that stopped coming (no
+    // localization any more) is not the robot's pose now.
+    const double age = (now() - rclcpp::Time(t.header.stamp, RCL_ROS_TIME)).seconds();
+    if (age > 1.0) {
+      throw tf2::TransformException("map -> base_footprint is " + std::to_string(age) + " s old");
+    }
+    const auto & q = t.transform.rotation;
+    pose.x = t.transform.translation.x;
+    pose.y = t.transform.translation.y;
+    pose.theta = std::atan2(2.0 * (q.w * q.z + q.x * q.y), 1.0 - 2.0 * (q.y * q.y + q.z * q.z));
+    source = "TF map->base_footprint";
+    return true;
+  } catch (const tf2::TransformException &) {
+    // No map frame (e.g. navigation not running): fall back to the topic.
+  }
+  std::lock_guard<std::mutex> lock(state_mutex_);
+  if (!robot_pose_received_) {
+    return false;
+  }
+  pose = robot_pose_;
+  const double age = (now() - robot_pose_stamp_).seconds();
+  source = topics_.robot_pose + " (" + std::to_string(age).substr(0, 4) + " s old)";
+  return true;
+}
+
 bool GestureExecutionNode::executeDeicticGesture(
   double point_x, double point_y, double point_z,
   int64_t duration_ms)
 {
   try {
-    double robot_x = robot_pose_.x * 1000.0;
-    double robot_y = robot_pose_.y * 1000.0;
-    double robot_theta = robot_pose_.theta;
+    // Read the pose now, when the goal is executed: Nav2's own TF first, so
+    // pointing agrees with where navigation says the robot is. A wrong
+    // heading once made a target in front look behind the robot (test tour,
+    // 2026-11-29); the pose and its source are logged for every gesture.
+    RobotPose robot;
+    std::string source;
+    if (!currentRobotPose(robot, source)) {
+      RCLCPP_WARN(
+        get_logger(), "No robot pose (TF map->base_footprint or %s); "
+        "pointing as if the robot were at the map origin", topics_.robot_pose.c_str());
+      source = "none";
+    }
+    RCLCPP_INFO(
+      get_logger(),
+      "Deictic: robot at (%.2f, %.2f) facing %.0f deg [%s], target (%.2f, %.2f, %.2f)",
+      robot.x, robot.y, robot.theta * 180.0 / M_PI, source.c_str(), point_x, point_y, point_z);
+    double robot_x = robot.x * 1000.0;
+    double robot_y = robot.y * 1000.0;
+    double robot_theta = robot.theta;
 
     double relative_x = (point_x * 1000.0) - robot_x;
     double relative_y = (point_y * 1000.0) - robot_y;

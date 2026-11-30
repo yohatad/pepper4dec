@@ -38,6 +38,17 @@ logger = rclpy.logging.get_logger("text_to_speech")
 SENTENCE_BOUNDARY = re.compile(r"(?<=[.!?])\s+")
 
 
+# NAOqi's inline speech tags, e.g. \pau=150\ (pause), \rspd=85\ (speed),
+# \mrk=1\ (bookmark), \rst\ (reset). conversation_manager writes them for
+# Pepper's own voice; other engines would read them out.
+NAOQI_TAG = re.compile(r"\\[A-Za-z]+(?:=[^\\\s]*)?\\")
+
+
+def strip_naoqi_tags(text: str) -> str:
+    """Remove NAOqi inline speech tags and the extra spaces they leave."""
+    return re.sub(r"\s{2,}", " ", NAOQI_TAG.sub(" ", text)).strip()
+
+
 def split_into_sentences(text: str) -> list:
     """Split *text* into individual sentences at .!? boundaries."""
     parts = SENTENCE_BOUNDARY.split(text.strip())

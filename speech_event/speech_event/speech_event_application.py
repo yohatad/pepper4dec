@@ -48,14 +48,25 @@ Parameters (code defaults; overridden by speech_event_configuration.yaml):
     pre_speech_buffer_ms (int, default: 200)
     intensity_threshold (double, default: 0.001)
     transcription_timeout_s (double, default: 5.0)
+    audio_gap_timeout_s (double, default: 1.0)
     action_server (bool, default: true)
     vad_always_active (bool, default: false)
-    noise_cleaning_enabled (bool, default: true)
-    noise_profile_path (string, default: "")
-    noise_alpha (double, default: 0.5)
+    front_end_enabled (bool, default: true)
+    beamformer (string, default: "superdirective")
+    look_azimuth_deg (double, default: 0.0)
+    min_white_noise_gain_db (double, default: -10.0)
+    postfilter_enabled (bool, default: false)
+    postfilter_gain_floor_db (double, default: -12.0)
+    hum_removal_enabled (bool, default: true)
+    hum_highpass_hz (double, default: 70.0)
+    hum_max_frequency_hz (double, default: 7500.0)
+    hum_min_prominence_db (double, default: 10.0)
+    hum_notch_bandwidth_hz (double, default: 4.0)
+    hum_max_lines (int, default: 20)
+    hum_frequencies_hz (string, default: "")
 
 Lifecycle:
-    configure  -> load Silero VAD and Whisper models, create the denoiser,
+    configure  -> load Silero VAD and Whisper models, create the front end,
                   set up buffers, and create publishers, the set_enabled
                   service, and the action server (only if `action_server`)
     activate   -> activate publishers and subscribe to the microphone topic
@@ -76,15 +87,22 @@ within the DEC project.
 
 import rclpy
 import rclpy.logging
-from rclpy.executors import MultiThreadedExecutor
+from rclpy.executors import ExternalShutdownException, MultiThreadedExecutor
+from rclpy.signals import SignalHandlerOptions
 from .speech_event_implementation import SpeechRecognitionNode
 
 
 def main(args=None):
     """Initialize and run the speech event node."""
     rclpy_inited = False
+    node = None
+    executor = None
     try:
-        rclpy.init(args=args)
+        # Ctrl+C raises KeyboardInterrupt here instead of going through rclpy's
+        # signal handler, which shuts the context down first: every log line
+        # and cleanup step after that failed with "Failed to publish log
+        # message to rosout: publisher's context is invalid".
+        rclpy.init(args=args, signal_handler_options=SignalHandlerOptions.NO)
         rclpy_inited = True
 
         node_name = "speech_recognition"
@@ -99,11 +117,16 @@ def main(args=None):
 
         executor = MultiThreadedExecutor()
         executor.add_node(node)
-        executor.spin()
+        # Wake every 0.2 s: Python only sees Ctrl+C between waits.
+        while rclpy.ok():
+            executor.spin_once(timeout_sec=0.2)
 
-    except KeyboardInterrupt:
-        # Graceful exit on Ctrl-C
-        pass
+    except (KeyboardInterrupt, ExternalShutdownException):
+        # A /speech_recognition goal still waiting for speech runs on an
+        # executor thread: let it abort (and tell its client) while the
+        # context is still valid, instead of returning with no state after.
+        if node is not None:
+            node.stop_for_shutdown()
 
     except Exception as e:
         # If node exists, use its logger; else fall back to a standalone ROS logger
@@ -113,11 +136,12 @@ def main(args=None):
             rclpy.logging.get_logger("speech_recognition").error(f"Unhandled exception: {e}")
 
     finally:
+        if executor is not None:
+            executor.shutdown(timeout_sec=1.0)
+        if node is not None:
+            node.destroy_node()
         if rclpy_inited:
-            try:
-                rclpy.shutdown()
-            except Exception:
-                pass
+            rclpy.try_shutdown()
 
 
 if __name__ == "__main__":

@@ -35,7 +35,12 @@ EXCEPTIONS = {
 }
 FILES = ("nav2_params_amcl.yaml", "nav2_params_fastloc.yaml",
          "nav2_params_pointloc.yaml", "nav2_params_kissicp.yaml",
+         "nav2_params_odom.yaml",
          "bag_test/nav2_params_l2voxel_test.yaml")
+
+# Profiles without a collision monitor: the wheel-odometry test profile has no
+# sensor for one to read. Its collision_monitor leaves are not compared.
+NO_COLLISION_MONITOR = ("nav2_params_odom.yaml",)
 
 # The robot's size, and the clearance kept around it, live inside sections
 # that are otherwise mode-specific (the costmaps and collision monitor differ
@@ -149,7 +154,8 @@ def _leaf_drift(loaded, paths):
     """Return drift reports for the given leaves; empty when all agree."""
     out = []
     for path in paths:
-        vals = {f: _leaf(d, path) for f, d in loaded.items()}
+        vals = {f: _leaf(d, path) for f, d in loaded.items()
+                if not (path.startswith("collision_monitor.") and f in NO_COLLISION_MONITOR)}
         if len(set(map(repr, vals.values()))) > 1:
             out.append("%s differs: %s" % (path, ", ".join(
                 "%s=%r" % (f.replace("nav2_params_", "").replace(".yaml", ""), v)

@@ -16,6 +16,7 @@
 // BehaviorTree.CPP includes
 #include <behaviortree_cpp/bt_factory.h>
 #include <behaviortree_cpp/loggers/groot2_publisher.h>
+
 // YAML includes
 #include <yaml-cpp/yaml.h>
 
@@ -44,6 +45,8 @@
 #include <rclcpp_lifecycle/lifecycle_node.hpp>
 #include <std_msgs/msg/string.hpp>
 #include <ament_index_cpp/get_package_share_directory.hpp>
+
+#include "behavior_controller/behavior_controller_tree_monitor.h"
 #include <nav2_msgs/action/navigate_to_pose.hpp>
 #include <geometry_msgs/msg/pose_stamped.hpp>
 // BehaviorTree.ROS2 includes
@@ -170,6 +173,14 @@ public:
   const std::unordered_map<std::string, std::string> & getUtilityPhrases();
   LocationInfo getLocationInfo(const std::string & locationId);
   TourSpec getTourSpecification();
+  /// Where the tours start and wait between visitors: the environment
+  /// knowledge base's standby_pose, or (4.0, 6.8, 90 deg), the DEC's, when it
+  /// has none. theta in degrees, as in the knowledge base.
+  RobotPose getStandbyPose() const {return standbyPose;}
+  /// The environment knowledge base's idle_animation (default true): false
+  /// skips the tours' AnimateBehavior/StopAnimateBehavior (blackboard
+  /// {idle_animation}).
+  bool isIdleAnimationEnabled() const {return idleAnimation;}
 
 private:
   KnowledgeManager() = default;
@@ -179,6 +190,8 @@ private:
   std::unordered_map<std::string, std::string> utilityPhrases;
   std::unordered_map<std::string, LocationInfo> locations;
   std::optional<TourSpec> tourSpec;
+  RobotPose standbyPose{4.0, 6.8, 90.0};
+  bool idleAnimation = true;
   bool loaded = false;
 
   // Non-copyable
@@ -849,6 +862,16 @@ public:
 };
 
 /**
+ * @brief The visitor's answer from conversation_manager's classification:
+ * "yes" (AFFIRMATIVE), "no" (NEGATIVE), else "unclear". Only when the
+ * intent is missing or UNKNOWN, a reply of exactly "yes" or "no" counts.
+ */
+namespace behavior_controller
+{
+std::string classifyVisitorAnswer(const std::string & intent, const std::string & response);
+}  // namespace behavior_controller
+
+/**
  * @class IsVisitorResponseYes
  * @brief Sends the raw visitor utterance to ConversationManager.
  *
@@ -1049,4 +1072,9 @@ private:
 
   /// Guard: true only after initializeTree() succeeds inside on_configure.
   bool tree_initialized_ = false;
+
+  /// Publishes the tree and its node statuses for bt_viewer (tree_monitor_enabled).
+  /// Declared after tree_, so it is destroyed first: it subscribes to the
+  /// tree's nodes.
+  std::unique_ptr<behavior_controller::TreeStatePublisher> tree_monitor_;
 };

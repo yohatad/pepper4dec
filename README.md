@@ -100,17 +100,19 @@ git clone https://github.com/yohatad/naoqi_bridge_msgs2.git naoqi_bridge_msgs
 git clone https://github.com/yohatad/naoqi_driver2.git
 
 # Behavior trees (BehaviorTree.CPP itself comes from apt, through rosdep below)
-# Fork with a fix for a halt crash (upstream humble + one commit)
+# Fork with two crash fixes in RosActionNode (upstream humble + two commits)
 git clone -b pepper4dec https://github.com/yohatad/BehaviorTree.ROS2.git
 ```
 
 If `src/BehaviorTree.ROS2` was already cloned from upstream
 (`BehaviorTree/BehaviorTree.ROS2`), switch it to the fork rather than
-re-cloning. Without the fix, `behavior_controller` aborts with
+re-cloning. Without the fixes, `behavior_controller` aborts with
 `UnknownGoalHandleError` when an action node is halted before the server
-answers its next goal (e.g. a second tour in a row), and its
-`HaltingAnActionNodeBeforeItsSecondGoalIsAnsweredIsSafe` and
-`test_bt_scenarios` tests fail:
+answers its next goal (e.g. a second tour in a row), and crashes
+(SIGSEGV) when a cancelled goal's late result arrives as the node sends
+its next goal; its `HaltingAnActionNodeBeforeItsSecondGoalIsAnsweredIsSafe`,
+`ALateResultOfACanceledGoalDoesNotCrashTheNextGoal` and `test_bt_scenarios`
+tests fail:
 
 ```bash
 cd ~/ros2_ws/src/BehaviorTree.ROS2
@@ -231,10 +233,10 @@ colcon test-result --verbose
 Coverage by tier:
 
 - **Unit, C++ (gtest)** - ByteTrack multi-object tracking, Pepper arm kinematics and joint-limit clamping, the animate_behavior motion math, behavior-tree utilities and knowledge-base validation, Boolean Map Saliency, age/gender temporal smoothing, camera-topic and pixel-to-angle helpers, COCO class filtering
-- **Unit, Python (pytest)** - the LIO divergence guard, the map-leveling frame contract, sound-localization geometry, the speech denoiser DSP, LLM response parsing, TTS audio helpers, and a drift check on the Nav2 parameter sections shared across localization profiles
+- **Unit, Python (pytest)** - the LIO divergence guard, the map-leveling frame contract, sound-localization geometry, the speech front end DSP (beamforming, hum removal), LLM response parsing, TTS audio helpers, and a drift check on the Nav2 parameter sections shared across localization profiles
 - **Integration, CSSR4Africa bags** - `face_detection`, `person_detection` and `overt_attention` (with face detection on colour and depth) replay the CSSR4Africa RealSense test recordings (single and multiple people, mutual gaze, two lighting conditions) at the recorded 15 fps and check what each node reports and that it keeps up with the camera. They need the GPU (Installation step 5) and the bags, which `scripts/fetch_test_bags.sh` downloads (about 370 MB, into `~/ros2_ws/bags/cssr4africa`) from the [ROS 2 copy](https://huggingface.co/cssr4africa/dec_unit_test_data_files) of the [CSSR4Africa test recordings](https://huggingface.co/cssr4africa/cssr4africa_unit_tests_data_files). The ROS 2 bags keep every topic, including aligned depth and camera info; `scripts/convert_cssr4africa_bags.sh` rebuilds them from the ROS 1 originals
 
-Tests that need an optional dependency (ONNX model weights, `librosa`, `pyroomacoustics`, ChromaDB) skip cleanly when it is absent, so the suite passes on a bare CI runner and exercises everything on a full workstation.
+Tests that need an optional dependency (ONNX model weights, `pyroomacoustics`, ChromaDB) skip cleanly when it is absent, so the suite passes on a bare CI runner and exercises everything on a full workstation.
 
 ## 🐳 Docker
 

@@ -64,7 +64,9 @@ import rclpy.logging
 from pathlib import Path
 from typing import List, Dict
 from rclpy.action import ActionServer
+from rclpy.executors import ExternalShutdownException
 from rclpy.lifecycle import LifecycleNode, TransitionCallbackReturn
+from rclpy.signals import SignalHandlerOptions
 from ament_index_python.packages import get_package_share_directory
 from dec_interfaces.action import ConversationManager
 from .conversation_manager_implementation import (
@@ -414,15 +416,18 @@ def main(args=None):
     """
     node = None
     try:
-        rclpy.init(args=args)
+        # Ctrl+C raises KeyboardInterrupt here instead of going through rclpy's
+        # signal handler, which shuts the context down first: every log line
+        # and cleanup step after that failed with "Failed to publish log
+        # message to rosout: publisher's context is invalid".
+        rclpy.init(args=args, signal_handler_options=SignalHandlerOptions.NO)
         node = ConversationManagerNode()
-        rclpy.spin(node)
-    except KeyboardInterrupt:
-        # If node exists, use its logger; else fall back to a standalone ROS logger
+        # Wake every 0.2 s: Python only sees Ctrl+C between waits.
+        while rclpy.ok():
+            rclpy.spin_once(node, timeout_sec=0.2)
+    except (KeyboardInterrupt, ExternalShutdownException):
         if node is not None:
             node.get_logger().info("Shutdown requested (Ctrl+C)...")
-        else:
-            rclpy.logging.get_logger("conversation_manager").info("Shutdown requested (Ctrl+C)...")
     except Exception as e:
         if node is not None:
             node.get_logger().error(f"Error: {e}")
@@ -431,8 +436,7 @@ def main(args=None):
     finally:
         if node:
             node.destroy_node()
-        if rclpy.ok():
-            rclpy.shutdown()
+        rclpy.try_shutdown()
 
 
 if __name__ == '__main__':

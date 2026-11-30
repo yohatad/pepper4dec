@@ -102,9 +102,8 @@ void SaliencyNode::loadParameters()
   image_topic_base_ = selectCameraTopic(
     camera_type_, topics_config_.image.pepper,
     topics_config_.image.realsense);
-  depth_topic_base_ = selectCameraTopic(
-    camera_type_, topics_config_.depth.pepper,
-    topics_config_.depth.realsense);
+  // Depth only from the RealSense; Pepper's own depth camera is not used.
+  depth_topic_base_ = camera_type_ == "pepper" ? "" : topics_config_.depth.realsense;
 
   // Pepper depth is unreliable — force depth weighting off regardless of config
   if (camera_type_ == "pepper") {

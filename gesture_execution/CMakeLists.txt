@@ -25,6 +25,8 @@ find_package(dec_interfaces REQUIRED)
 find_package(naoqi_bridge_msgs REQUIRED)
 find_package(ament_index_cpp REQUIRED)
 find_package(yaml-cpp REQUIRED)
+find_package(tf2 REQUIRED)
+find_package(tf2_ros REQUIRED)
 
 # Library
 add_library(${PROJECT_NAME}_lib
@@ -47,6 +49,8 @@ ament_target_dependencies(${PROJECT_NAME}_lib
   dec_interfaces
   naoqi_bridge_msgs
   ament_index_cpp
+  tf2
+  tf2_ros
 )
 target_link_libraries(${PROJECT_NAME}_lib yaml-cpp)
 

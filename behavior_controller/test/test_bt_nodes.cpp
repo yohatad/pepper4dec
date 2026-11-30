@@ -185,6 +185,59 @@ TEST_F(BtRosTest, HaltingAnActionNodeBeforeItsSecondGoalIsAnsweredIsSafe) {
   }, ::testing::ExitedWithCode(0), "");
 }
 
+// On Pepper (2026-11-29) behavior_controller crashed (SIGSEGV) on the first
+// tick of an AnimateBehavior goal. animate_behavior answered every cancel only
+// after the node's server_timeout, so the cancelled goal's result arrived
+// while the node was not being ticked and waited in its executor. The next
+// goal's first tick processed it while goal_handle_ was still null (it is
+// reset when a goal is sent, until the server answers), and BT.ROS2's result
+// callback dereferenced the null handle. The late result must be ignored.
+TEST_F(BtRosTest, ALateResultOfACanceledGoalDoesNotCrashTheNextGoal) {
+  ::testing::GTEST_FLAG(death_test_style) = "threadsafe";
+  EXPECT_EXIT(
+  {
+    auto server = serveAction<AnimateBehavior>(
+      "/animate_behavior", [](const AnimateBehavior::Goal &) {
+        Reply<AnimateBehavior> reply;
+        reply.outcome = Outcome::kRunUntilCanceled;
+        reply.cancel_delay = std::chrono::milliseconds(2500);   // server_timeout is 2 s
+        return reply;
+      });
+    auto tree = treeFromText(
+      R"(<Parallel success_count="1" failure_count="1">
+           <AnimateBehavior duration_seconds="0"/>
+           <Sleep msec="300"/>
+         </Parallel>)");
+    if (tickUntilDone(tree) != NodeStatus::SUCCESS) {   // halts the goal; its result is late
+      std::_Exit(1);
+    }
+    // Not ticked meanwhile, as between two tour stops: the late result queues up.
+    std::this_thread::sleep_for(std::chrono::milliseconds(1500));
+    // The crash needs that result processed before the server accepts the
+    // next goal; a server slow to accept holds that window open every time.
+    server->setAcceptDelay(std::chrono::milliseconds(500));
+    if (tickUntilDone(tree) != NodeStatus::SUCCESS) {   // the second goal
+      std::_Exit(1);
+    }
+    std::_Exit(server->goals().size() == 2u ? 0 : 1);
+  }, ::testing::ExitedWithCode(0), "");
+}
+
+// A server that finishes a goal in the same instant it accepts it: its result
+// can arrive before tick() has stored the goal handle, and must still count.
+TEST_F(BtRosTest, AResultArrivingWithTheGoalAcceptanceIsNotLost) {
+  auto server = serveAction<AnimateBehavior>(
+    "/animate_behavior", [](const AnimateBehavior::Goal &) {
+      auto reply = withMessage<AnimateBehavior>(true, "instant");
+      reply.delay = std::chrono::milliseconds(0);
+      return reply;
+    });
+  auto tree = treeFromText(R"(<AnimateBehavior duration_seconds="1" message="{message}"/>)");
+  for (int run = 0; run < 20; ++run) {
+    ASSERT_EQ(tickUntilDone(tree), NodeStatus::SUCCESS) << "run " << run;
+  }
+}
+
 TEST_F(BtRosTest, GestureSendsEveryPort) {
   auto server = serveAction<Gesture>(
     "/gesture_execution", [](const Gesture::Goal &) {
@@ -440,13 +493,30 @@ TEST_F(BtRosTest, TtsSendsTextAndMapsResult) {
   EXPECT_EQ(tree.rootBlackboard()->get<std::string>("message"), "spoken");
 }
 
+TEST(VisitorAnswer, ComesFromTheIntentNotTheReplyText) {
+  using behavior_controller::classifyVisitorAnswer;
+  EXPECT_EQ(classifyVisitorAnswer("AFFIRMATIVE", "yes"), "yes");
+  EXPECT_EQ(classifyVisitorAnswer("NEGATIVE", "no"), "no");
+  // The chat reply from Pepper's test tour: unclear, however it is worded.
+  EXPECT_EQ(
+    classifyVisitorAnswer("OFF_TOPIC", "Sure, \\pau=150\\ enjoy the next video."), "unclear");
+  EXPECT_EQ(classifyVisitorAnswer("SOCIAL_SMALL_TALK", "yes"), "unclear");
+  EXPECT_EQ(classifyVisitorAnswer("AFFIRMATIVE", "Sure, let's go!"), "yes");
+  // Intent not parsed: a bare yes/no reply still counts, anything else is unclear.
+  EXPECT_EQ(classifyVisitorAnswer("UNKNOWN", " Yes. "), "yes");
+  EXPECT_EQ(classifyVisitorAnswer("", "no"), "no");
+  EXPECT_EQ(classifyVisitorAnswer("UNKNOWN", "Yes, the cafe is open."), "unclear");
+}
+
 TEST_F(BtRosTest, IsVisitorResponseYesFollowsTheClassifiedAnswer) {
   auto server = serveAction<ConversationManager>(
     "/conversation_manager", [](const ConversationManager::Goal & goal) {
       Reply<ConversationManager> reply;
       reply.result.success = true;
-      // The conversation manager answers "yes"/"no"; case must not matter.
-      reply.result.response = goal.prompt.rfind("yes", 0) == 0 ? "Yes" : "no";
+      // As conversation_manager answers: an intent, and "yes"/"no" as the reply.
+      const bool yes = goal.prompt.rfind("yes", 0) == 0;
+      reply.result.intent = yes ? "AFFIRMATIVE" : "NEGATIVE";
+      reply.result.response = yes ? "Yes" : "no";
       return reply;
     });
 
@@ -463,6 +533,25 @@ TEST_F(BtRosTest, IsVisitorResponseYesFollowsTheClassifiedAnswer) {
     ASSERT_TRUE(tree.rootBlackboard()->get("visitor_answer", answer));
     EXPECT_EQ(answer, expected == NodeStatus::SUCCESS ? "yes" : "no");
   }
+}
+
+// What happened on Pepper: an overheard sentence, classified OFF_TOPIC, came
+// back with a chat reply. The answer must be "unclear", so the tour asks again.
+TEST_F(BtRosTest, IsVisitorResponseYesTreatsAChatReplyAsUnclear) {
+  serveAction<ConversationManager>(
+    "/conversation_manager", [](const ConversationManager::Goal &) {
+      Reply<ConversationManager> reply;
+      reply.result.success = true;
+      reply.result.intent = "OFF_TOPIC";
+      reply.result.response = "Sure, \\pau=150\\ enjoy the next video.";
+      return reply;
+    });
+  auto tree = treeFromText(R"(<IsVisitorResponseYes visitor_response="{visitor_response}"/>)");
+  tree.rootBlackboard()->set("visitor_response", std::string("I'm going to go to the next video."));
+  EXPECT_EQ(tickUntilDone(tree), NodeStatus::FAILURE);
+  std::string answer;
+  ASSERT_TRUE(tree.rootBlackboard()->get("visitor_answer", answer));
+  EXPECT_EQ(answer, "unclear");
 }
 
 TEST_F(BtRosTest, ActionNodeFailsWhenItsServerIsMissing) {

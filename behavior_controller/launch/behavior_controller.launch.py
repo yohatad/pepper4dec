@@ -5,9 +5,24 @@ behavior_controller.launch.py: launch the behavior_controller node with its pack
 Nodes started:
     behavior_controller/behavior_controller (node: behavior_controller)
         BehaviorTree.CPP tour-guide mission executor.
+    behavior_controller/bt_viewer.py (node: bt_viewer), with viewer:=true
+        Live view of the tree in a browser, http://<this machine>:8070.
 
 Launch arguments:
-    (none)
+    scenario (default: "", the configuration's scenario_specification)
+        Behaviour tree to run, e.g. dec_Tour.
+    environment_knowledge_base (default: "", the configuration's)
+        Environment knowledge base file in data/, e.g.
+        testAreaKnowledgeBase.yaml.
+    Both are written to a second parameter file: a node-named entry in the
+    configuration YAML would win over a plain parameter override.
+    viewer (default: "true")
+        Also start bt_viewer: the live, Groot2-style view of the tree at
+        http://<this machine>:8070 (viewer_port).
+    viewer_port (default: "8070")
+    launch_prefix (default: "")
+        Run behavior_controller under a debugger, e.g.
+        launch_prefix:="gdb -batch -ex run -ex bt --args" prints the stack of a crash.
 
 Configuration:
     config/behavior_controller_configuration.yaml — selects the scenario and
@@ -22,6 +37,8 @@ Prerequisites:
 
 Usage:
     ros2 launch behavior_controller behavior_controller.launch.py
+    ros2 launch behavior_controller behavior_controller.launch.py \
+        scenario:=dec_Tour environment_knowledge_base:=testAreaKnowledgeBase.yaml
 
 The node's ROS interface is documented in behavior_controller_application.cpp.
 
@@ -37,24 +54,73 @@ within the DEC project.
 """
 
 import os
+import tempfile
+
+import yaml
 from launch import LaunchDescription
+from launch.actions import DeclareLaunchArgument, OpaqueFunction
+from launch.conditions import IfCondition
+from launch.substitutions import LaunchConfiguration
 from launch_ros.actions import Node
 from ament_index_python.packages import get_package_share_directory
 
 
-def generate_launch_description():
+def _node(context, *args, **kwargs):
+    """Build the node, with scenario/knowledge-base overrides in a second parameter file."""
     config = os.path.join(
         get_package_share_directory('behavior_controller'),
         'config',
         'behavior_controller_configuration.yaml'
     )
-
-    return LaunchDescription([
+    overrides = {}
+    scenario = LaunchConfiguration('scenario').perform(context)
+    kb = LaunchConfiguration('environment_knowledge_base').perform(context)
+    if scenario:
+        overrides['scenario_specification'] = scenario
+    if kb:
+        overrides['environment_knowledge_base'] = kb
+    parameters = [config]
+    if overrides:
+        # A node-named YAML entry beats a parameter dict, so the overrides go
+        # in a YAML of their own, loaded after the configuration.
+        with tempfile.NamedTemporaryFile(
+                'w', prefix='behavior_controller_', suffix='.yaml', delete=False) as f:
+            yaml.safe_dump({'behavior_controller': {'ros__parameters': overrides}}, f)
+        parameters.append(f.name)
+    return [
         Node(
             package='behavior_controller',
             executable='behavior_controller',
             name='behavior_controller',
-            parameters=[config],
+            parameters=parameters,
             output='screen',
+            prefix=LaunchConfiguration('launch_prefix').perform(context) or None,
         ),
+        Node(
+            package='behavior_controller',
+            executable='bt_viewer.py',
+            name='bt_viewer',
+            parameters=[{'port': int(LaunchConfiguration('viewer_port').perform(context))}],
+            output='screen',
+            condition=IfCondition(LaunchConfiguration('viewer')),
+        ),
+    ]
+
+
+def generate_launch_description():
+    return LaunchDescription([
+        DeclareLaunchArgument(
+            'scenario', default_value='',
+            description='Behaviour tree in data/ (without .xml); empty = the configuration'),
+        DeclareLaunchArgument(
+            'environment_knowledge_base', default_value='',
+            description='Environment knowledge base in data/; empty = the configuration'),
+        DeclareLaunchArgument(
+            'viewer', default_value='true',
+            description='Start bt_viewer, the live view of the tree in a browser'),
+        DeclareLaunchArgument('viewer_port', default_value='8070'),
+        DeclareLaunchArgument(
+            'launch_prefix', default_value='',
+            description='Command to run behavior_controller under, e.g. gdb'),
+        OpaqueFunction(function=_node),
     ])

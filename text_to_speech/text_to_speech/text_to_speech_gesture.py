@@ -1,0 +1,345 @@
+"""text_to_speech_gesture.py
+
+Co-speech gestures: Pepper moves its arms while it talks, whatever engine
+produces the voice. NAOqi only gestures with its own ALAnimatedSpeech, which
+cannot animate audio synthesised elsewhere (Kokoro, ElevenLabs) and cannot be
+interrupted by a deliberate gesture, so this module drives the gestures
+itself, from Pepper's built-in animation library.
+
+While a sentence plays, the first keyword in it ("hello", "you", "this",
+"don't know" ...; data/co_speech_gestures.yaml) picks a matching gesture, and
+body-talk gestures fill the rest. When speech ends the running gesture is
+cancelled and the arms go back to the home pose.
+
+Priority: deliberate gestures win. While any goal of a watched action
+(/gesture_execution, /animate_behavior by default) is active, the running
+co-speech gesture is cancelled at once (the animation stops within about
+0.1 s) and no new one starts; the arms are not sent home, as that action
+owns them. If Pepper is still talking when it ends, co-speech gestures
+resume. They also stop while the base moves, and can be switched off.
+
+CoSpeechGesturer holds the decisions and has no ROS dependency (tested with
+a fake player). RosGestureIo connects it to naoqi_driver: the
+/naoqi_driver/run_animation action, the /joint_angles topic for the home
+pose, the watched actions' status topics, and /cmd_vel.
+
+Author: Yohannes Tadesse Haile
+Affiliation: Carnegie Mellon University Africa
+Email: yohatad123@gmail.com
+Date: November 29, 2026
+Version: v1.0
+
+Copyright (C) 2025 Carnegie Mellon University Africa
+This software is provided 'as-is' for research and educational purposes
+within the DEC project.
+"""
+
+import random
+import re
+import threading
+import time
+
+import yaml
+
+# GoalStatus values of a goal that has not finished (action_msgs/GoalStatus).
+ACTIVE_GOAL_STATUSES = (1, 2, 3)   # ACCEPTED, EXECUTING, CANCELING
+
+
+def load_gesture_config(path):
+    """Read co_speech_gestures.yaml into full animation names.
+
+    Returns:
+        dict: keyword_groups [(name, [compiled regex], [animation])],
+        body_talk [animation], home_pose {joint: angle}.
+    """
+    with open(path) as f:
+        raw = yaml.safe_load(f)
+    prefix = raw.get('prefix', '')
+    groups = []
+    for g in raw.get('keyword_groups', []):
+        patterns = [re.compile(r"(?<![\w'])" + re.escape(w.lower()) + r"(?![\w'])")
+                    for w in g['words']]
+        groups.append((str(g['name']), patterns, [prefix + a for a in g['animations']]))
+    body_talk = [prefix + a for a in raw.get('body_talk', [])]
+    if not body_talk:
+        raise ValueError('%s: body_talk is empty' % path)
+    home = {str(k): float(v) for k, v in raw.get('home_pose', {}).items()}
+    return {'keyword_groups': groups, 'body_talk': body_talk, 'home_pose': home}
+
+
+def keyword_group(sentence, groups):
+    """Return (group name, animations) of the first group with a word in sentence, or None."""
+    text = sentence.lower().replace('’', "'")
+    for name, patterns, animations in groups:
+        if any(p.search(text) for p in patterns):
+            return name, animations
+    return None
+
+
+class CoSpeechGesturer:
+    """Decides when Pepper gestures while talking; step() is called about 20 times a second.
+
+    Args:
+        player: object with start(name), busy() -> bool and cancel(); one
+            animation at a time.
+        send_home: callable moving the arms to the home pose.
+        config: from load_gesture_config.
+        gap_s: (min, max) pause between gestures, seconds.
+        end_grace_s: after speech ends, how long the running gesture may go
+            on before it is cancelled and the arms go home; a sentence
+            starting meanwhile (an LLM streaming its reply) continues.
+        rng: random.Random, for tests.
+        clock: monotonic seconds, for tests.
+    """
+
+    def __init__(self, player, send_home, config, gap_s=(0.2, 0.8), end_grace_s=0.6,
+                 rng=None, clock=time.monotonic, logger=None):
+        """Start idle: not speaking, enabled, nothing to yield to."""
+        self.player = player
+        self.send_home = send_home
+        self.groups = config['keyword_groups']
+        self.body_talk = config['body_talk']
+        self.gap_s = gap_s
+        self.end_grace_s = end_grace_s
+        self.ended_at = None
+        self.rng = rng or random.Random()
+        self.clock = clock
+        self.logger = logger
+        self.lock = threading.Lock()
+
+        self.enabled = True
+        self.speaking = False
+        self.yielding = False        # a deliberate gesture holds the arms
+        self.base_moving = False
+        self.pending_keyword = None  # animations for the current sentence's keyword
+        self.arms_out = False        # we moved the arms since they were last at home
+        self.next_start = 0.0
+        self.last = None
+        self.was_busy = False
+
+    # ── inputs ──────────────────────────────────────────────────────────────
+
+    def sentence_started(self, sentence):
+        """Audio of a sentence starts playing now."""
+        with self.lock:
+            self.speaking = True
+            group = keyword_group(sentence, self.groups)
+            self.pending_keyword = group[1] if group else None
+            if group:
+                self._log('keyword "%s" in "%s"' % (group[0], sentence[:60]))
+            self.next_start = min(self.next_start, self.clock())
+
+    def speech_ended(self):
+        """Pepper stopped talking (no more queued sentences)."""
+        with self.lock:
+            self.speaking = False
+            self.pending_keyword = None
+            self.ended_at = self.clock()
+
+    def set_enabled(self, enabled):
+        """Switch co-speech gestures on or off (the arms go home when off)."""
+        with self.lock:
+            self.enabled = bool(enabled)
+
+    def set_yielding(self, yielding):
+        """True while a deliberate gesture (another action) owns the arms."""
+        with self.lock:
+            self.yielding = bool(yielding)
+
+    def set_base_moving(self, moving):
+        """True while the base is driven."""
+        with self.lock:
+            self.base_moving = bool(moving)
+
+    # ── decisions ───────────────────────────────────────────────────────────
+
+    def step(self):
+        """Advance one tick: stop, start, or send the arms home as needed."""
+        with self.lock:
+            now = self.clock()
+            busy = self.player.busy()
+            if self.was_busy and not busy:
+                # A gesture just ended: pause before the next.
+                self.next_start = now + self.rng.uniform(*self.gap_s)
+            self.was_busy = busy
+            allowed = self.enabled and not self.yielding and not self.base_moving
+            may_gesture = allowed and self.speaking
+            in_grace = (not self.speaking and self.ended_at is not None
+                        and now - self.ended_at < self.end_grace_s)
+
+            if busy and not may_gesture and not (allowed and in_grace):
+                self.player.cancel()
+                if self.yielding and self.arms_out:
+                    # The deliberate gesture takes the arms where they are.
+                    self.arms_out = False
+                    self._log('yielding to a deliberate gesture')
+                return
+
+            if busy:
+                return
+
+            if may_gesture and now >= self.next_start:
+                name = self._choose()
+                self.player.start(name)
+                self.was_busy = True
+                self.arms_out = True
+                self.last = name
+                self._log('gesture %s' % name)
+                return
+
+            still_talking = (self.speaking or in_grace) and self.enabled and not self.base_moving
+            if self.arms_out and not self.yielding and not still_talking:
+                self.send_home()
+                self.arms_out = False
+                self._log('arms home')
+
+    def _choose(self):
+        if self.pending_keyword:
+            options = self.pending_keyword
+            self.pending_keyword = None
+        else:
+            options = [a for a in self.body_talk if a != self.last] or self.body_talk
+        return self.rng.choice(options)
+
+    def _log(self, msg):
+        if self.logger is not None:
+            self.logger(msg)
+
+
+class RosGestureIo:
+    """Connects a CoSpeechGesturer to naoqi_driver and the watched actions.
+
+    Implements the player interface (start/busy/cancel) on the
+    /naoqi_driver/run_animation action, sends the home pose on /joint_angles,
+    and runs the gesturer's step() on a timer.
+    """
+
+    def __init__(self, node, config, run_animation_action, joint_angles_topic, cmd_vel_topic,
+                 yield_to_actions, home_speed, callback_group, logger):
+        """Create the action client, publisher, subscriptions and the 20 Hz timer."""
+        from action_msgs.msg import GoalStatusArray
+        from geometry_msgs.msg import Twist
+        from naoqi_bridge_msgs.action import RunBehavior
+        from naoqi_bridge_msgs.msg import JointAnglesWithSpeed
+        from rclpy.action import ActionClient
+
+        self.node = node
+        self.logger = logger
+        self.action_name = run_animation_action
+        self.RunBehavior = RunBehavior
+        self.JointAnglesWithSpeed = JointAnglesWithSpeed
+        self.home_pose = config['home_pose']
+        self.home_speed = float(home_speed)
+        self.client = ActionClient(node, RunBehavior, run_animation_action,
+                                   callback_group=callback_group)
+        self.joint_pub = node.create_publisher(JointAnglesWithSpeed, joint_angles_topic, 10)
+        self.lock = threading.Lock()
+        self.goal_handle = None
+        self.pending = False          # goal sent, not yet accepted/rejected/finished
+        self.cancel_requested = False
+        self.warned_unavailable = False
+
+        self.active_goals = {}        # action name -> number of active goals
+        self.status_subs = []
+        for action in yield_to_actions:
+            self.status_subs.append(node.create_subscription(
+                GoalStatusArray, action.rstrip('/') + '/_action/status',
+                lambda msg, a=action: self._on_status(a, msg), 10,
+                callback_group=callback_group))
+        self.last_motion = 0.0
+        self.cmd_vel_sub = node.create_subscription(
+            Twist, cmd_vel_topic, self._on_cmd_vel, 10, callback_group=callback_group)
+
+        self.gesturer = CoSpeechGesturer(self, self.send_home, config, logger=logger)
+        self.timer = node.create_timer(0.05, self._tick, callback_group=callback_group)
+
+    def destroy(self):
+        """Stop the gesture and release the ROS interfaces."""
+        self.cancel()
+        self.node.destroy_timer(self.timer)
+        for sub in self.status_subs + [self.cmd_vel_sub]:
+            self.node.destroy_subscription(sub)
+        self.node.destroy_publisher(self.joint_pub)
+        self.client.destroy()
+
+    # ── player interface ────────────────────────────────────────────────────
+
+    def start(self, name):
+        """Send a run_animation goal (does not wait)."""
+        if not self.client.server_is_ready():
+            if not self.warned_unavailable:
+                self.node.get_logger().warning(
+                    'co-speech gestures: %s is not available; is naoqi_driver running a '
+                    'version with run_animation?' % self.action_name)
+                self.warned_unavailable = True
+            return
+        self.warned_unavailable = False
+        goal = self.RunBehavior.Goal()
+        goal.behavior = name
+        with self.lock:
+            self.pending = True
+            self.cancel_requested = False
+        self.client.send_goal_async(goal).add_done_callback(self._on_goal_response)
+
+    def busy(self):
+        """True from sending a goal until its result arrives."""
+        with self.lock:
+            return self.pending
+
+    def cancel(self):
+        """Cancel the running gesture, once."""
+        with self.lock:
+            if not self.pending or self.cancel_requested:
+                return
+            self.cancel_requested = True
+            handle = self.goal_handle
+        if handle is not None:
+            handle.cancel_goal_async()
+
+    def _on_goal_response(self, future):
+        try:
+            handle = future.result()
+        except Exception as exc:   # transport failure
+            self.node.get_logger().warning('co-speech gestures: goal failed: %s' % exc)
+            handle = None
+        if handle is None or not handle.accepted:
+            with self.lock:
+                self.pending = False
+            return
+        with self.lock:
+            self.goal_handle = handle
+            cancel = self.cancel_requested
+        if cancel:
+            handle.cancel_goal_async()
+        handle.get_result_async().add_done_callback(self._on_result)
+
+    def _on_result(self, _future):
+        with self.lock:
+            self.pending = False
+            self.goal_handle = None
+
+    # ── other inputs ────────────────────────────────────────────────────────
+
+    def send_home(self):
+        """Move the arms and hands to the home pose."""
+        msg = self.JointAnglesWithSpeed()
+        msg.joint_names = list(self.home_pose.keys())
+        msg.joint_angles = [float(v) for v in self.home_pose.values()]
+        msg.speed = self.home_speed
+        msg.relative = 0
+        self.joint_pub.publish(msg)
+
+    def _on_status(self, action, msg):
+        active = sum(1 for s in msg.status_list if s.status in ACTIVE_GOAL_STATUSES)
+        with self.lock:
+            self.active_goals[action] = active
+            yielding = any(self.active_goals.values())
+        self.gesturer.set_yielding(yielding)
+
+    def _on_cmd_vel(self, msg):
+        if abs(msg.linear.x) + abs(msg.linear.y) + abs(msg.angular.z) > 1e-3:
+            self.last_motion = time.monotonic()
+
+    def _tick(self):
+        self.gesturer.set_base_moving(time.monotonic() - self.last_motion < 1.0)
+        self.gesturer.step()

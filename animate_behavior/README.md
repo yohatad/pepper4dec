@@ -35,23 +35,15 @@ source install/setup.bash
 
 ## 🔧 Configuration
 
-Configuration is managed via `config/animate_behavior_configuration.yaml`:
+The main parameters, from `config/animate_behavior_configuration.yaml`; the file
+lists the rest (gesture timing and smoothing, the LED cascade timings) with comments:
 
-| Parameter | Description | Default |
-|-----------|-------------|---------|
-| `verbose_mode` | Enable verbose logging | `true` |
-| `gesture_update_rate` | Animation loop frequency (Hz) | `30.0` |
-| `gesture_interval_min` | Minimum time between gesture targets (sec) | `2.5` |
-| `gesture_interval_max` | Maximum time between gesture targets (sec) | `4.5` |
-| `gesture_rotation_interval` | Time between base rotation changes (sec) | `5.0` |
-| `gesture_smoothing_factor` | Exponential smoothing coefficient | `0.15` |
-| `gesture_motion_speed` | ALMotion speed parameter | `0.08` |
-| `led_enabled` | Enable/disable LED cascade animation | `true` |
-| `led_white_step` | Delay between each LED layer fading white (sec) | `0.06` |
-| `led_dark_step` | Delay between each LED layer fading dark (sec) | `0.04` |
-| `led_fade_duration` | Duration of each RGB fade transition (sec) | `0.10` |
-| `led_white_hold` | Time all LEDs hold white before fading out (sec) | `2.0` |
-| `led_dark_pause` | Pause between cascade wave cycles (sec) | `0.2` |
+| Parameter | Description | Value |
+|-----------|-------------|-------|
+| `leg_animation_enabled` | Animate the hips and knee in `All`/`body`; `false` = arms, hands and base rotation only (the leg joints overheated in long waits) | `false` |
+| `gesture_motion_speed` | ALMotion speed of the gestures | `0.08` |
+| `led_enabled` | LED cascade animation | `true` |
+| `verbose_mode` | Verbose logging | `true` |
 
 ## 🚀 Running
 
@@ -160,13 +152,17 @@ The node supports multiple animation modes for different interaction scenarios:
 
 | Behavior Type | Limbs Animated | Description |
 |--------------|----------------|-------------|
-| `All` | Arms, Hands, Legs, Base | Full-body animation including all limbs and base rotation |
-| `body` | Arms, Hands, Legs | Torso and limb movements |
+| `All` | Arms, Hands, Legs*, Base | Full-body animation including all limbs and base rotation |
+| `body` | Arms, Hands, Legs*, Base | Same limbs and base rotation as `All` |
 | `arms` | Arms only | Arm movements (excludes hands) |
 | `hands` | Hands only | Hand opening/closing gestures |
 | `idle` | None | LEDs only; no limb gestures or rotation |
 | `rotation` | Base only | Base rotation without limb movement |
 | `home` | All limbs | Moves all joints to neutral home position then stops |
+
+\* Legs (hips and knee) only with `leg_animation_enabled: true`. The shipped
+configuration sets it `false`: those joints hold Pepper's posture, and
+animating them through long waits for visitors overheated them.
 
 > **Note:** The `home` behavior type provides an action-based stop mechanism, immediately returning all limbs to their neutral positions, canceling any ongoing animation, and turning off all face LEDs.
 

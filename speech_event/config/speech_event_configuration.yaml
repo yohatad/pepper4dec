@@ -28,6 +28,54 @@ speech_recognition:
     sample_rate: 16000           # Target sample rate for VAD and Whisper (Hz)
 
     # -------------------------------------------------------------------------
+    # Front end: Pepper's four microphones -> one enhanced 16 kHz channel
+    # for VAD and Whisper (speech_event_front_end.py).
+    #
+    # Word error rate on the CSSR4Africa sound bags with Pepper's own noise
+    # added (input SNR 7.8 / 2.8 / -2.2 dB; see README):
+    #   front_end_enabled false (front-left mic)     13.2 / 26.6 / 55.8 %
+    #   superdirective + hum removal (default)       10.6 / 16.5 / 35.8 %
+    #
+    # To switch it off: front_end_enabled false (exactly the old behaviour),
+    # or keep it on with beamformer "none" and hum_removal_enabled false
+    # (front-left mic, only a better 48 -> 16 kHz conversion).
+    # -------------------------------------------------------------------------
+    front_end_enabled: true
+
+    # none | delay_and_sum | superdirective. superdirective: MVDR against
+    # diffuse noise, distortionless toward the look direction. none: the
+    # front-left microphone alone, for A/B tests.
+    beamformer: "superdirective"
+
+    # Look direction in the head frame: 0 = straight ahead, positive = left
+    # (REP 103). The microphones are on the head, so 0 follows whoever the
+    # head (overt_attention) is turned to.
+    look_azimuth_deg: 0.0
+
+    # superdirective only: lower bound on the white-noise gain. Lower = more
+    # low-frequency directivity, more amplification of microphone self-noise.
+    # 10*log10(4) = 6 dB would be plain delay-and-sum.
+    min_white_noise_gain_db: -10.0
+
+    # Streaming noise suppression after the beam. Off: it raises the SNR by
+    # ~10 dB but cuts the talker by 4-5 dB, and Whisper did worse with it at
+    # every noise level (39.7 % vs 35.8 % at about -2 dB SNR).
+    postfilter_enabled: false
+    postfilter_gain_floor_db: -12.0
+
+    # Fan and mains hum: 70-82 % of the noise in speech pauses is narrow lines
+    # (50, 100, 150, 171, 250, 343, 448 Hz ...). A high-pass, then notches at
+    # lines found in the median of the last 8 s of 1 s spectra (speech
+    # harmonics move, hum lines do not), re-checked every 2 s.
+    hum_removal_enabled: true
+    hum_highpass_hz: 70.0                 # 2nd-order Butterworth; 0 = none
+    hum_max_frequency_hz: 7500.0
+    hum_min_prominence_db: 10.0           # a line must stand this far above the local floor
+    hum_notch_bandwidth_hz: 4.0           # -3 dB width of each notch
+    hum_max_lines: 20
+    hum_frequencies_hz: ""                # e.g. "50,100,171,343": notch these, no detection
+
+    # -------------------------------------------------------------------------
     # Whisper ASR
     # -------------------------------------------------------------------------
     device: "cuda"               # PyTorch device: "cuda" or "cpu"
@@ -48,11 +96,17 @@ speech_recognition:
     max_speech_duration_s: 10.0  # Hard limit on speech segment length (seconds)
     pre_speech_buffer_ms: 200    # Lookback audio prepended before speech onset (ms)
     transcription_timeout_s: 5.0  # Max time to wait for Whisper to finish transcribing a segment (seconds)
+    # If the audio stream stops mid-sentence (driver restart, lost link, end
+    # of a bag), the sentence is transcribed after this long without a
+    # message instead of waiting for a silence that never comes, and audio
+    # from before the gap is not joined to the next sentence. 0 = off.
+    audio_gap_timeout_s: 1.0
 
     # -------------------------------------------------------------------------
     # Audio Intensity Gate
     # Audio chunks with RMS below this threshold are skipped before VAD
-    # (only applied when not already collecting speech).
+    # (only applied when not already collecting speech). Measured on the raw
+    # front-left microphone, not the front end's output.
     # -------------------------------------------------------------------------
     intensity_threshold: 0.001   # RMS amplitude gate (float)
 
@@ -75,27 +129,6 @@ speech_recognition:
     # a goal is active. Enables barge-in monitoring during TTS playback.
     # -------------------------------------------------------------------------
     vad_always_active: true
-
-    # -------------------------------------------------------------------------
-    # Audio Cleaning (post-VAD, pre-ASR)
-    # Applied to each speech segment after VAD and before Whisper transcription.
-    # Pipeline: bandpass (80–7500 Hz) → notch filters (fan hum harmonics)
-    #           → Wiener filter with online noise estimation → RMS normalisation.
-    #
-    # noise_profile_path: path to a .npy mean-magnitude-spectrum file recorded
-    #   at sample_rate (16 kHz). Enables the static noise floor and automatic
-    #   notch filter placement for fan hum.
-    #   Leave empty ("") to use online estimation only (no file required).
-    #   NOTE: the 48 kHz fan_noise_profile.npy from the test scripts is NOT
-    #   compatible — record a new one at 16 kHz if you want to use a profile.
-    #
-    # noise_alpha: Wiener filter aggressiveness (0.0–1.0).
-    #   Higher = more noise suppression but more speech distortion.
-    #   Lower toward 0.3 if Whisper misses words; raise toward 0.8 for louder fans.
-    # -------------------------------------------------------------------------
-    noise_cleaning_enabled: false
-    noise_profile_path: "data/noise_profile.npy"  # relative to package share dir, or absolute path; "" for online-only
-    noise_alpha: 0.5               # Wiener aggressiveness — start here, tune if needed
 
 # =============================================================================
 # speech_event_localization (sound_localization node)
