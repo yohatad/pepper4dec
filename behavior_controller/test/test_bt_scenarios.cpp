@@ -332,6 +332,8 @@ protected:
         } else if (lower.rfind("no", 0) == 0) {
           reply.result.intent = "NEGATIVE";
           reply.result.response = "no";
+        } else if (lower.rfind("stop", 0) == 0) {
+          reply.result.intent = "STOP";   // with an empty response
         } else {
           reply.result.intent = "SOCIAL_SMALL_TALK";
           reply.result.response = "Answer to: " + goal.prompt;
@@ -956,6 +958,40 @@ TEST_F(ScenarioTest, AsrPipelinePromptsWhenNothingWasHeard) {
   runUntil(tree, [this]() {return events("recognize").size() >= 2;});
   EXPECT_EQ(firstEvents(3), (Events{"recognize", "say Any questions?", "recognize"}))
     << eventLog();
+}
+
+// After "Any questions?" a yes or a no is routed on, not spoken: the
+// response is then the bare "yes"/"no" meant for the tree.
+TEST_F(ScenarioTest, AsrPipelineAsksForTheQuestionAfterAYes) {
+  startWorld("yes", 1);
+  auto tree = treeFromFile(dataPath("asr_cm_tts_pipeline.xml"));
+
+  runUntil(tree, [this]() {return events("recognize").size() >= 2;});
+  EXPECT_EQ(
+    firstEvents(4),
+    (Events{"recognize", "ask yes", "say Sure, what would you like to know?", "recognize"}))
+    << eventLog();
+}
+
+TEST_F(ScenarioTest, AsrPipelineDoesNotSayNoAfterANo) {
+  startWorld("no thanks", 1);
+  auto tree = treeFromFile(dataPath("asr_cm_tts_pipeline.xml"));
+
+  runUntil(tree, [this]() {return events("recognize").size() >= 2;});
+  EXPECT_EQ(
+    firstEvents(4),
+    (Events{"recognize", "ask no thanks", "say Okay. If you think of a question, just ask.",
+      "recognize"})) << eventLog();
+}
+
+TEST_F(ScenarioTest, AsrPipelineSaysGoodbyeOnStop) {
+  startWorld("stop talking", 1);
+  auto tree = treeFromFile(dataPath("asr_cm_tts_pipeline.xml"));
+
+  runUntil(tree, [this]() {return events("recognize").size() >= 2;});
+  EXPECT_EQ(
+    firstEvents(4),
+    (Events{"recognize", "ask stop talking", "say Okay, goodbye!", "recognize"})) << eventLog();
 }
 
 TEST_F(ScenarioTest, ListenPipelineMutesTheMicWhileTheRobotSpeaks) {

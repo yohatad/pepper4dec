@@ -3,25 +3,33 @@
   asr_cm_tts_pipeline.xml
   ASR → Conversation Manager → SpeechWithFeedback  (testing pipeline)
 
-  A minimal 3-step loop for validating the full speech pipeline end-to-end:
+  A minimal loop for validating the full speech pipeline end-to-end:
     1. SpeechRecognition    – listen for up to 20 s
     2. ConversationManager  – RAG + LLM; writes {llm_response}, {intent},
                               and {confidence} to the blackboard.
                               The LLM embeds NAOqi ALTextToSpeech prosody tags
                               (e.g. \pau=\, \rspd=\, \vct=\) in the response
                               for natural-sounding speech.
-    3. SpeechWithFeedback   – calls /naoqi_driver/speech_with_feedback action;
+    3. Route on {intent}, then SpeechWithFeedback – calls
+                              /naoqi_driver/speech_with_feedback;
                               ALAnimatedSpeech interprets the prosody tags AND
                               drives body-language gestures automatically
                               (body_language_mode = "contextual")
 
+  Intent routing: for a yes or a no, conversation_manager's response is the
+  bare word "yes" or "no", meant for the tree to decide on (as the tours do
+  after "Would you like a tour?"), not to be spoken. So after "Any
+  questions?":
+    AFFIRMATIVE -> "Sure, what would you like to know?", then listen again
+    NEGATIVE    -> "Okay. If you think of a question, just ask."
+    STOP        -> "Okay, goodbye!" (the response is empty for STOP)
+    otherwise   -> speak {llm_response}: an answer, small talk, or the
+                   off-topic line. "Yes, how big is the lab?" comes back as a
+                   question with its answer, so it is spoken too.
+
   NOTE: SpeechWithFeedback (ALAnimatedSpeech / ALTextToSpeech) is used here
         so that NAOqi prosody tags embedded by the LLM are interpreted correctly.
         ElevenLabs (TTS node) would read them as literal text.
-
-  Intent routing belongs in scenario-specific trees (e.g. lab_tour.xml).
-  Here, {intent} and {confidence} are captured but not acted on — useful
-  for verifying that the LLM is classifying correctly during development.
 -->
 <root BTCPP_format="4">
 
@@ -49,12 +57,25 @@
               confidence="{confidence}"
               status="{cm_status}"/>
 
-            <!-- SpeechWithFeedback passes the response (with embedded prosody tags)
-                 to ALAnimatedSpeech, which interprets \pau=\, \rspd=\, \vct=\ etc.
-                 and adds contextual body-language gestures automatically. -->
-            <SpeechWithFeedback
-              say="{llm_response}"
-              body_language_mode="contextual"/>
+            <Switch3 variable="{intent}"
+                     case_1="AFFIRMATIVE" case_2="NEGATIVE" case_3="STOP">
+              <SpeechWithFeedback
+                say="Sure, what would you like to know?"
+                body_language_mode="contextual"/>
+              <SpeechWithFeedback
+                say="Okay. If you think of a question, just ask."
+                body_language_mode="contextual"/>
+              <SpeechWithFeedback
+                say="Okay, goodbye!"
+                body_language_mode="contextual"/>
+              <!-- Default: the answer. SpeechWithFeedback passes it (with
+                   embedded prosody tags) to ALAnimatedSpeech, which
+                   interprets \pau=\, \rspd=\, \vct=\ etc. and adds contextual
+                   body-language gestures automatically. -->
+              <SpeechWithFeedback
+                say="{llm_response}"
+                body_language_mode="contextual"/>
+            </Switch3>
           </Sequence>
 
           <!-- Fallback: no speech heard → prompt and retry -->
