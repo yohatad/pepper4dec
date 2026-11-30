@@ -3,7 +3,7 @@
 # ===========================================
 /**:
   ros__parameters:
-    use_compressed: false
+    use_compressed: false   # Use compressed image topics
     camera_type: "pepper"   # Camera to use: "pepper" or "realsense"
 
 # ===========================================
@@ -11,20 +11,20 @@
 # ===========================================
 saliency_node:
   ros__parameters:
-    publish_map: true
+    publish_map: true   # Publish the saliency map visualization
 
     # Saliency computation parameters
-    use_depth_weighting: true
-    depth_min_m: 0.3
-    depth_max_m: 10.0
-    depth_weight_min: 0.2
-    min_peak: 0.5
+    use_depth_weighting: true   # Weight saliency by depth proximity
+    depth_min_m: 0.3   # Depth range considered for weighting (m)
+    depth_max_m: 10.0   # Depth range considered for weighting (m)
+    depth_weight_min: 0.2   # Depth weight applied outside that range
+    min_peak: 0.5   # Minimum saliency score to count as a peak
 
     # Multi-peak parameters
-    num_peaks: 5
+    num_peaks: 5   # Most saliency peaks reported
 
     # Processing rate
-    process_hz: 1.0
+    process_hz: 1.0   # Saliency computation rate (Hz)
 
 # ===========================================
 # Attention controller node params
@@ -34,45 +34,45 @@ overt_attention:
     # Log every target switch and head command (chatty; off for normal runs).
     verbose_mode: false
     # System
-    start_enabled: true
-    move_to_default_on_disable: true
-    default_yaw: 0.0
-    default_pitch: -0.2
-    default_move_speed: 0.1
+    start_enabled: true   # Attention active at startup
+    move_to_default_on_disable: true   # Move the head to the default pose when disabled
+    default_yaw: 0.0   # Default head pose (rad)
+    default_pitch: -0.2   # Default head pose (rad)
+    default_move_speed: 0.1   # ALMotion speed moving to the default pose
 
     # Joint limits for saliency
-    saliency_yaw_lim: 1.2
-    saliency_pitch_up: 0.3
-    saliency_pitch_dn: -0.3
+    saliency_yaw_lim: 1.2   # Head yaw limit for saliency targets (rad)
+    saliency_pitch_up: 0.3   # Head pitch limits for saliency targets (rad)
+    saliency_pitch_dn: -0.3   # Head pitch limits for saliency targets (rad)
 
     # Face parameters
-    face_timeout: 2.0
-    engaged_priority_bonus: 2.0
-    face_switch_cooldown: 1.0
-    prefer_closer_faces: true
-    max_face_distance: 5.0
+    face_timeout: 2.0   # Time after losing faces before switching to saliency (s)
+    engaged_priority_bonus: 2.0   # Priority multiplier for engaged (mutual-gaze) faces
+    face_switch_cooldown: 1.0   # Minimum time between switching tracked faces (s)
+    prefer_closer_faces: true   # Prefer nearer faces when scoring candidates
+    max_face_distance: 5.0   # Farthest face tracked (m)
 
     # Stability parameters (anti-jitter)
     min_angular_change_deg: 2.0   # Dead-zone: skip cmd if head already close
     target_smoothing_alpha: 0.4   # EMA weight for new target (0=frozen, 1=raw)
 
     # Saliency parameters
-    saliency_min_score: 0.30
-    saliency_min_cooldown: 1.5
-    saliency_max_dwell: 3.0
-    switch_score_ratio: 1.4
-    same_target_threshold_deg: 5.0
+    saliency_min_score: 0.30   # Minimum saliency score to consider switching to it
+    saliency_min_cooldown: 1.5   # Minimum dwell before switching saliency targets (s)
+    saliency_max_dwell: 3.0   # Longest stay on one saliency target (s)
+    switch_score_ratio: 1.4   # Score ratio needed to switch saliency targets
+    same_target_threshold_deg: 5.0   # Peaks closer than this are the same target (deg)
 
     # Inhibition of Return (IOR)
-    enable_ior: true
-    ior_max_suppression: 0.9
-    ior_half_life: 3.0
-    ior_radius_deg: 15.0
+    enable_ior: true   # Inhibition of Return: avoid revisiting the same salient spot
+    ior_max_suppression: 0.9   # Strongest suppression of a visited location
+    ior_half_life: 3.0   # Half-life of the IOR decay (s)
+    ior_radius_deg: 15.0   # Angular radius of a suppressed region (deg)
 
 # ===========================================
 # Visualization node params
 # ===========================================
 attention_visualization:
   ros__parameters:
-    show_face_ids: true
-    show_depth: true
+    show_face_ids: true   # Draw face IDs on the overlay
+    show_depth: true   # Draw per-face depth on the overlay

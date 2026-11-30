@@ -35,24 +35,15 @@ source install/setup.bash
 
 ## 🔧 Configuration
 
-Configuration is managed via `config/animate_behavior_configuration.yaml`:
+The main parameters, from `config/animate_behavior_configuration.yaml`; the file
+lists the rest (gesture timing and smoothing, the LED cascade timings) with comments:
 
-| Parameter | Description | Default |
-|-----------|-------------|---------|
-| `verbose_mode` | Enable verbose logging | `true` |
-| `gesture_update_rate` | Animation loop frequency (Hz) | `30.0` |
-| `gesture_interval_min` | Minimum time between gesture targets (sec) | `2.5` |
-| `gesture_interval_max` | Maximum time between gesture targets (sec) | `4.5` |
-| `gesture_rotation_interval` | Time between base rotation changes (sec) | `5.0` |
+| Parameter | Description | Value |
+|-----------|-------------|-------|
 | `leg_animation_enabled` | Animate the hips and knee in `All`/`body`; `false` = arms, hands and base rotation only (the leg joints overheated in long waits) | `false` |
-| `gesture_smoothing_factor` | Exponential smoothing coefficient | `0.15` |
-| `gesture_motion_speed` | ALMotion speed parameter | `0.08` |
-| `led_enabled` | Enable/disable LED cascade animation | `true` |
-| `led_white_step` | Delay between each LED layer fading white (sec) | `0.06` |
-| `led_dark_step` | Delay between each LED layer fading dark (sec) | `0.04` |
-| `led_fade_duration` | Duration of each RGB fade transition (sec) | `0.10` |
-| `led_white_hold` | Time all LEDs hold white before fading out (sec) | `2.0` |
-| `led_dark_pause` | Pause between cascade wave cycles (sec) | `0.2` |
+| `gesture_motion_speed` | ALMotion speed of the gestures | `0.08` |
+| `led_enabled` | LED cascade animation | `true` |
+| `verbose_mode` | Verbose logging | `true` |
 
 ## 🚀 Running
 

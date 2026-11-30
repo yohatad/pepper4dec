@@ -51,7 +51,8 @@ sudo apt-get install espeak-ng
 
 Configuration is managed via ROS2 parameters, loaded from
 `config/text_to_speech_configuration.yaml` (`ros2 param get/set /text_to_speech <name>`
-also works at runtime; changes take effect on the next `configure`).
+also works at runtime; changes take effect on the next `configure`). The launch
+argument `tts_engine:=<engine>` overrides `engine` for one run.
 
 ### Backend Selection
 
@@ -70,40 +71,20 @@ also works at runtime; changes take effect on the next `configure`).
 | `stream` | Raw PCM chunks → ALAudioDevice.sendRemoteBufferToOutput (no SCP) | None |
 | `file` | SCP WAV to robot → ALAudioPlayer.loadFile → play_audio action | Passwordless SSH key to robot |
 
-### All Parameters
+### Main Parameters
 
-> **Note:** the values below are the node's *code* defaults. The committed
-> `config/text_to_speech_configuration.yaml` overrides two of them —
-> `engine: elevenlabs_pepper` and `playback_method: file` — so a plain
-> `ros2 launch text_to_speech text_to_speech.launch.py` speaks through ElevenLabs
-> to the robot, not through the on-board `naoqi_ros` voice shown here.
+The file lists the rest (speaking-rate estimate for `naoqi_ros`, sample rate and
+output device, ElevenLabs voice settings, gesture topics and actions) with comments.
 
-| Parameter | Description | Default |
-|-----------|-------------|---------|
-| `engine` | Synthesis + playback backend | `naoqi_ros` |
-| `playback_method` | `stream` or `file` (pepper backends only) | `stream` |
-| `naoqi_speech_topic` | ROS topic for naoqi_bridge (naoqi_ros only) | `/speech` |
-| `chars_per_second` | Estimated speaking rate for duration estimation | `12.0` |
-| `speech_padding_s` | Extra wait after estimated speech end | `0.5` |
-| `voice` | Kokoro-82M voice name (af_bella, af_heart, …) | `af_bella` |
-| `sample_rate` | Synthesis sample rate in Hz | `24000` |
-| `output_device` | sounddevice output device index (-1 = system default) | `-1` |
-| `stream_volume` | PCM amplitude multiplier for stream mode | `1.0` |
+| Parameter | Description | Value |
+|-----------|-------------|-------|
+| `engine` | Synthesis + playback backend (above) | `naoqi_ros` |
+| `playback_method` | `stream` or `file` (pepper backends only) | `file` |
+| `voice` | Kokoro-82M voice (`af_bella`, `af_heart`, …) | `af_bella` |
+| `elevenlabs_voice_id` | ElevenLabs voice; the API key comes from `ELEVENLABS_API_KEY` | `D9xwB6HNBJ9h4YvQFWuE` |
+| `stream_volume` | PCM amplitude multiplier in `stream` mode | `2.0` |
+| `co_speech_gestures_enabled` | Gesture while talking (below) | `true` |
 | `verbose_mode` | Log each sentence as it is synthesised and played | `false` |
-| `elevenlabs_api_key` | ElevenLabs API key | `""` |
-| `elevenlabs_voice_id` | ElevenLabs voice ID | `21m00Tcm4TlvDq8ikWAM` (Rachel) |
-| `elevenlabs_model` | ElevenLabs model ID | `eleven_turbo_v2_5` |
-| `elevenlabs_stability` | ElevenLabs voice stability (0.0–1.0) | `0.5` |
-| `elevenlabs_similarity_boost` | ElevenLabs similarity boost (0.0–1.0) | `0.75` |
-| `elevenlabs_style` | ElevenLabs style exaggeration (0.0–1.0) | `0.0` |
-| `elevenlabs_speed` | ElevenLabs speaking speed multiplier | `1.0` |
-| `co_speech_gestures_enabled` | Gesture while talking | `true` |
-| `gesture_config` | Gesture vocabulary, relative to the package share or absolute | `data/co_speech_gestures.yaml` |
-| `gesture_yield_to_actions` | Comma-separated actions whose active goals stop co-speech gestures | `/gesture_execution,/animate_behavior` |
-| `gesture_run_animation_action` | naoqi_driver's animation action | `/naoqi_driver/run_animation` |
-| `gesture_joint_angles_topic` | Where the home pose is sent | `/joint_angles` |
-| `gesture_cmd_vel_topic` | No gestures while this moves the base | `/cmd_vel` |
-| `gesture_home_speed` | Speed of the move home, fraction of max | `0.15` |
 
 ## 🙌 Co-speech Gestures
 

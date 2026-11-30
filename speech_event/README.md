@@ -46,42 +46,23 @@ passed straight to CTranslate2, not to torch.
 
 ## 🔧 Configuration
 
-Configuration is managed via `config/speech_event_configuration.yaml`:
+The main `speech_recognition` parameters, from `config/speech_event_configuration.yaml`.
+The file documents the rest, with the reasons for their values: VAD timing, the
+front end's beamformer and hum-removal tuning, and the `sound_localization` and
+`audio_recorder` nodes.
 
-| Parameter | Description | Default |
-|-----------|-------------|---------|
-| `microphone_topic` | ROS topic publishing `naoqi_bridge_msgs/AudioBuffer` | `/audio` |
-| `sample_rate` | Target sample rate for VAD/ASR (Hz) | `16000` |
-| `input_sample_rate` | Robot's native microphone sample rate (Hz) | `48000` |
-| `device` | Device for Whisper/CTranslate2 inference (`cuda`/`cpu`) | `cuda` |
-| `compute_type` | Whisper computation precision (`float16`/`float32`) | `float16` |
-| `language` | Language code for ASR (ISO 639-1) | `en` |
-| `whisper_model_id` | HuggingFace model ID or local path for the Whisper model | `deepdml/faster-whisper-large-v3-turbo-ct2` |
-| `speech_threshold` | VAD probability threshold for speech start | `0.7` |
-| `neg_threshold` | VAD probability threshold for silence | `0.35` |
-| `min_silence_duration_ms` | Minimum continuous silence to end a speech segment (ms) | `800` |
-| `min_speech_duration` | Minimum segment duration to submit for transcription (s) | `0.3` |
-| `max_speech_duration_s` | Maximum speech segment duration (s) | `10.0` |
-| `pre_speech_buffer_ms` | Lookback audio prepended before speech onset (ms) | `200` |
-| `intensity_threshold` | RMS amplitude gate; quiet audio is skipped before VAD | `0.001` |
-| `transcription_timeout_s` | Timeout waiting for a transcription result (s) | `5.0` |
-| `audio_gap_timeout_s` | If the audio stream stops mid-sentence, transcribe what was heard after this long without a message, and do not join audio from before the gap to the next sentence; 0 = off | `1.0` |
-| `action_server` | Enable action server mode (`false` = continuous, publishes to `/speech_event/text`) | `true` |
-| `verbose_mode` | Log VAD start/end and Whisper timing for every segment (both nodes; `sound_localization`: every direction) | `false` |
-| `vad_always_active` | Keep VAD running (publishing `/speech_event/vad_speech_prob`) even with no active goal, enabling barge-in monitoring during TTS playback | `true` |
-| `front_end_enabled` | Beamform the four microphones and remove hum before VAD; `false` = the front-left microphone resampled per message, as before | `true` |
+| Parameter | Description | Value |
+|-----------|-------------|-------|
+| `microphone_topic` | `naoqi_bridge_msgs/AudioBuffer` input | `/audio` |
+| `device` / `compute_type` | Whisper inference device and precision | `cuda` / `float16` |
+| `language` | ASR language (ISO 639-1) | `en` |
+| `whisper_model_id` | HuggingFace model ID or local path | `deepdml/faster-whisper-large-v3-turbo-ct2` |
+| `speech_threshold` | VAD probability that starts speech | `0.7` |
+| `min_silence_duration_ms` | Silence that ends a segment (ms) | `800` |
+| `action_server` | `true` = action server; `false` = continuous, publishes `/speech_event/text` | `true` |
+| `front_end_enabled` | Beamform the four microphones and remove hum before VAD (see [Front end](#-front-end)) | `true` |
 | `beamformer` | `none`, `delay_and_sum` or `superdirective` | `superdirective` |
-| `look_azimuth_deg` | Beam direction in the head frame, + = left (REP 103) | `0.0` |
-| `min_white_noise_gain_db` | Lowest white-noise gain allowed for `superdirective` | `-10.0` |
-| `postfilter_enabled` | Streaming noise suppression after the beam | `false` |
-| `postfilter_gain_floor_db` | Lowest post-filter gain | `-12.0` |
-| `hum_removal_enabled` | High-pass and notches at the hum lines | `true` |
-| `hum_highpass_hz` | High-pass corner; 0 = none | `70.0` |
-| `hum_max_frequency_hz` | Highest line notched | `7500.0` |
-| `hum_min_prominence_db` | How far above the local floor a line must stand | `10.0` |
-| `hum_notch_bandwidth_hz` | Width of each notch | `4.0` |
-| `hum_max_lines` | Most notches at once | `20` |
-| `hum_frequencies_hz` | Comma-separated fixed lines, e.g. `"50,100,171,343"`; empty = detect | `""` |
+| `verbose_mode` | Log VAD start/end and Whisper timing for every segment | `false` |
 
 ## 🎚️ Front end
 
