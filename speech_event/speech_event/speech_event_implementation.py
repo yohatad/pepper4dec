@@ -818,34 +818,45 @@ class SpeechRecognitionNode(LifecycleNode):
         resampled_audio = (enhanced if enhanced is not None
                            else self.resample_to_16k(audio_48k, freq_in))
 
-        # =====================================================
-        # Always update pre-speech ring buffer.
-        # This must happen before the intensity gate so that the
-        # lookback window contains uninterrupted audio history.
-        # =====================================================
-        for sample in resampled_audio:
-            self.pre_speech_ring.append(sample)
+        # Intensity gate: only applied when NOT actively collecting speech, to
+        # avoid dropping mid-speech frames. Measured on the raw front-left
+        # microphone, as before the front end: hum removal lowers the pause
+        # level to about the 0.001 threshold, so gating the enhanced audio
+        # would start skipping pauses.
+        intense = self.speech_active or self.is_intense_enough(audio_48k)
+        self.feed_vad(resampled_audio, intense)
 
-        # =====================================================
-        # Intensity gate — only applied when NOT actively
-        # collecting speech, to avoid dropping mid-speech frames.
-        # =====================================================
-        # Measured on the raw front-left microphone, as before the front end:
-        # hum removal lowers the pause level to about the 0.001 threshold, so
-        # gating the enhanced audio would start skipping pauses.
-        if not self.speech_active and not self.is_intense_enough(audio_48k):
+    def feed_vad(self, audio: np.ndarray, intense: bool):
+        """Run 16 kHz audio through the VAD in 512-sample chunks, keeping the lookback.
+
+        The pre-speech ring holds the audio from just before the chunk being
+        classified, in order: a chunk goes into it only after the VAD has seen
+        it, so a segment starts with up to pre_speech_buffer_ms of audio from
+        before the chunk that started speech, then that chunk. (Filling the
+        ring with the whole message first put audio from after that chunk into
+        the lookback and repeated it in the segment.)
+
+        Args:
+            audio: float samples at 16 kHz
+            intense: the message passed the intensity gate (or speech is
+                being collected); if not, the audio skips the VAD and only
+                goes into the lookback.
+        """
+        if not intense:
+            # Lookback only, in order: a partial chunk waiting for the VAD came first.
+            self.pre_speech_ring.extend(self.vad_pending_buffer)
+            self.pre_speech_ring.extend(audio)
+            self.vad_pending_buffer = np.zeros(0, dtype=np.float32)
             return
 
-        # =====================================================
-        # Accumulate for chunk-aligned VAD processing
-        # =====================================================
-        self.vad_pending_buffer = np.concatenate([self.vad_pending_buffer, resampled_audio])
+        self.vad_pending_buffer = np.concatenate([self.vad_pending_buffer, audio])
 
         # Process all complete 512-sample chunks
         while len(self.vad_pending_buffer) >= self.vad_chunk_size:
             vad_chunk = self.vad_pending_buffer[:self.vad_chunk_size]
             self.vad_pending_buffer = self.vad_pending_buffer[self.vad_chunk_size:]
             self.process_vad_chunk(vad_chunk)
+            self.pre_speech_ring.extend(vad_chunk)
 
     def check_audio_gap(self):
         """Close a sentence the audio stream stopped in the middle of.
