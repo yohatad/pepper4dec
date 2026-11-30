@@ -184,11 +184,14 @@ class Session:
         self.server.configs.append(config)
         if (config.get('type') != 'config' or
                 config.get('output_sample_rate', 24000) not in (16000, 24000, 48000) or
-                config.get('language', 'eng') not in LANGUAGES):
+                config.get('language', 'eng') not in LANGUAGES + ('auto',)):
             await self.ws.send(json.dumps({'type': 'error', 'message': 'bad config'}))
             await self.ws.close(4000, 'bad config')
             return
+        # Like the server: an "auto" session starts in English and says so.
         self.language = config.get('language', 'eng')
+        if self.language == 'auto':
+            self.language = 'eng'
         self.rate = config.get('output_sample_rate', 24000)
         await self.ws.send(json.dumps({
             'type': 'ready', 'session_id': f's{self.server.connections}',

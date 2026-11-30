@@ -60,7 +60,9 @@ class DialogueSession:
         Args:
             server_url: ws://host:port/ws/pepper (no token)
             token: shared secret appended as ?token=
-            language: language for the config message
+            language: language asked for in every config message, also on
+                reconnects ("auto" included); `language` then tracks the
+                server's current one
             output_sample_rate: reply audio rate, one of 16000/24000/48000
             greet_on_connect: `greet` for the very first config message;
                 reconnects always send false
@@ -78,6 +80,11 @@ class DialogueSession:
             raise ValueError(f'output_sample_rate must be one of {SUPPORTED_OUTPUT_RATES}')
         self.server_url = server_url
         self._url = build_url(server_url, token)
+        # What the config message asks for, on every (re)connection: only
+        # set_language_hint changes it. `language` is what the server reports
+        # it is in: an "auto" session says "eng" in `ready`, and sending that
+        # back on a reconnect turned language detection off.
+        self.requested_language = language
         self.language = language
         self.output_sample_rate = int(output_sample_rate)
         self._greet_next = bool(greet_on_connect)
@@ -137,8 +144,8 @@ class DialogueSession:
         return True
 
     def set_language_hint(self, language):
-        """Language to send in the config of the next (re)connection."""
-        self.language = language
+        """Language to ask for in the config of the next (re)connection."""
+        self.requested_language = language
 
     # ── internals (event-loop thread) ────────────────────────────────────────
 
@@ -209,7 +216,7 @@ class DialogueSession:
         # closing handshake, and the default 10 s wait held up shutdown.
         async with connect(self._url, max_size=None, open_timeout=self.open_timeout_s,
                            ping_interval=20, ping_timeout=20, close_timeout=1.0) as ws:
-            config = {'type': 'config', 'language': self.language,
+            config = {'type': 'config', 'language': self.requested_language,
                       'output_sample_rate': self.output_sample_rate,
                       'greet': self._greet_next}
             await ws.send(json.dumps(config))
@@ -220,7 +227,7 @@ class DialogueSession:
                 self._queue.get_nowait()
             self._set_connection(True, False)
             self._info(f'Connected to voice server {redact_url(self.server_url)} '
-                       f'(language={self.language}); waiting for ready')
+                       f'(language={self.requested_language}); waiting for ready')
 
             sender = asyncio.ensure_future(self._sender(ws))
             receiver = asyncio.ensure_future(self._receiver(ws))

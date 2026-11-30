@@ -134,6 +134,21 @@ def test_reconnects_after_drop_with_greet_false(server):
         session.stop()
 
 
+def test_auto_language_is_asked_for_again_on_reconnect(server):
+    rec = Recorder()
+    session = make_session(server, rec, language='auto', greet_on_connect=False)
+    session.start()
+    try:
+        assert wait_for(lambda: session.ready)
+        assert session.language == 'eng'            # the server's current language
+        server.drop_connections()
+        assert wait_for(lambda: len(server.configs) == 2, timeout=10.0)
+        # Not the "eng" the server reported: that would turn detection off.
+        assert [c['language'] for c in server.configs] == ['auto', 'auto']
+    finally:
+        session.stop()
+
+
 def test_audio_and_control_reach_server_in_order(server):
     rec = Recorder()
     session = make_session(server, rec, greet_on_connect=False)

@@ -30,10 +30,12 @@ Launch files included (attention:=true only):
         detection, saliency, and the attention controller.
 
 Launch arguments:
-    language (default: "eng")
-        Session language: "eng", "kin", or another server-supported code.
-    verbose_mode (default: "false")
-        Verbose logging on remote_dialogue.
+    language (default: "" = remote_dialogue_configuration.yaml's)
+        Session language: "eng", "kin", "auto", or another server-supported
+        code. Overrides the configuration file only when given.
+    verbose_mode (default: "" = remote_dialogue_configuration.yaml's)
+        Verbose logging on remote_dialogue ("true"/"false"). Overrides the
+        configuration file only when given.
     attention (default: "false")
         Add overt attention and start conversations on eye contact.
     enable_viz (default: "false")
@@ -79,7 +81,6 @@ from launch.actions import (DeclareLaunchArgument, IncludeLaunchDescription, Log
 from launch.launch_description_sources import PythonLaunchDescriptionSource
 from launch.substitutions import LaunchConfiguration
 from launch_ros.actions import Node
-from launch_ros.parameter_descriptions import ParameterValue
 
 
 ATTENTION_NODES = ['person_detection', 'face_detection', 'overt_attention']
@@ -96,6 +97,17 @@ def _nodes(context):
     behavior_controller_config = os.path.join(
         get_package_share_directory('behavior_controller'), 'config',
         'behavior_controller_configuration.yaml')
+
+    # Only arguments given on the command line override the configuration
+    # file: a default here would silently replace its language (and
+    # verbose_mode) on every launch.
+    overrides = {}
+    language = LaunchConfiguration('language').perform(context).strip()
+    if language:
+        overrides['language'] = language
+    verbose = LaunchConfiguration('verbose_mode').perform(context).strip()
+    if verbose:
+        overrides['verbose_mode'] = verbose.lower() in ('true', '1', 'yes')
 
     actions = []
     if attention:
@@ -115,11 +127,7 @@ def _nodes(context):
             executable='remote_dialogue',
             name='remote_dialogue',
             output='screen',
-            parameters=[remote_dialogue_config, {
-                'language': LaunchConfiguration('language'),
-                'verbose_mode': ParameterValue(
-                    LaunchConfiguration('verbose_mode'), value_type=bool),
-            }],
+            parameters=[remote_dialogue_config, overrides],
         ),
 
         LogInfo(msg='[remote_dialogue_pipeline] Starting behavior_controller '
@@ -160,11 +168,13 @@ def _nodes(context):
 def generate_launch_description():
     return LaunchDescription([
         DeclareLaunchArgument(
-            'language', default_value='eng',
-            description='Voice server session language (eng, kin, amh, swh, fra)'),
+            'language', default_value='',
+            description='Voice server session language (eng, kin, auto, ...); '
+                        'empty = the configuration file\'s'),
         DeclareLaunchArgument(
-            'verbose_mode', default_value='false',
-            description='Enable verbose logging on remote_dialogue'),
+            'verbose_mode', default_value='',
+            description='Verbose logging on remote_dialogue (true/false); '
+                        'empty = the configuration file\'s'),
         DeclareLaunchArgument(
             'attention', default_value='false',
             description='Add overt attention; start conversations on eye contact'),

@@ -136,7 +136,10 @@ class RemoteDialogueNode(LifecycleNode):
         p = self.get_parameter
         self.server_url = os.environ.get(URL_ENV) or p('server_url').value
         self.token = os.environ.get(TOKEN_ENV, '')
-        self.language = p('language').value
+        # requested_language: asked for on every (re)connection ("auto"
+        # included). language: what the server says it is in now.
+        self.requested_language = p('language').value
+        self.language = self.requested_language
         self.output_rate = int(p('output_sample_rate').value)
         self.greet_on_connect = bool(p('greet_on_connect').value)
         self.microphone_topic = p('microphone_topic').value
@@ -293,7 +296,7 @@ class RemoteDialogueNode(LifecycleNode):
     def on_activate(self, state):
         """Connect to the server and start streaming the microphone."""
         self.session = DialogueSession(
-            self.server_url, self.token, language=self.language,
+            self.server_url, self.token, language=self.requested_language,
             output_sample_rate=self.output_rate, greet_on_connect=self.greet_on_connect,
             on_event=self._on_server_event, on_audio=self._on_server_audio,
             on_connection=self._on_connection, logger=self.get_logger(),
@@ -595,13 +598,15 @@ class RemoteDialogueNode(LifecycleNode):
             response.success, response.message = False, 'voice server not connected'
             return response
         self._language_confirmed.clear()
+        self.requested_language = language
         session.set_language_hint(language)
         session.send_json({'type': 'set_language', 'language': language})
         if not self._language_confirmed.wait(self.language_timeout_s):
             response.success = False
             response.message = f'no confirmation within {self.language_timeout_s:.0f} s'
             return response
-        response.success = self.language == language
+        # "auto" is confirmed with the language the server is in now.
+        response.success = language == 'auto' or self.language == language
         response.message = f'language is {self.language}'
         return response
 
@@ -613,6 +618,7 @@ class RemoteDialogueNode(LifecycleNode):
         message = {'type': 'reset', 'greet': bool(request.greet)}
         if request.language.strip():
             message['language'] = request.language.strip()
+            self.requested_language = message['language']
             session.set_language_hint(message['language'])
         session.send_json(message)
         response.success, response.message = True, 'reset sent'
