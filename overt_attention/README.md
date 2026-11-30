@@ -81,7 +81,7 @@ Camera/depth/camera-info topics are resolved from `data/pepper_topics.yaml` base
 |-------|------|-------------|
 | `/face_detection/data` | `dec_interfaces/msg/FaceDetection` | Face detection messages (`overt_attention`) |
 | `/pepper/front/image_raw` | `sensor_msgs/Image` | RGB image from camera (`saliency_node`, `attention_visualization`) |
-| `/naoqi_driver/camera/depth/image_raw` | `sensor_msgs/Image` | Depth image (`saliency_node`, if `use_depth_weighting`) |
+| `/camera/aligned_depth_to_color/image_raw_custom` | `sensor_msgs/Image` | RealSense depth image (`saliency_node`, if `use_depth_weighting`; never with Pepper's camera) |
 | `/pepper/front/camera_info` | `sensor_msgs/CameraInfo` | Camera intrinsics (`attention_visualization`) |
 | `/joint_states` | `sensor_msgs/JointState` | Current head position (`overt_attention`) |
 

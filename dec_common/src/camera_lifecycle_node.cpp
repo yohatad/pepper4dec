@@ -126,14 +126,18 @@ std::pair<std::string, std::string> CameraLifecycleNode::getTopicNames()
     rgb_key = "RealSenseCameraRGB";
     depth_key = "RealSenseCameraDepth";
   } else if (camera_type_ == "pepper") {
+    // RGB only: Pepper's own depth camera is too low quality to use, so
+    // pepper_topics.yaml has no depth entry for it and none is looked up.
     rgb_key = "PepperFrontCamera";
-    depth_key = "PepperDepthCamera";
   } else {
     throw std::invalid_argument("Invalid camera type: " + camera_type_);
   }
 
   auto rgb_topic = extractTopic(rgb_key);
-  auto depth_topic = extractTopic(depth_key);
+  std::optional<std::string> depth_topic = std::string();
+  if (!depth_key.empty()) {
+    depth_topic = extractTopic(depth_key);
+  }
   if (!rgb_topic || !depth_topic) {
     throw std::runtime_error("Failed to extract camera topics");
   }

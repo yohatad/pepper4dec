@@ -75,8 +75,7 @@ struct TopicsConfig
 
   struct
   {
-    std::string pepper;
-    std::string realsense;
+    std::string realsense;   // Pepper's own depth camera is not used
     bool use_compressed = false;
   } depth;
 
@@ -93,11 +92,8 @@ struct TopicsConfig
   } camera_info;
 
   std::string face;
-  std::string audio;
   std::string target_angles;
-  std::string joint_state;
   std::string joint_angles;
-  std::string trajectory;
 };
 
 // Load topics configuration from a YAML file located under a package's share directory.

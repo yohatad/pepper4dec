@@ -208,8 +208,7 @@ text_to_speech/
 ├── config/
 │   └── text_to_speech_configuration.yaml     # ROS2 parameters
 ├── data/
-│   ├── co_speech_gestures.yaml               # keyword gestures, body talk, home pose
-│   └── pepper_topics.yaml                    # topic name overrides
+│   └── co_speech_gestures.yaml               # keyword gestures, body talk, home pose
 ├── launch/
 │   └── text_to_speech.launch.py
 ├── scripts/
