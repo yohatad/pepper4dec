@@ -109,29 +109,36 @@ import signal
 
 import rclpy
 from rclpy.executors import ExternalShutdownException, MultiThreadedExecutor
+from rclpy.signals import SignalHandlerOptions
 
 from .remote_dialogue_implementation import RemoteDialogueNode
 
 
 def main(args=None):
     """Initialize and run the remote dialogue node."""
-    rclpy.init(args=args)
+    # Ctrl+C raises KeyboardInterrupt here instead of going through rclpy's
+    # signal handler, which shuts the context down first: a running turn then
+    # ended with no goal state, and every log line after it failed with
+    # "Failed to publish log message to rosout: publisher's context is invalid".
+    rclpy.init(args=args, signal_handler_options=SignalHandlerOptions.NO)
     node = RemoteDialogueNode()
     node.get_logger().info('remote_dialogue v1.0: startup.')
     executor = MultiThreadedExecutor()
     executor.add_node(node)
     try:
-        executor.spin()
+        # Wake every 0.2 s: Python only sees Ctrl+C between waits.
+        while rclpy.ok():
+            executor.spin_once(timeout_sec=0.2)
     except (KeyboardInterrupt, ExternalShutdownException):
         pass
     finally:
         # A second SIGINT during cleanup would interrupt the thread joins.
         signal.signal(signal.SIGINT, signal.SIG_IGN)
+        node.stop_for_shutdown()
         node._shutdown_runtime()
-        executor.shutdown()
+        executor.shutdown(timeout_sec=1.0)
         node.destroy_node()
-        if rclpy.ok():
-            rclpy.shutdown()
+        rclpy.try_shutdown()
 
 
 if __name__ == '__main__':

@@ -121,6 +121,7 @@ class RemoteDialogueNode(LifecycleNode):
         self.gap_timer = None
         self._last_audio = None
         self._utterance = []   # the open utterance's audio chunks
+        self._shutting_down = False   # Ctrl+C: a running turn aborts
 
     # ── helpers ──────────────────────────────────────────────────────────────
 
@@ -329,6 +330,19 @@ class RemoteDialogueNode(LifecycleNode):
         """Close the session if the node is shut down from any state."""
         self._shutdown_runtime()
         return TransitionCallbackReturn.SUCCESS
+
+    def stop_for_shutdown(self, timeout_s=1.0):
+        """Abort a running turn while the context is still valid (Ctrl+C).
+
+        The turn's thread sees `_shutting_down` within 0.1 s, aborts its goal
+        (so the client gets a result) and returns; wait up to `timeout_s`.
+        """
+        self._shutting_down = True
+        deadline = time.monotonic() + timeout_s
+        with self._lock:
+            self._turn_changed.notify_all()
+            while self._turn is not None and time.monotonic() < deadline:
+                self._turn_changed.wait(0.05)
 
     def _shutdown_runtime(self):
         if self.gap_timer is not None:
@@ -603,7 +617,7 @@ class RemoteDialogueNode(LifecycleNode):
             while not (self.session is not None and self.session.ready):
                 remaining = deadline - time.monotonic()
                 if (remaining <= 0.0 or goal_handle.is_cancel_requested or
-                        not rclpy.ok(context=self.context)):
+                        self._shutting_down or not rclpy.ok(context=self.context)):
                     break
                 self._turn_changed.wait(min(remaining, 0.2))
         session = self.session
@@ -640,8 +654,8 @@ class RemoteDialogueNode(LifecycleNode):
                     outcome = tracker.outcome(now)
                     if outcome is not None:
                         break
-                    if not rclpy.ok(context=self.context):
-                        outcome = (False, 'cancelled')
+                    if self._shutting_down or not rclpy.ok(context=self.context):
+                        outcome = (False, 'shutdown')
                         break
                     if goal_handle.is_cancel_requested:
                         outcome = (False, 'cancelled')
@@ -667,7 +681,7 @@ class RemoteDialogueNode(LifecycleNode):
                    f'reply="{result.assistant_text}"')
         if not rclpy.ok(context=self.context):
             return result
-        if status == 'cancelled':
+        if status == 'cancelled' and goal_handle.is_cancel_requested:
             goal_handle.canceled()
         elif success:
             goal_handle.succeed()
