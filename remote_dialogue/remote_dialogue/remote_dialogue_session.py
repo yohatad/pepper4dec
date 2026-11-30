@@ -122,7 +122,7 @@ class DialogueSession:
     # ── thread-safe senders ──────────────────────────────────────────────────
 
     def send_audio(self, frame):
-        """Queue one microphone frame. Dropped if the socket is not open."""
+        """Queue one binary message (an utterance's WAV). Dropped if the socket is not open."""
         if not self.connected or self._loop is None:
             return False
         self._loop.call_soon_threadsafe(self._enqueue, bytes(frame))

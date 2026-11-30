@@ -2,11 +2,11 @@
 
 RemoteDialogueNode: Pepper's side of the /ws/pepper voice server.
 
-The server does speech recognition, voice activity detection, turn-taking, the
-language model and speech synthesis. This node only moves audio and messages:
+The server does speech recognition, the language model and speech
+synthesis; the audio processing is done here, as speech_event does it:
 
-    /audio ──► one mic channel, 48 kHz → 16 kHz, 20 ms frames ──► server
-               (zeros instead of live audio whenever the gate is closed)
+    /audio ──► front end (4 mics → filtered 16 kHz) ──► gate ──► Silero VAD
+           ──► one WAV per utterance ──► server
     server ──► reply PCM ──► 48 kHz stereo, paced pieces ──► send_audio_buffer
     server ──► state / transcript / language ──► ROS topics
 
@@ -33,6 +33,8 @@ import os
 import threading
 import time
 
+from ament_index_python.packages import get_package_share_directory
+import numpy as np
 import rclpy
 from rclpy.action import ActionServer, CancelResponse, GoalResponse
 from rclpy.callback_groups import MutuallyExclusiveCallbackGroup, ReentrantCallbackGroup
@@ -47,11 +49,12 @@ from naoqi_bridge_msgs.srv import SendAudioBuffer
 from std_msgs.msg import Bool, String
 from std_srvs.srv import SetBool
 
-from .remote_dialogue_audio import (FilteredMicrophoneConverter, FrameChunker,
-                                    MicrophoneConverter, mono_to_robot_stereo)
+from .remote_dialogue_audio import (channel_rms, FilteredMicrophoneConverter,
+                                    MicrophoneConverter, mono_to_robot_stereo, wav_bytes)
 from .remote_dialogue_front_end import BEAMFORMERS, FrontEnd
 from .remote_dialogue_logic import MicrophoneGate, PlaybackScheduler, TurnTracker
 from .remote_dialogue_session import DialogueSession, SUPPORTED_OUTPUT_RATES
+from .remote_dialogue_vad import SileroVad, SpeechSegmenter
 
 TOKEN_ENV = 'REMOTE_DIALOGUE_TOKEN'
 URL_ENV = 'REMOTE_DIALOGUE_URL'
@@ -90,6 +93,16 @@ class RemoteDialogueNode(LifecycleNode):
         # Comma-separated Hz; empty = detect. A string, because an empty list
         # in a Humble parameter file has no type and fails to load.
         self.declare_parameter('hum_frequencies_hz', '')
+        # VAD on the robot, the same as speech_event's (remote_dialogue_vad.py)
+        self.declare_parameter('vad_model_path', '')
+        self.declare_parameter('speech_threshold', 0.7)
+        self.declare_parameter('neg_threshold', 0.35)
+        self.declare_parameter('min_silence_duration_ms', 800)
+        self.declare_parameter('min_speech_duration', 0.3)
+        self.declare_parameter('max_speech_duration_s', 10.0)
+        self.declare_parameter('pre_speech_buffer_ms', 200)
+        self.declare_parameter('intensity_threshold', 0.001)
+        self.declare_parameter('audio_gap_timeout_s', 1.0)
         self.declare_parameter('turn_timeout_s', 90.0)
         self.declare_parameter('language_timeout_s', 5.0)
         self.declare_parameter('reconnect_interval_s', 3.0)
@@ -104,6 +117,10 @@ class RemoteDialogueNode(LifecycleNode):
         self._playback_thread = None
         self._playback_stop = threading.Event()
         self._speaker_missing_warned = False
+        self.segmenter = None
+        self.gap_timer = None
+        self._last_audio = None
+        self._utterance = []   # the open utterance's audio chunks
 
     # ── helpers ──────────────────────────────────────────────────────────────
 
@@ -156,6 +173,25 @@ class RemoteDialogueNode(LifecycleNode):
                 fixed_frequencies=self.hum_fixed)
         if self.front_end_enabled and self.beamformer not in BEAMFORMERS:
             errors.append(f'beamformer={self.beamformer!r} must be one of {BEAMFORMERS}')
+
+        self.vad_model_path = p('vad_model_path').value or os.path.join(
+            get_package_share_directory('remote_dialogue'), 'models', 'silero_vad.onnx')
+        self.speech_threshold = float(p('speech_threshold').value)
+        self.neg_threshold = float(p('neg_threshold').value)
+        self.min_silence_ms = int(p('min_silence_duration_ms').value)
+        self.min_speech_s = float(p('min_speech_duration').value)
+        self.max_speech_s = float(p('max_speech_duration_s').value)
+        self.pre_speech_ms = int(p('pre_speech_buffer_ms').value)
+        self.intensity_threshold = float(p('intensity_threshold').value)
+        self.audio_gap_timeout_s = float(p('audio_gap_timeout_s').value)
+        if not 0.0 <= self.neg_threshold <= self.speech_threshold <= 1.0:
+            errors.append('need 0 <= neg_threshold <= speech_threshold <= 1')
+        if self.min_silence_ms <= 0 or self.max_speech_s <= 0:
+            errors.append('min_silence_duration_ms and max_speech_duration_s must be > 0')
+        for name in ('min_speech_duration', 'pre_speech_buffer_ms', 'intensity_threshold',
+                     'audio_gap_timeout_s'):
+            if float(p(name).value) < 0.0:
+                errors.append(f'{name} must be >= 0')
         if not self.server_url.startswith(('ws://', 'wss://')):
             errors.append(f'server_url must start with ws:// or wss:// (set it or ${URL_ENV})')
         if not self.token:
@@ -182,6 +218,21 @@ class RemoteDialogueNode(LifecycleNode):
             for error in errors:
                 self.get_logger().error(f'Configuration error: {error}')
             return TransitionCallbackReturn.FAILURE
+
+        try:
+            vad = SileroVad(self.vad_model_path)
+        except Exception as e:  # noqa: B902 - any load failure is a configuration error
+            self.get_logger().error(
+                f'Cannot load the Silero VAD model {self.vad_model_path}: {e} '
+                '(scripts/fetch_models.sh puts it in remote_dialogue/models/)')
+            return TransitionCallbackReturn.FAILURE
+        self.segmenter = SpeechSegmenter(
+            vad, self.speech_threshold, self.neg_threshold, self.min_silence_ms,
+            self.min_speech_s, self.max_speech_s, self.pre_speech_ms)
+        self.get_logger().info(
+            f'VAD on the robot: Silero, start >= {self.speech_threshold}, end after '
+            f'{self.min_silence_ms} ms < {self.neg_threshold}, segments '
+            f'{self.min_speech_s}-{self.max_speech_s} s with {self.pre_speech_ms} ms lookback')
 
         self._services_group = ReentrantCallbackGroup()
         self._audio_group = MutuallyExclusiveCallbackGroup()
@@ -224,7 +275,6 @@ class RemoteDialogueNode(LifecycleNode):
             self.converter = single_microphone
             self.get_logger().info(
                 f'Microphone to server: channel {self.microphone_channel} alone (front end off)')
-        self.chunker = FrameChunker()
         self.gate = MicrophoneGate(guard_s=self.mic_guard_s)
         self.scheduler = PlaybackScheduler(self.output_rate, piece_s=self.piece_s,
                                            lead_s=self.lead_s)
@@ -251,6 +301,9 @@ class RemoteDialogueNode(LifecycleNode):
         self.audio_sub = self.create_subscription(
             AudioBuffer, self.microphone_topic, self._audio_cb, 10,
             callback_group=self._audio_group)
+        # Same callback group as the audio, so it never runs alongside it.
+        self.gap_timer = self.create_timer(0.1, self._check_audio_gap,
+                                           callback_group=self._audio_group)
         self.get_logger().info('remote_dialogue activated')
         return super().on_activate(state)
 
@@ -278,6 +331,12 @@ class RemoteDialogueNode(LifecycleNode):
         return TransitionCallbackReturn.SUCCESS
 
     def _shutdown_runtime(self):
+        if self.gap_timer is not None:
+            try:
+                self.destroy_timer(self.gap_timer)
+            except Exception:  # noqa: B902 - the context may already be shut down
+                pass
+            self.gap_timer = None
         if self.audio_sub is not None:
             try:
                 self.destroy_subscription(self.audio_sub)
@@ -335,6 +394,9 @@ class RemoteDialogueNode(LifecycleNode):
                     self.scheduler.mark_reply_complete()
                 if self._turn is not None and self._turn.on_state(state):
                     self._turn_changed.notify_all()
+                if (self._turn is not None and not self._turn.heard and
+                        not self._turn.text_mode):
+                    self.gate.turn_open = True   # dropped without a reply: listen again
         elif kind == 'transcript':
             msg = DialogueTranscript(role=str(event.get('role', '')),
                                      text=str(event.get('text', '')),
@@ -376,14 +438,66 @@ class RemoteDialogueNode(LifecycleNode):
             self.get_logger().error(f'Microphone audio rejected: {e}',
                                     throttle_duration_sec=10.0)
             return
+        self._last_audio = time.monotonic()
         session = self.session
-        if session is None or not session.connected:
-            return
-        now = time.monotonic()
+        connected = session is not None and session.connected
         with self._lock:
-            live = self.gate.is_live(now, self.scheduler.end_time)
-        for frame in self.chunker.push(pcm):
-            session.send_audio(frame if live else bytes(len(frame)))
+            live = connected and self.gate.is_live(self._last_audio, self.scheduler.end_time)
+        if not live:
+            # Not the visitor's turn (or no server): send nothing, drop an open
+            # utterance, and keep no lookback of the robot's own voice.
+            events = self.segmenter.abort()
+            if connected:
+                self._send_events(session, events)
+            return
+        samples = np.frombuffer(pcm, dtype='<i2').astype(np.float32) / 32768.0
+        intense = channel_rms(msg.data, msg.channel_map) >= self.intensity_threshold
+        self._send_events(session, self.segmenter.push(samples, intense))
+
+    def _check_audio_gap(self):
+        """Close an utterance the audio stream stopped in the middle of."""
+        if (self.audio_gap_timeout_s <= 0.0 or self.segmenter is None or
+                not self.segmenter.active or self._last_audio is None):
+            return
+        if time.monotonic() - self._last_audio < self.audio_gap_timeout_s:
+            return
+        self.get_logger().warning('No audio in the middle of an utterance; sending what was heard')
+        events = self.segmenter.finish('audio_gap')
+        session = self.session
+        if session is not None and session.connected:
+            self._send_events(session, events)
+
+    def _send_events(self, session, events):
+        """Act on the segmenter's events: collect an utterance, send it as one WAV."""
+        for kind, value in events:
+            if kind == 'start':
+                self._utterance = [value]
+                self._vlog(f'VAD: speech start ({len(value) / 16000:.2f} s with lookback)')
+                with self._lock:
+                    if self._turn is not None:
+                        self._turn.on_speech_start()
+                        self._turn_changed.notify_all()
+            elif kind == 'audio':
+                self._utterance.append(value)
+            elif kind == 'end':
+                audio = np.concatenate(self._utterance)
+                self._utterance = []
+                session.send_audio(wav_bytes(audio))
+                self._vlog(f'VAD: speech end ({value}); sent {audio.size / 16000:.2f} s as WAV')
+                with self._lock:
+                    if self._turn is not None:
+                        self._turn.on_speech_end()
+                        # One utterance per turn: the microphone stays closed
+                        # until the reply (unless set_listening holds it open).
+                        self.gate.turn_open = False
+                        self._turn_changed.notify_all()
+            elif kind == 'cancel':
+                self._utterance = []
+                self._vlog(f'VAD: utterance dropped ({value}); nothing sent')
+                with self._lock:
+                    if self._turn is not None:
+                        self._turn.on_speech_cancel()
+                        self._turn_changed.notify_all()
 
     # ── speaker (playback thread) ────────────────────────────────────────────
 

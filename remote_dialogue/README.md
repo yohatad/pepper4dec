@@ -6,14 +6,14 @@
   <img src="../images/upanzi-logo.svg" alt="Upanzi Logo" style="width:70%; height:auto;">
 </div>
 
-The **Remote Dialogue Package** connects Pepper to the remote `/ws/pepper` voice server (API v1.1). The server runs speech recognition, voice activity detection, turn-taking, retrieval, the language model and speech synthesis on a GPU server, in several languages (English and Kinyarwanda tested; Amharic, Swahili and French supported). This node only moves audio and messages between the robot and the server, and exposes each conversation turn as a ROS action for the behavior tree.
+The **Remote Dialogue Package** connects Pepper to the remote `/ws/pepper` voice server (API v1.1). The server runs speech recognition, retrieval, the language model and speech synthesis on a GPU server, in several languages (English and Kinyarwanda tested; Amharic, Swahili and French supported). All the audio processing is done on the robot, exactly as speech_event does it for Whisper: the microphones are filtered, the VAD cuts out each utterance, and the server gets one filtered WAV to transcribe directly. The node also plays the spoken replies and exposes each conversation turn as a ROS action for the behavior tree.
 
 It replaces the local `SpeechRecognition → ConversationManager → SpeechWithFeedback` sequence with one `RemoteDialogueTurn`. The local pipeline is untouched and stays available.
 
 ## ✨ Key Features
-- **Follows the API's audio contract**: one channel streamed continuously at 16 kHz mono in 20 ms frames, silence included; no voice detection on the robot
+- **One WAV per utterance**: the server has no VAD. The robot runs speech_event's Silero VAD and segmentation (`remote_dialogue_vad.py`: start at 0.7, end after 800 ms below 0.35, 200 ms lookback, at most 10 s) and sends each utterance as one binary message, a complete WAV file (16 kHz, 16-bit PCM, mono). Nothing is sent between utterances, and an utterance dropped before it ends (too short, or the turn closed) is not sent at all
 - **Filtered speech, the same as speech_event's**: the four microphones go through speech_event's front end (a superdirective beamformer toward where the head looks, and fan and mains hum removal) before the server hears them. `remote_dialogue_front_end.py` is a copy of `speech_event_front_end.py`, so each package stands alone: change both together
-- **Half duplex**: zeros instead of live audio whenever no turn is listening, while the robot speaks, and for 300 ms after
+- **Half duplex**: the microphone is listened to only while a turn is open (one utterance per turn), never while the robot speaks or for 300 ms after
 - **Exact end of playback**: replies are paced to Pepper's speaker in short pieces, and `playback_done` is timed from the samples actually sent
 - **Self-reconnecting session**: reconnects after a drop with `"greet": false`, as the API asks
 - **Language switching**: `set_language` service, confirmed by the server
@@ -39,6 +39,8 @@ python3 -m venv ~/ros2_ws/.venvs/remote_dialogue
 ~/ros2_ws/.venvs/remote_dialogue/bin/pip install -r ~/ros2_ws/src/pepper4dec/remote_dialogue/requirements.txt
 ```
 
+The VAD model, `models/silero_vad.onnx` (git-ignored, MIT; see `MODELS.md`), comes with the other models: `scripts/fetch_models.sh`, then rebuild.
+
 ## 🔧 Configuration
 Parameters are in `config/remote_dialogue_configuration.yaml`. Two settings come from the environment instead:
 
@@ -60,7 +62,12 @@ Parameters are in `config/remote_dialogue_configuration.yaml`. Two settings come
 | `postfilter_enabled` | Noise suppression after the beam (cuts the talker by 4-5 dB) | `false` |
 | `hum_removal_enabled` | High-pass plus notches at the fan and mains lines | `true` |
 | `microphone_channel` | Channel sent with the front end off, or for audio it cannot take: 0 front-left, 2 front-right, 3 rear-left, 5 rear-right | `0` |
-| `mic_guard_s` | Keep sending zeros this long after the robot's speech ends | `0.3` |
+| `mic_guard_s` | Keep the microphone closed this long after the robot's speech ends | `0.3` |
+| `speech_threshold` / `neg_threshold` | VAD: speech starts at this probability / a chunk below this is silence | `0.7` / `0.35` |
+| `min_silence_duration_ms` | Silence that ends an utterance | `800` |
+| `max_speech_duration_s` | Longest utterance | `10.0` |
+| `pre_speech_buffer_ms` | Audio kept from before speech started | `200` |
+| `vad_model_path` | Silero model; empty = this package's `models/silero_vad.onnx` | `""` |
 | `send_audio_buffer_service` | Speaker service | `/naoqi_driver/send_audio_buffer` |
 | `playback_piece_s` | Length of each piece sent to the speaker (max ~0.34 s) | `0.2` |
 | `playback_lead_s` | Send the next piece when Pepper has at most this much left | `0.15` |
@@ -168,11 +175,11 @@ A turn that ends without a reply is aborted with the result filled in, so the be
 ## 🏗️ Architecture
 
 ```
-/audio (48 kHz, 4 mics) ─► front end ─► 16 kHz ─► 20 ms frames ─► gate ─► server
-                           (beamformer, hum removal)
-                                                                      │
-                                                    live only while a turn listens,
-                                                    zeros otherwise and while Pepper speaks
+/audio (48 kHz, 4 mics) ─► front end ─► 16 kHz ─► gate ─► Silero VAD ─► one WAV per utterance ─► server
+                           (beamformer,          │       (speech_event's
+                            hum removal)         │        segmentation)
+                                     open only while a turn listens,
+                                     closed while Pepper speaks
 server ─► reply PCM ─► queue ─► 48 kHz stereo pieces, paced ─► send_audio_buffer
                                     │
                          end of playback = samples sent ─► playback_done
@@ -187,18 +194,21 @@ Three threads: the ROS executor (microphone callback, services, action), the Web
 remote_dialogue/
 ├── config/remote_dialogue_configuration.yaml
 ├── launch/remote_dialogue.launch.py
+├── models/silero_vad.onnx                       # git-ignored: scripts/fetch_models.sh
 ├── scripts/remote_dialogue                      # venv launcher for `ros2 run`
 ├── remote_dialogue/
 │   ├── remote_dialogue_application.py           # entry point, ROS interface docs
 │   ├── remote_dialogue_implementation.py        # lifecycle node
 │   ├── remote_dialogue_session.py               # WebSocket client, reconnects
 │   ├── remote_dialogue_logic.py                 # playback pacing, mic gate, turn outcome
-│   ├── remote_dialogue_audio.py                 # format conversion
+│   ├── remote_dialogue_audio.py                 # format conversion, WAV
+│   ├── remote_dialogue_vad.py                   # Silero VAD, speech_event's segmentation
 │   └── remote_dialogue_front_end.py             # beamformer, hum removal (copy of speech_event's)
 ├── test/
 │   ├── voice_server_stub.py                     # stub of the /ws/pepper server
 │   ├── test_audio.py, test_logic.py             # pure unit tests
 │   ├── test_front_end.py                        # the front end (same tests as speech_event's)
+│   ├── test_vad.py                              # segmentation, chunk by chunk; the Silero model
 │   ├── test_session.py                          # client against the server stub
 │   ├── test_node.py                             # node + driver + Pepper and server stubs
 │   └── test_flake8.py, test_pep257.py
@@ -217,11 +227,13 @@ colcon test-result --verbose
 
 No robot or real server is needed. `test_node.py` exercises the node with a driver and two stubs:
 - **Driver** (`DialogueDriver`): sends `RemoteDialogueTurn` goals, calls `set_language`, `reset` and `set_listening`, and records what the node publishes, as the behavior tree would.
-- **Voice server stub** (`voice_server_stub.py`, `VoiceServerStub`): implements the documented `/ws/pepper` protocol, with an energy detector in place of a real VAD.
+- **Voice server stub** (`voice_server_stub.py`, `VoiceServerStub`): implements the `/ws/pepper` protocol, taking one WAV per utterance.
+- **EnergyVad**, in place of Silero in `test_node.py` (Silero does not take the Pepper stub's sine for speech); `test_vad.py` tests the real model.
 - **Pepper stub** (`PepperStub`, for naoqi_driver): publishes `/audio` at real-time rate, serves `send_audio_buffer`, and echoes its own speaker into its microphones.
 
 `test_session.py` runs the WebSocket client alone against the voice server stub. The tests check that:
-- no live audio reaches the server while a reply plays;
+- no utterance reaches the server while a reply plays, and nothing between turns;
+- each utterance arrives as one 16 kHz mono WAV of the expected length;
 - `playback_done` arrives only after the last sample has played;
 - typed and spoken turns, language changes, resets and reconnects all work.
 

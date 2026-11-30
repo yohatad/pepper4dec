@@ -9,8 +9,11 @@ Stubs, standing in for what the node depends on:
     4 channels, 4096 frames per buffer), serves send_audio_buffer, and echoes
     whatever it is playing back into its own microphones, as the real robot
     does.
-  * VoiceServerStub (/ws/pepper): counts any live audio that reaches it while
-    a reply is playing, so a leak in the microphone gate fails the test.
+  * VoiceServerStub (/ws/pepper): takes one WAV per utterance, and counts any
+    that reach it while a reply is playing, so a leak in the microphone gate
+    fails the test.
+  * EnergyVad, in place of Silero (which does not take a sine for speech):
+    a loud chunk is speech. The real model is tested in test_vad.py.
 """
 
 import threading
@@ -32,6 +35,7 @@ from dec_interfaces.msg import DialogueTranscript
 from dec_interfaces.srv import ResetDialogue, SetDialogueLanguage
 from naoqi_bridge_msgs.msg import AudioBuffer
 from naoqi_bridge_msgs.srv import SendAudioBuffer
+from remote_dialogue import remote_dialogue_implementation
 from remote_dialogue.remote_dialogue_implementation import RemoteDialogueNode
 from std_msgs.msg import Bool, String
 from std_srvs.srv import SetBool
@@ -40,6 +44,24 @@ from voice_server_stub import VoiceServerStub
 RATE = 48000
 BUFFER_FRAMES = 4096
 REPLY_S = 0.6
+
+
+class EnergyVad:
+    """Stand-in for SileroVad: probability 1 for a loud chunk, else 0."""
+
+    def __init__(self, _path):
+        pass
+
+    def reset(self):
+        pass
+
+    def __call__(self, chunk):
+        return 1.0 if float(np.sqrt(np.mean(np.square(chunk)))) > 0.02 else 0.0
+
+
+@pytest.fixture(autouse=True)
+def energy_vad(monkeypatch):
+    monkeypatch.setattr(remote_dialogue_implementation, 'SileroVad', EnergyVad)
 
 
 class DialogueDriver(Node):
@@ -215,16 +237,14 @@ def assert_playback_done_after_audio_ended(pepper, server):
     assert server.playback_done_times[-1] - audio_end < 0.6
 
 
-def test_connects_with_config_and_streams_zeros_between_turns(system):
+def test_connects_with_config_and_sends_nothing_between_turns(system):
     driver, pepper, server = system
     assert server.configs[0] == {'type': 'config', 'language': 'eng',
                                  'output_sample_rate': 48000, 'greet': False}
     assert driver.language == 'eng'
     pepper.visitor_until = time.monotonic() + 1.0   # someone talks, no turn open
-    time.sleep(1.5)
-    assert server.mic_frames > 50                    # stream is continuous...
-    assert server.mic_bytes % 640 == 0               # ...in 20 ms frames
-    assert 'listening' not in driver.states          # ...but it was all zeros
+    time.sleep(2.5)
+    assert server.mic_frames == 0
 
 
 def test_typed_turn_plays_reply_and_reports_it(system):
@@ -247,11 +267,29 @@ def test_spoken_turn_with_echo_never_leaks_robot_voice(system):
     result = run_turn(driver, wait=5.0)
     assert result.success, result.status
     assert result.user_text == 'Tell me about the Digital Experience Center.'
-    assert 'listening' in driver.states and 'thinking' in driver.states
+    assert 'thinking' in driver.states
+    # One WAV: 16 kHz mono 16-bit, the 0.2 s lookback, 0.8 s of speech and
+    # the 0.8 s of silence that ended it.
+    assert len(server.utterances) == 1
+    utterance = server.utterances[0]
+    assert (utterance['rate'], utterance['channels'], utterance['width']) == (16000, 1, 2)
+    assert 1.5 <= utterance['seconds'] <= 2.2, utterance
     assert ('assistant', 'This is the second sentence.') in driver.transcripts
     assert_playback_done_after_audio_ended(pepper, server)
     # Pepper's speaker was echoed into its microphones the whole reply.
     assert server.live_audio_while_speaking == 0
+
+
+def test_utterance_cut_by_a_stopped_audio_stream_is_still_sent(system):
+    driver, pepper, server = system
+    assert driver.turn.wait_for_server(timeout_sec=5.0)
+    send = driver.turn.send_goal_async(RemoteDialogueTurn.Goal(wait=5.0))
+    assert wait_for(send.done) and send.result().accepted
+    pepper.visitor_until = time.monotonic() + 3.0
+    time.sleep(1.0)
+    pepper.stop()                 # the driver dies mid-sentence
+    assert wait_for(lambda: server.utterances, timeout=3.0)
+    assert 0.8 <= server.utterances[0]['seconds'] <= 1.3   # lookback + ~1 s of speech
 
 
 def test_two_turns_in_a_row(system):
@@ -313,7 +351,7 @@ def test_set_listening_opens_the_gate_outside_turns(system):
     assert call(driver.set_listening, SetBool.Request(data=True)).success
     pepper.visitor_until = time.monotonic() + 0.8
     assert wait_for(lambda: server.playback_done_times, timeout=10.0)
-    assert 'listening' in driver.states
+    assert len(server.utterances) == 1
     assert server.live_audio_while_speaking == 0
     assert call(driver.set_listening, SetBool.Request(data=False)).success
 
@@ -360,6 +398,19 @@ def test_configure_fails_without_token(monkeypatch):
     monkeypatch.delenv('REMOTE_DIALOGUE_TOKEN', raising=False)
     monkeypatch.setenv('REMOTE_DIALOGUE_URL', 'ws://127.0.0.1:9/ws/pepper')
     node = RemoteDialogueNode()
+    try:
+        assert node.trigger_configure() == TransitionCallbackReturn.FAILURE
+    finally:
+        node.destroy_node()
+
+
+def test_configure_fails_without_the_vad_model(monkeypatch):
+    from remote_dialogue.remote_dialogue_vad import SileroVad
+    monkeypatch.setattr(remote_dialogue_implementation, 'SileroVad', SileroVad)
+    monkeypatch.setenv('REMOTE_DIALOGUE_TOKEN', 'tok')
+    monkeypatch.setenv('REMOTE_DIALOGUE_URL', 'ws://127.0.0.1:9/ws/pepper')
+    node = RemoteDialogueNode(parameter_overrides=[
+        Parameter('vad_model_path', value='/nonexistent/silero_vad.onnx')])
     try:
         assert node.trigger_configure() == TransitionCallbackReturn.FAILURE
     finally:

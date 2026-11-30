@@ -3,11 +3,11 @@
 import numpy as np
 import pytest
 
-from remote_dialogue.remote_dialogue_audio import (FilteredMicrophoneConverter,
+from remote_dialogue.remote_dialogue_audio import (channel_rms, FilteredMicrophoneConverter,
                                                    FRAME_BYTES, FrameChunker,
                                                    MicrophoneConverter,
                                                    mono_to_robot_stereo, pcm_duration,
-                                                   ROBOT_OUTPUT_RATE)
+                                                   ROBOT_OUTPUT_RATE, wav_bytes)
 from remote_dialogue.remote_dialogue_front_end import FrontEnd
 
 # naoqi_driver's channel_map for Pepper's four microphones
@@ -150,3 +150,21 @@ def test_filtered_converter_falls_back_to_one_microphone_when_it_cannot_filter()
 
     assert sent == MicrophoneConverter(channel=0).convert(data, PEPPER_MAP, rate)
     assert len(sent) == 2 * 16000
+
+
+def test_wav_bytes_is_a_16k_mono_16_bit_file_of_the_samples():
+    import io
+    import wave
+    samples = np.array([0.0, 0.5, -0.5, 1.0, -1.0], dtype=np.float32)
+    with wave.open(io.BytesIO(wav_bytes(samples)), 'rb') as wav:
+        assert (wav.getframerate(), wav.getnchannels(), wav.getsampwidth()) == (16000, 1, 2)
+        pcm = np.frombuffer(wav.readframes(wav.getnframes()), dtype='<i2')
+    assert pcm.tolist() == [0, 16384, -16384, 32767, -32768]
+
+
+def test_channel_rms_measures_the_requested_channel():
+    rate = 48000
+    data = pepper_buffer([sine(1000, 0.1, rate, amplitude=32767 * 0.5),
+                          np.zeros(4800), np.zeros(4800), np.zeros(4800)])
+    assert channel_rms(data, PEPPER_MAP, 0) == pytest.approx(0.5 / np.sqrt(2), rel=1e-3)
+    assert channel_rms(data, PEPPER_MAP, 2) == 0.0

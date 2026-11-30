@@ -5,10 +5,13 @@ Running this module starts RemoteDialogueNode and spins it on a
 multi-threaded executor until shutdown.
 
 The remote_dialogue node connects Pepper to the /ws/pepper voice server
-(PEPPER_API.md, v1.1), which does speech recognition, turn-taking, the
-language model and speech synthesis. The node streams one microphone channel
-to the server at 16 kHz, plays the spoken replies on Pepper's speaker, and
-exposes each conversation turn as an action for the behavior tree.
+(PEPPER_API.md, v1.1), which does speech recognition, the language model
+and speech synthesis. The audio processing is done here, as speech_event does
+it for Whisper: the microphones are filtered (remote_dialogue_front_end), the
+VAD cuts out each utterance (remote_dialogue_vad), and the server gets one
+16 kHz WAV per utterance. The node plays the spoken replies on Pepper's
+speaker and exposes each conversation turn as an action for the behavior
+tree.
 
 Subscribers:
     /audio (naoqi_bridge_msgs/AudioBuffer)
@@ -63,6 +66,15 @@ Parameters (code defaults; overridden by remote_dialogue_configuration.yaml):
     hum_removal_enabled (bool, default: true)
     hum_highpass_hz, hum_max_frequency_hz, hum_min_prominence_db,
     hum_notch_bandwidth_hz, hum_max_lines, hum_frequencies_hz: as speech_event's
+    vad_model_path (string, default: "" = models/silero_vad.onnx)
+    speech_threshold (double, default: 0.7)
+    neg_threshold (double, default: 0.35)
+    min_silence_duration_ms (int, default: 800)
+    min_speech_duration (double, default: 0.3)
+    max_speech_duration_s (double, default: 10.0)
+    pre_speech_buffer_ms (int, default: 200)
+    intensity_threshold (double, default: 0.001)
+    audio_gap_timeout_s (double, default: 1.0)
     send_audio_buffer_service (string, default: "/naoqi_driver/send_audio_buffer")
     playback_piece_s (double, default: 0.2)
     playback_lead_s (double, default: 0.15)

@@ -3,10 +3,11 @@
 Audio format conversion between Pepper and the /ws/pepper voice server.
 
     Pepper /audio          48 kHz, 16-bit, all microphones interleaved
-    server microphone in   16 kHz, 16-bit little-endian, mono, raw PCM:
-                           the front end's filtered speech
+    server microphone in   one WAV file per utterance (wav_bytes): 16 kHz,
+                           16-bit PCM, mono; the front end's filtered speech
                            (FilteredMicrophoneConverter), or one microphone
-                           (MicrophoneConverter) with front_end_enabled false
+                           (MicrophoneConverter) with front_end_enabled false,
+                           cut out by the robot's VAD (remote_dialogue_vad)
     server speech out      16/24/48 kHz (as configured), 16-bit LE, mono
     Pepper speaker         48 kHz, 16-bit, stereo interleaved, at most
                            16384 frames per send_audio_buffer call
@@ -24,7 +25,9 @@ This software is provided 'as-is' for research and educational purposes
 within the DEC project.
 """
 
+import io
 import math
+import wave
 
 import numpy as np
 from scipy.signal import firwin, lfilter, lfilter_zi, resample_poly
@@ -146,6 +149,45 @@ class FrameChunker:
     def clear(self):
         """Drop any partial frame."""
         self._pending.clear()
+
+    def flush(self):
+        """Return the partial frame (possibly empty) and forget it."""
+        rest = bytes(self._pending)
+        self._pending.clear()
+        return rest
+
+
+def wav_bytes(samples, rate=SERVER_INPUT_RATE):
+    """A complete WAV file (RIFF, 16-bit PCM, mono) of float samples (+-1)."""
+    pcm = np.clip(np.round(np.asarray(samples, dtype=np.float64) * 32768.0),
+                  -32768, 32767).astype('<i2').tobytes()
+    out = io.BytesIO()
+    with wave.open(out, 'wb') as wav:
+        wav.setnchannels(1)
+        wav.setsampwidth(2)
+        wav.setframerate(int(rate))
+        wav.writeframes(pcm)
+    return out.getvalue()
+
+
+def channel_rms(data, channel_map, channel=0):
+    """RMS of one AudioBuffer channel, full scale = 1 (speech_event's intensity gate).
+
+    Args:
+        data: interleaved int16 samples
+        channel_map: AudioBuffer.channel_map
+        channel: AudioBuffer CHANNEL_* value (0 = front left; the first
+            channel if it is missing)
+    """
+    channels = len(channel_map)
+    samples = np.asarray(data, dtype=np.int16)
+    if channels == 0 or samples.size < channels:
+        return 0.0
+    channel_map = list(channel_map)
+    index = channel_map.index(channel) if channel in channel_map else 0
+    frames = samples[:samples.size - samples.size % channels].reshape(-1, channels)
+    x = frames[:, index].astype(np.float64) / 32767.0
+    return float(np.sqrt(np.mean(x ** 2)))
 
 
 def mono_to_robot_stereo(pcm, input_rate):

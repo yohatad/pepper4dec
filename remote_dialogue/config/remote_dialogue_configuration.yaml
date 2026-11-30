@@ -27,7 +27,7 @@ remote_dialogue:
     # Microphone
     # =========================================================================
     microphone_topic: "/audio"
-    # Keep sending zeros this long after the robot's own speech ends
+    # Keep the microphone closed this long after the robot's own speech ends
     mic_guard_s: 0.3
 
     # Front end: Pepper's four microphones -> one filtered 16 kHz channel for
@@ -57,6 +57,26 @@ remote_dialogue:
     hum_notch_bandwidth_hz: 4.0           # -3 dB width of each notch
     hum_max_lines: 20
     hum_frequencies_hz: ""                # e.g. "50,100,171,343": notch these, no detection
+    # -------------------------------------------------------------------------
+    # VAD on the robot: the server has none. Each utterance is cut out of the
+    # filtered stream exactly as speech_event cuts it for Whisper (same
+    # Silero model and settings) and sent as one WAV (16 kHz, 16-bit, mono).
+    # -------------------------------------------------------------------------
+    # "" = models/silero_vad.onnx in this package (scripts/fetch_models.sh)
+    vad_model_path: ""
+    speech_threshold: 0.7         # speech starts when the probability reaches this
+    neg_threshold: 0.35           # below this a chunk counts as silence
+    min_silence_duration_ms: 800  # this much silence ends the utterance
+    min_speech_duration: 0.3      # shorter utterances are not sent (s)
+    max_speech_duration_s: 10.0   # an utterance is cut here
+    pre_speech_buffer_ms: 200     # audio kept from before speech started
+    # Audio whose raw front-left RMS is below this skips the VAD (while no
+    # utterance is open); measured before the front end, as in speech_event.
+    intensity_threshold: 0.001
+    # If the audio stops mid-utterance (driver restart, lost link), send what
+    # was heard after this long without a message. 0 = off.
+    audio_gap_timeout_s: 1.0
+
     # front_end_enabled false only: the AudioBuffer channel sent alone
     # (0 front-left, 2 front-right, 3 rear-left, 5 rear-right). Also used
     # when the front end cannot take the audio (not 48 kHz, other channels).

@@ -2,16 +2,18 @@
 
 A stub of the /ws/pepper voice server (PEPPER_API.md, v1.1), for tests.
 
-It follows the documented protocol: token check during the handshake, the
-`config` message within 10 s, `ready`, an optional welcome line, server-side
-turn-taking on the microphone stream (an energy detector instead of a real
-VAD), replies as real-time-paced PCM with `speaking`/`idle` states and one
-`assistant` transcript per sentence, `playback_done`, `reset`,
-`set_language` and `text_input`.
+It follows the protocol: token check during the handshake, the `config`
+message within 10 s, `ready`, an optional welcome line, one utterance per
+binary message as a complete WAV file (16 kHz, 16-bit, mono, cut out by the
+robot's VAD; the server has none), answered with `thinking`, the user
+transcript and a reply, replies as real-time-paced PCM with
+`speaking`/`idle` states and one `assistant` transcript per sentence,
+`playback_done`, `reset`, `set_language` and `text_input`.
 
-It also records what the client did, so tests can check the half-duplex
-rules: `live_audio_while_speaking` counts non-silent microphone frames that
-arrived while a reply was being sent or played.
+It also records what the client did: `utterances` (rate, channels, sample
+width, seconds of each WAV), and, for the half-duplex rules,
+`live_audio_while_speaking`, the utterances that arrived while a reply was
+being sent or played.
 
 Author: Yohannes Tadesse Haile
 Affiliation: Carnegie Mellon University Africa
@@ -26,10 +28,12 @@ within the DEC project.
 
 import asyncio
 import http
+import io
 import json
 import threading
 import time
 import urllib.parse
+import wave
 
 import numpy as np
 from websockets.asyncio.server import serve
@@ -47,23 +51,19 @@ def tone(seconds, rate, freq=440.0, amplitude=8000):
 class VoiceServerStub:
     """Run the voice server stub on a background thread."""
 
-    def __init__(self, token='secret', reply_seconds=0.6, speech_rms=500.0,
-                 end_silence_frames=15, chunk_s=0.04, host='127.0.0.1', port=0):
+    def __init__(self, token='secret', reply_seconds=0.6, chunk_s=0.04,
+                 host='127.0.0.1', port=0):
         """Configure the stub.
 
         Args:
             token: the accepted ?token=
             reply_seconds: length of each spoken reply
-            speech_rms: RMS above which a 20 ms mic frame counts as speech
-            end_silence_frames: quiet frames that end a visitor's turn
             chunk_s: reply audio chunk length (sent at playback speed)
             host: the address to listen on
             port: the port to listen on; 0 picks a free one
         """
         self.token = token
         self.reply_seconds = reply_seconds
-        self.speech_rms = speech_rms
-        self.end_silence_frames = end_silence_frames
         self.chunk_s = chunk_s
         self.host = host
         self.port = port
@@ -73,6 +73,7 @@ class VoiceServerStub:
         self.controls = []
         self.mic_frames = 0
         self.mic_bytes = 0
+        self.utterances = []          # one dict per WAV received
         self.live_audio_while_speaking = 0
         self.playback_done_times = []
         self.reply_end_times = []     # when the last reply byte was sent
@@ -160,10 +161,6 @@ class Session:
         self.turn_id = 0
         self.state = 'idle'
         self.replying = False       # from `speaking` until playback_done (or 1.5 s)
-        self.mic_open = True
-        self.speech_frames = 0
-        self.quiet_frames = 0
-        self.in_speech = False
         self.reply_task = None
         self.reopen_task = None
 
@@ -201,33 +198,22 @@ class Session:
             else:
                 await self.on_control(json.loads(message))
 
-    async def on_mic(self, frame):
+    async def on_mic(self, message):
         server = self.server
         server.mic_frames += 1
-        server.mic_bytes += len(frame)
-        samples = np.frombuffer(frame[:len(frame) - len(frame) % 2], dtype='<i2')
-        rms = float(np.sqrt(np.mean(samples.astype(np.float64) ** 2))) if samples.size else 0.0
-        loud = rms > server.speech_rms
+        server.mic_bytes += len(message)
+        try:
+            with wave.open(io.BytesIO(message), 'rb') as wav:
+                utterance = {'rate': wav.getframerate(), 'channels': wav.getnchannels(),
+                             'width': wav.getsampwidth(),
+                             'seconds': wav.getnframes() / wav.getframerate()}
+        except (wave.Error, EOFError):
+            return   # not a WAV file: nothing to transcribe
+        server.utterances.append(utterance)
         if self.replying:
-            if loud:
-                server.live_audio_while_speaking += 1
+            server.live_audio_while_speaking += 1
             return
-        if not self.mic_open:
-            return
-        if loud:
-            self.speech_frames += 1
-            self.quiet_frames = 0
-            if not self.in_speech and self.speech_frames >= 3:
-                self.in_speech = True
-                await self.send_state('listening')
-        elif self.in_speech:
-            self.quiet_frames += 1
-            if self.quiet_frames >= server.end_silence_frames:
-                self.in_speech = False
-                self.speech_frames = 0
-                await self.answer('Tell me about the Digital Experience Center.')
-        else:
-            self.speech_frames = 0
+        await self.answer('Tell me about the Digital Experience Center.')
 
     async def answer(self, question, typed=False):
         self.turn_id += 1

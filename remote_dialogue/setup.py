@@ -23,5 +23,7 @@ setup(
         (f'share/{pkg}', ['package.xml']),
         (f'share/{pkg}/launch', glob('launch/*.launch.py')),
         (f'share/{pkg}/config', glob('config/*')),
+        # silero_vad.onnx (git-ignored; scripts/fetch_models.sh)
+        (f'share/{pkg}/models', glob('models/*')),
     ],
 )

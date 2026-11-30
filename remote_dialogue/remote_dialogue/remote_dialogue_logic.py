@@ -12,12 +12,12 @@ PlaybackScheduler
     `playback_done` is timed from (see PEPPER_API.md, "Half duplex").
 
 MicrophoneGate
-    Decides, per 20 ms frame, whether live microphone audio or zeros go to
-    the server. The stream itself never stops; muting means sending zeros.
+    Decides, per audio message, whether the microphone is the visitor's: only
+    then does the audio reach the VAD (and an utterance the server).
 
 TurnTracker
-    Follows the server's state and transcript messages through one turn and
-    reports how it ended.
+    Follows one turn, from the robot's VAD (speech start, end, cancel) and the
+    server's state and transcript messages, and reports how it ended.
 
 Author: Yohannes Tadesse Haile
 Affiliation: Carnegie Mellon University Africa
@@ -115,7 +115,7 @@ class PlaybackScheduler:
 
 
 class MicrophoneGate:
-    """Choose live audio or zeros for each microphone frame."""
+    """Decide whether the microphone is the visitor's, message by message."""
 
     def __init__(self, guard_s=0.3):
         """`guard_s`: keep muting this long after the robot's own speech ends."""
@@ -181,6 +181,21 @@ class TurnTracker:
             if not self.user_text:
                 self.heard = False
         return changed
+
+    def on_speech_start(self):
+        """The robot's VAD heard the visitor start speaking."""
+        self.heard = True
+        self.state = 'listening'
+
+    def on_speech_end(self):
+        """The robot sent the whole utterance; the server is working on it."""
+        self.state = 'thinking'
+
+    def on_speech_cancel(self):
+        """The utterance was dropped (too short): keep waiting for speech."""
+        if not self.text_mode and not self.replying and not self.user_text:
+            self.heard = False
+            self.state = 'waiting'
 
     def on_transcript(self, role, text, turn_id):
         """Handle a server `transcript` message."""
