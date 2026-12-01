@@ -55,7 +55,9 @@ front end's beamformer and hum-removal tuning, and the `sound_localization` and
 |-----------|-------------|-------|
 | `microphone_topic` | `naoqi_bridge_msgs/AudioBuffer` input | `/audio` |
 | `device` / `compute_type` | Whisper inference device and precision | `cuda` / `float16` |
-| `language` | ASR language (ISO 639-1) | `en` |
+| `asr_engine` | `whisper` (local) or `elevenlabs` (ElevenLabs Scribe in the cloud, see [ElevenLabs speech-to-text](#️-elevenlabs-speech-to-text)); launch argument `asr_engine:=` overrides it | `whisper` |
+| `elevenlabs_stt_model` | Scribe model: `scribe_v2` (numbers as words) or `scribe_v3` (digits) | `scribe_v2` |
+| `language` | ASR language (ISO 639-1; `elevenlabs` also takes 639-3, and `""`/`auto` to detect it) | `en` |
 | `whisper_model_id` | HuggingFace model ID or local path | `deepdml/faster-whisper-large-v3-turbo-ct2` |
 | `speech_threshold` | VAD probability that starts speech | `0.7` |
 | `min_silence_duration_ms` | Silence that ends a segment (ms) | `800` |
@@ -63,7 +65,34 @@ front end's beamformer and hum-removal tuning, and the `sound_localization` and
 | `front_end_enabled` | Beamform the four microphones and remove hum before VAD (see [Front end](#-front-end)) | `true` |
 | `beamformer` | `none`, `delay_and_sum` or `superdirective` | `superdirective` |
 | `verbose_mode` | Log VAD start/end and Whisper timing for every segment | `false` |
-| `save_utterances_dir` | Save every utterance passed to Whisper (filtered 16 kHz WAV + `.txt` transcript) here; `""` = off | `""` |
+| `transcription_timeout_s` | How long to wait for the transcript once the utterance has ended (s) | `5.0` |
+| `save_utterances_dir` | Save every utterance passed to Whisper or ElevenLabs (filtered 16 kHz WAV + `.txt` transcript) here; `""` = off | `""` |
+
+## ☁️ ElevenLabs speech-to-text
+
+With `asr_engine: "elevenlabs"` (or `asr_engine:=elevenlabs` at launch),
+speech_event still finds each utterance on the robot: the same front end,
+Silero VAD and segmentation. Only the transcription moves: each utterance's
+filtered 16 kHz audio goes to ElevenLabs Scribe as raw 16-bit PCM in one
+request (`speech_event_elevenlabs.py`, standard library only). Whisper is not
+loaded, so the GPU is free.
+
+- Key: `export ELEVENLABS_API_KEY=...` before launching; configure fails
+  without it. The key is never a ROS parameter.
+- Latency: about 2 s per utterance (network round trip), against well under
+  a second for Whisper on the GPU.
+- Languages: 90+, including ones Whisper does badly. On an 8 s Amharic
+  recording, Whisper large-v3-turbo and large-v3 returned nonsense and Scribe
+  transcribed it correctly. With `language: "auto"` (or `""`) Scribe detects
+  the language of every utterance.
+- If the request fails (no network, HTTP error), the error is logged and the
+  /speech_recognition goal returns an empty transcript.
+
+```bash
+export ELEVENLABS_API_KEY=...
+ros2 launch speech_event speech_event.launch.py asr_engine:=elevenlabs
+ros2 launch dec_launch asr_cm_pipeline.launch.py tts:=text_to_speech asr_engine:=elevenlabs
+```
 
 ## 🎚️ Front end
 
@@ -291,6 +320,7 @@ speech_event/
 │   ├── speech_event_application.py           # node entry point, lifecycle node
 │   ├── speech_event_front_end.py             # beamforming + hum removal, before VAD
 │   ├── speech_event_implementation.py        # VAD + Whisper transcription
+│   ├── speech_event_elevenlabs.py            # ElevenLabs Scribe client (asr_engine elevenlabs)
 │   ├── speech_event_localization.py          # SRP-PHAT sound-source localization node
 │   └── speech_event_recorder.py              # standalone audio recorder (debugging)
 ├── tools/
