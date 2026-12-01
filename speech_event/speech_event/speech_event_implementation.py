@@ -4,16 +4,14 @@ Implements SpeechRecognitionNode, a lifecycle node that turns Pepper's four
 microphones into one enhanced 16 kHz channel (the front end in
 speech_event_front_end.py: beamforming toward the head's look direction and
 fan/mains hum removal), runs Silero VAD over it, detects speech segments,
-and transcribes them with Whisper, or with ElevenLabs Scribe in the cloud
-(asr_engine "elevenlabs", speech_event_elevenlabs.py). Results are either
+and transcribes them with Whisper. Results are either
 published to a topic or returned through an ASR action server, depending on
 the `action_server` parameter.
 
 Lifecycle:
     configure  -> read and validate parameters, load the Silero VAD and Whisper
-                  models (or set up the ElevenLabs client), construct the
-                  front end, initialize VAD/speech buffers and action-server
-                  state, create the set_enabled
+                  models, construct the front end, initialize VAD/speech
+                  buffers and action-server state, create the set_enabled
                   service, the optional action server, and the managed
                   publishers
     activate   -> activate the managed publishers and subscribe to the
@@ -58,15 +56,10 @@ from naoqi_bridge_msgs.msg import AudioBuffer
 from faster_whisper import WhisperModel
 from scipy.signal import resample_poly
 from .speech_event_front_end import BEAMFORMERS, FrontEnd
-from .speech_event_elevenlabs import API_KEY_ENV, ElevenLabsScribe
-
-# Speech-to-text backends: whisper = faster-whisper on this machine,
-# elevenlabs = ElevenLabs Scribe (cloud; key in ELEVENLABS_API_KEY).
-ASR_ENGINES = ("whisper", "elevenlabs")
 
 
 def save_utterance(directory, audio, text, rate=16000, when=None):
-    """Write one utterance as it was transcribed: a WAV and its transcript.
+    """Write one utterance as Whisper got it: a WAV and its transcript.
 
     <directory>/utterance_<YYYYmmdd-HHMMSS-mmm>.wav, 16-bit PCM mono at
     `rate` (the float samples rounded once), and a .txt next to it with the
@@ -239,8 +232,6 @@ class SpeechRecognitionNode(LifecycleNode):
         self.declare_parameter("compute_type", "float16")
         self.declare_parameter("language", "en")
         self.declare_parameter("whisper_model_id", "deepdml/faster-whisper-large-v3-turbo-ct2")
-        self.declare_parameter("asr_engine", "whisper")
-        self.declare_parameter("elevenlabs_stt_model", "scribe_v2")
         self.declare_parameter("speech_threshold", 0.7)
         self.declare_parameter("neg_threshold", 0.35)
         self.declare_parameter("min_silence_duration_ms", 300)
@@ -289,8 +280,6 @@ class SpeechRecognitionNode(LifecycleNode):
         self.compute_type = self.get_parameter("compute_type").value
         self.language = self.get_parameter("language").value
         self.whisper_model_id = self.get_parameter("whisper_model_id").value
-        self.asr_engine = str(self.get_parameter("asr_engine").value).strip()
-        self.elevenlabs_stt_model = str(self.get_parameter("elevenlabs_stt_model").value).strip()
         self.speech_threshold = float(self.get_parameter("speech_threshold").value)
         self.neg_threshold = float(self.get_parameter("neg_threshold").value)
         self.min_silence_duration_ms = int(self.get_parameter("min_silence_duration_ms").value)
@@ -363,11 +352,6 @@ class SpeechRecognitionNode(LifecycleNode):
             errors.append("intensity_threshold must be >= 0")
         if self.transcription_timeout_s <= 0:
             errors.append("transcription_timeout_s must be > 0")
-        if self.asr_engine not in ASR_ENGINES:
-            errors.append(f"asr_engine={self.asr_engine!r} must be one of {ASR_ENGINES}")
-        elif self.asr_engine == "elevenlabs" and self.sample_rate != 16000:
-            errors.append(f"sample_rate={self.sample_rate}: ElevenLabs gets 16 kHz PCM; "
-                          "use 16000 with asr_engine elevenlabs")
         if errors:
             for e in errors:
                 self.get_logger().error(f'Parameter error: {e}')
@@ -384,40 +368,28 @@ class SpeechRecognitionNode(LifecycleNode):
             self.get_logger().error(f"Failed to load Silero VAD: {e}")
             return TransitionCallbackReturn.FAILURE
 
-        # ── Speech-to-text: ElevenLabs (cloud) or Whisper (local) ────────────
-        self.whisper = None
-        self.scribe = None
-        if self.asr_engine == "elevenlabs":
-            try:
-                self.scribe = ElevenLabsScribe(
-                    os.environ.get(API_KEY_ENV, ""), model_id=self.elevenlabs_stt_model,
-                    language=self.language, timeout_s=self.transcription_timeout_s)
-            except ValueError as e:
-                self.get_logger().error(f"asr_engine elevenlabs: {e}")
-                return TransitionCallbackReturn.FAILURE
-            self.get_logger().info(
-                f"Speech-to-text: ElevenLabs {self.elevenlabs_stt_model}, language "
-                f"{self.scribe.language or 'auto-detected'} (Whisper not loaded)")
-        else:
-            try:
-                self.get_logger().info(f"Loading Whisper model on device: {self.device}...")
-                self.whisper = WhisperModel(
-                    self.whisper_model_id,
-                    device=self.device,
-                    compute_type=self.compute_type,
-                    num_workers=1,
-                    cpu_threads=4,
-                )
-                if self.device == "cuda":
-                    # WhisperModel() above raises if CUDA was requested and is
-                    # not usable, so reaching here means CTranslate2 is on the
-                    # GPU.
-                    self.get_logger().info("Whisper running on CUDA")
-                self.get_logger().info("Whisper model loaded.")
-                self.warmup_whisper()
-            except Exception as e:
-                self.get_logger().error(f"Failed to load Whisper: {e}")
-                return TransitionCallbackReturn.FAILURE
+        # ── Load Whisper ──────────────────────────────────────────────────────
+        try:
+            self.get_logger().info(f"Loading Whisper model on device: {self.device}...")
+            self.whisper = WhisperModel(
+                self.whisper_model_id,
+                device=self.device,
+                compute_type=self.compute_type,
+                num_workers=1,
+                cpu_threads=4,
+            )
+            if self.device == "cuda":
+                # WhisperModel() above raises if CUDA was requested and is not
+                # usable, so reaching here means CTranslate2 is on the GPU --
+                # the old torch.cuda.is_available() branch below this was
+                # unreachable for that reason. Reporting the device NAME was
+                # the only thing PyTorch was still used for in this package.
+                self.get_logger().info("Whisper running on CUDA")
+            self.get_logger().info("Whisper model loaded.")
+            self.warmup_whisper()
+        except Exception as e:
+            self.get_logger().error(f"Failed to load Whisper: {e}")
+            return TransitionCallbackReturn.FAILURE
 
         # ── Front end ─────────────────────────────────────────────────────────
         self.front_end = None
@@ -548,8 +520,7 @@ class SpeechRecognitionNode(LifecycleNode):
         self.destroy_service(self.set_enabled_service)
         if self.asr_action_server is not None:
             self.asr_action_server.destroy()
-        self.whisper = None
-        self.scribe = None
+        del self.whisper
         del self.silero_model
         self.front_end = None
         self.get_logger().info("SpeechRecognitionNode cleaned up")
@@ -693,8 +664,7 @@ class SpeechRecognitionNode(LifecycleNode):
         # The speaker gets the longest segment possible (max_speech_duration_s,
         # the closing silence, an audio gap, plus a second); the transcript
         # then gets transcription_timeout_s from when the segment ended, so
-        # a long sentence or a cloud engine's round trip does not count
-        # against it.
+        # a long sentence does not count against it.
         transcription_timeout = self.transcription_timeout_s
         transcription_deadline = time.monotonic() + (
             self.max_speech_duration_s + self.min_silence_duration_ms / 1000.0
@@ -1164,33 +1134,29 @@ class SpeechRecognitionNode(LifecycleNode):
                 self.is_transcribing = False
 
     def do_transcribe(self, audio: np.ndarray, duration_s: float) -> str:
-        """Transcribe a speech segment (Whisper or ElevenLabs) and return the text."""
+        """Run Whisper on a speech segment and return the transcript."""
+        self._vlog(f"Running Whisper on {duration_s:.2f}s segment...")
         start_time = time.time()
-        if getattr(self, "scribe", None) is not None:
-            self._vlog(f"Sending {duration_s:.2f}s segment to ElevenLabs...")
-            text, language = self.scribe.transcribe(audio)
-            self._vlog(f"ASR done (ElevenLabs, language {language or '?'}). "
-                       f"elapsed={time.time() - start_time:.3f}s")
-        else:
-            self._vlog(f"Running Whisper on {duration_s:.2f}s segment...")
-            segments, info = self.whisper.transcribe(
-                audio,
-                language=self.language,
-                task="transcribe",
-                beam_size=1,
-                best_of=1,
-                temperature=0.0,
-                vad_filter=False,
-                condition_on_previous_text=False,
-                compression_ratio_threshold=2.4,
-                log_prob_threshold=-1.0,
-                no_speech_threshold=0.6
-            )
 
-            text = " ".join([seg.text.strip() for seg in segments]).strip()
-            elapsed = time.time() - start_time
-            rtf = elapsed / info.duration if info.duration > 0 else 0.0
-            self._vlog(f"ASR done. elapsed={elapsed:.3f}s, RTF={rtf:.3f}")
+        segments, info = self.whisper.transcribe(
+            audio,
+            language=self.language,
+            task="transcribe",
+            beam_size=1,
+            best_of=1,
+            temperature=0.0,
+            vad_filter=False,
+            condition_on_previous_text=False,
+            compression_ratio_threshold=2.4,
+            log_prob_threshold=-1.0,
+            no_speech_threshold=0.6
+        )
+
+        text = " ".join([seg.text.strip() for seg in segments]).strip()
+        elapsed = time.time() - start_time
+        rtf = elapsed / info.duration if info.duration > 0 else 0.0
+
+        self._vlog(f"ASR done. elapsed={elapsed:.3f}s, RTF={rtf:.3f}")
         self.get_logger().info(f"Transcript: '{text}'")
 
         if self.save_utterances_dir:

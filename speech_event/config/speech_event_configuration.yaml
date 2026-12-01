@@ -81,28 +81,11 @@ speech_recognition:
     hum_frequencies_hz: ""                # e.g. "50,100,171,343": notch these, no detection
 
     # -------------------------------------------------------------------------
-    # Speech-to-text engine
-    #   "whisper"    - faster-whisper on this machine (settings below)
-    #   "elevenlabs" - ElevenLabs Scribe in the cloud: each utterance (the same
-    #                  filtered 16 kHz audio Whisper would get) is sent as one
-    #                  request, about 2 s round trip. Needs ELEVENLABS_API_KEY
-    #                  and network access; Whisper is then not loaded. Much
-    #                  better than Whisper on e.g. Amharic.
-    # Override per run with the launch argument asr_engine, e.g.
-    # asr_engine:=elevenlabs.
-    # -------------------------------------------------------------------------
-    asr_engine: "whisper"
-    # scribe_v2 writes numbers as words ("አንድ ሁለት"), scribe_v3 as digits.
-    elevenlabs_stt_model: "scribe_v2"
-
-    # -------------------------------------------------------------------------
-    # Whisper ASR (language is used by both engines)
+    # Whisper ASR
     # -------------------------------------------------------------------------
     device: "cuda"               # PyTorch device: "cuda" or "cpu"
     compute_type: "float16"      # Computation precision: "float16" or "float32"
-    # ISO 639-1 language code: "en", "fr", "am", etc. elevenlabs also takes
-    # 639-3 ("amh"), and "" or "auto" to detect the language per utterance.
-    language: "en"
+    language: "en"               # ISO 639-1 language code: "en", "fr", "es", etc.
     whisper_model_id: "deepdml/faster-whisper-large-v3-turbo-ct2"  # HuggingFace model ID or local path
 
     # -------------------------------------------------------------------------
