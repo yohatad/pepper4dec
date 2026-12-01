@@ -64,6 +64,9 @@ Parameters (code defaults; overridden by speech_event_configuration.yaml):
     hum_notch_bandwidth_hz (double, default: 4.0)
     hum_max_lines (int, default: 20)
     hum_frequencies_hz (string, default: "")
+    save_utterances_dir (string, default: "" = off): save every utterance
+        passed to Whisper there, as utterance_<date-time>.wav (16 kHz,
+        16-bit, mono) with its transcript in a .txt
 
 Lifecycle:
     configure  -> load Silero VAD and Whisper models, create the front end,

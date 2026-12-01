@@ -63,6 +63,7 @@ front end's beamformer and hum-removal tuning, and the `sound_localization` and
 | `front_end_enabled` | Beamform the four microphones and remove hum before VAD (see [Front end](#-front-end)) | `true` |
 | `beamformer` | `none`, `delay_and_sum` or `superdirective` | `superdirective` |
 | `verbose_mode` | Log VAD start/end and Whisper timing for every segment | `false` |
+| `save_utterances_dir` | Save every utterance passed to Whisper (filtered 16 kHz WAV + `.txt` transcript) here; `""` = off | `""` |
 
 ## 🎚️ Front end
 
