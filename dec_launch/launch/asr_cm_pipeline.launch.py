@@ -36,6 +36,10 @@ Launch arguments:
         or "text_to_speech" (the text_to_speech node).
     tts_engine (default: "" = text_to_speech's configured engine)
         tts:=text_to_speech only: elevenlabs_pepper, kokoro_pepper, ...
+    asr_engine (default: "" = speech_event's configured engine)
+        speech_event's speech-to-text: "whisper" (local) or "elevenlabs"
+        (ElevenLabs Scribe in the cloud; finds the language itself when the
+        configured language is "" or "auto").
 
 Configuration:
     Each node is given its package config YAML as parameters (the nodes do
@@ -48,12 +52,14 @@ Prerequisites (start separately before this launch):
     naoqi_driver's own launch leaves audio off. SpeechWithFeedback connects to
     /naoqi_driver/speech_with_feedback, which naoqi_driver serves.
 
-    tts:=text_to_speech with an ElevenLabs engine needs ELEVENLABS_API_KEY.
+    tts:=text_to_speech with an ElevenLabs engine, and asr_engine:=elevenlabs,
+    need ELEVENLABS_API_KEY.
 
 Usage:
     ros2 launch dec_launch asr_cm_pipeline.launch.py
     ros2 launch dec_launch asr_cm_pipeline.launch.py verbose_mode:=true
     ros2 launch dec_launch asr_cm_pipeline.launch.py tts:=text_to_speech
+    ros2 launch dec_launch asr_cm_pipeline.launch.py tts:=text_to_speech asr_engine:=elevenlabs
 
 Each node's ROS interface is documented in its application file.
 
@@ -69,6 +75,9 @@ within the DEC project.
 """
 
 import os
+import tempfile
+
+import yaml
 from launch import LaunchDescription
 from launch.actions import (DeclareLaunchArgument, IncludeLaunchDescription, LogInfo,
                             OpaqueFunction)
@@ -78,6 +87,7 @@ from launch_ros.actions import Node
 from ament_index_python.packages import get_package_share_directory
 
 TTS_CHOICES = ('naoqi', 'text_to_speech')
+ASR_ENGINES = ('whisper', 'elevenlabs')
 
 
 def generate_launch_description():
@@ -126,13 +136,7 @@ def generate_launch_description():
     #    the node running entirely on its code defaults.
     #    It declares no 'verbose_mode' parameter, so that argument is not
     #    passed here.
-    speech_event_node = Node(
-        package='speech_event',
-        executable='speech_event',
-        name='speech_recognition',
-        output='screen',
-        parameters=[speech_event_config],
-    )
+    #    Built in _speech_event_node, for the asr_engine override.
 
     # 2. Conversation manager — package YAML, then the launch overrides
     conversation_manager_node = Node(
@@ -160,14 +164,22 @@ def generate_launch_description():
                     'empty = its configuration\'s'
     )
 
+    declare_asr_engine = DeclareLaunchArgument(
+        'asr_engine',
+        default_value='',
+        description='speech_event\'s speech-to-text: whisper (local) or '
+                    'elevenlabs (cloud; needs ELEVENLABS_API_KEY); empty = its configuration\'s'
+    )
+
     return LaunchDescription([
         declare_collection_name,
         declare_verbose,
         declare_tts,
         declare_tts_engine,
+        declare_asr_engine,
 
         LogInfo(msg='[asr_cm_pipeline] Starting speech_event...'),
-        speech_event_node,
+        OpaqueFunction(function=_speech_event_node, args=[speech_event_config]),
 
         LogInfo(msg='[asr_cm_pipeline] Starting conversation_manager...'),
         conversation_manager_node,
@@ -175,6 +187,29 @@ def generate_launch_description():
         OpaqueFunction(function=_speech_and_behavior,
                        args=[behavior_controller_config]),
     ])
+
+
+def _speech_event_node(context, speech_event_config):
+    # speech_event (node speech_recognition), with the asr_engine override.
+    # A node-named YAML entry beats a parameter dict, so the override goes in
+    # a second YAML, as speech_event.launch.py does it.
+    parameters = [speech_event_config]
+    engine = LaunchConfiguration('asr_engine').perform(context).strip()
+    if engine:
+        if engine not in ASR_ENGINES:
+            raise RuntimeError('asr_engine must be one of %s, not %r' % (ASR_ENGINES, engine))
+        with tempfile.NamedTemporaryFile(
+                'w', prefix='speech_recognition_', suffix='.yaml', delete=False) as f:
+            yaml.safe_dump(
+                {'speech_recognition': {'ros__parameters': {'asr_engine': engine}}}, f)
+        parameters.append(f.name)
+    return [Node(
+        package='speech_event',
+        executable='speech_event',
+        name='speech_recognition',
+        output='screen',
+        parameters=parameters,
+    )]
 
 
 def _speech_and_behavior(context, behavior_controller_config):

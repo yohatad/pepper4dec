@@ -81,11 +81,28 @@ speech_recognition:
     hum_frequencies_hz: ""                # e.g. "50,100,171,343": notch these, no detection
 
     # -------------------------------------------------------------------------
-    # Whisper ASR
+    # Speech-to-text engine
+    #   "whisper"    - faster-whisper on this machine (settings below)
+    #   "elevenlabs" - ElevenLabs Scribe in the cloud: each utterance (the same
+    #                  filtered 16 kHz audio Whisper would get) is sent as one
+    #                  request, about 2 s round trip. Needs ELEVENLABS_API_KEY
+    #                  and network access; Whisper is then not loaded. Much
+    #                  better than Whisper on e.g. Amharic.
+    # Override per run with the launch argument asr_engine, e.g.
+    # asr_engine:=elevenlabs.
+    # -------------------------------------------------------------------------
+    asr_engine: "whisper"
+    # scribe_v2 writes numbers as words ("አንድ ሁለት"), scribe_v3 as digits.
+    elevenlabs_stt_model: "scribe_v2"
+
+    # -------------------------------------------------------------------------
+    # Whisper ASR (language is used by both engines)
     # -------------------------------------------------------------------------
     device: "cuda"               # PyTorch device: "cuda" or "cpu"
     compute_type: "float16"      # Computation precision: "float16" or "float32"
-    language: "en"               # ISO 639-1 language code: "en", "fr", "es", etc.
+    # ISO 639-1 language code: "en", "fr", "am", etc. elevenlabs also takes
+    # 639-3 ("amh"), and "" or "auto" to detect the language per utterance.
+    language: "en"
     whisper_model_id: "deepdml/faster-whisper-large-v3-turbo-ct2"  # HuggingFace model ID or local path
 
     # -------------------------------------------------------------------------
@@ -100,7 +117,7 @@ speech_recognition:
     min_speech_duration: 0.3     # Minimum segment duration to submit for transcription (seconds)
     max_speech_duration_s: 10.0  # Hard limit on speech segment length (seconds)
     pre_speech_buffer_ms: 200    # Lookback audio prepended before speech onset (ms)
-    transcription_timeout_s: 5.0  # Max time to wait for Whisper to finish transcribing a segment (seconds)
+    transcription_timeout_s: 5.0  # Max time for the transcript once the utterance has ended (seconds)
     # If the audio stream stops mid-sentence (driver restart, lost link, end
     # of a bag), the sentence is transcribed after this long without a
     # message instead of waiting for a silence that never comes, and audio
