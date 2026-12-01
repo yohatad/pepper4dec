@@ -8,7 +8,9 @@ Audio format conversion between Pepper and the /ws/pepper voice server.
                            filtered speech
                            (FilteredMicrophoneConverter), or one microphone
                            (MicrophoneConverter) with front_end_enabled false,
-                           cut out by the robot's VAD (remote_dialogue_vad)
+                           cut out by the robot's VAD (remote_dialogue_vad),
+                           which runs on the float audio before the rounding
+                           to 16 bits, as speech_event's does
     server speech out      16/24/48 kHz (as configured), 16-bit LE, mono
     Pepper speaker         48 kHz, 16-bit, stereo interleaved, at most
                            16384 frames per send_audio_buffer call
@@ -38,12 +40,19 @@ ROBOT_MAX_FRAMES = 16384
 FRAME_BYTES = 640  # 20 ms at 16 kHz, 16-bit mono: the API's suggested chunk
 
 
-class MicrophoneConverter:
-    """Turn naoqi AudioBuffer contents into 16 kHz mono int16 bytes.
+def to_pcm16(audio):
+    """Float audio (full scale +-1) as int16 little-endian bytes, the server's format."""
+    return np.clip(np.round(np.asarray(audio, dtype=np.float64) * 32768.0),
+                   -32768, 32767).astype('<i2').tobytes()
 
-    Decimation is stateful (one FIR filter carried across calls), so
-    consecutive buffers join without the edge clicks a per-buffer resample
-    would add.
+
+class MicrophoneConverter:
+    """One channel of naoqi AudioBuffer contents as 16 kHz mono audio.
+
+    samples() gives float audio for the VAD, convert() the int16 bytes the
+    server takes; call one or the other for each buffer, not both. Decimation
+    is stateful (one FIR filter carried across calls), so consecutive buffers
+    join without the edge clicks a per-buffer resample would add.
     """
 
     def __init__(self, channel=0, output_rate=SERVER_INPUT_RATE):
@@ -72,21 +81,12 @@ class MicrophoneConverter:
         self._taps = firwin(97, 0.45 * self.output_rate, fs=input_rate)
         self._zi = lfilter_zi(self._taps, 1.0) * 0.0
 
-    def convert(self, data, channel_map, frequency):
-        """Return one channel of an AudioBuffer as 16 kHz int16 little-endian bytes.
-
-        Args:
-            data: interleaved int16 samples (sequence or array)
-            channel_map: AudioBuffer.channel_map (one entry per channel)
-            frequency: AudioBuffer.frequency in Hz
-
-        Returns:
-            bytes, possibly empty.
-        """
+    def _decimate(self, data, channel_map, frequency):
+        """The channel at 16 kHz, float64 in int16 units, unrounded; None if no audio."""
         channels = len(channel_map)
         samples = np.asarray(data, dtype=np.int16)
         if channels == 0 or samples.size < channels:
-            return b''
+            return None
         frequency = int(frequency)
         if frequency != self._input_rate:
             self._setup(frequency)
@@ -102,17 +102,43 @@ class MicrophoneConverter:
             start = (-self._phase) % self._factor
             mono = filtered[start::self._factor]
             self._phase = (self._phase + filtered.size) % self._factor
+        return mono
 
+    def samples(self, data, channel_map, frequency):
+        """Return one channel of an AudioBuffer as 16 kHz float32, full scale +-1.
+
+        Args:
+            data: interleaved int16 samples (sequence or array)
+            channel_map: AudioBuffer.channel_map (one entry per channel)
+            frequency: AudioBuffer.frequency in Hz
+
+        Returns:
+            np.ndarray of float32, possibly empty. Not rounded to 16 bits.
+        """
+        mono = self._decimate(data, channel_map, frequency)
+        if mono is None:
+            return np.zeros(0, dtype=np.float32)
+        return (mono / 32768.0).astype(np.float32)
+
+    def convert(self, data, channel_map, frequency):
+        """Return one channel of an AudioBuffer as 16 kHz int16 little-endian bytes.
+
+        Same arguments as samples(); returns bytes, possibly empty.
+        """
+        mono = self._decimate(data, channel_map, frequency)
+        if mono is None:
+            return b''
         return np.clip(np.round(mono), -32768, 32767).astype('<i2').tobytes()
 
 
 class FilteredMicrophoneConverter:
-    """The front end's filtered 16 kHz speech as int16 bytes for the server.
+    """The front end's filtered 16 kHz speech, as float for the VAD or int16 for the server.
 
     `front_end` is a remote_dialogue_front_end.FrontEnd (beamformer, hum
     removal, optional post-filter; float32 mono at 16 kHz, +-1). Audio it
     cannot take (not 48 kHz, or not the four head microphones) goes through
-    `fallback`, a MicrophoneConverter, so the stream never stops.
+    `fallback`, a MicrophoneConverter, so the stream never stops. As with
+    MicrophoneConverter, call samples() or convert() for each buffer, not both.
     """
 
     def __init__(self, front_end, fallback):
@@ -120,12 +146,24 @@ class FilteredMicrophoneConverter:
         self.front_end = front_end
         self.fallback = fallback
 
+    def samples(self, data, channel_map, frequency):
+        """Return one AudioBuffer as the front end's float32 output, not rounded.
+
+        This is what speech_event's VAD and Whisper take, so remote_dialogue's
+        VAD makes the same speech decisions; rounding to 16 bits first moves
+        probabilities near the threshold and with them the utterance's ends.
+        """
+        out = self.front_end.process(data, channel_map, int(frequency))
+        if out is None:
+            return self.fallback.samples(data, channel_map, frequency)
+        return np.asarray(out, dtype=np.float32)
+
     def convert(self, data, channel_map, frequency):
         """Return one AudioBuffer as filtered 16 kHz int16 little-endian bytes."""
         out = self.front_end.process(data, channel_map, int(frequency))
         if out is None:
             return self.fallback.convert(data, channel_map, frequency)
-        return np.clip(np.round(out * 32768.0), -32768, 32767).astype('<i2').tobytes()
+        return to_pcm16(out)
 
 
 class FrameChunker:

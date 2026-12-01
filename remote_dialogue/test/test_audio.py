@@ -7,7 +7,7 @@ from remote_dialogue.remote_dialogue_audio import (channel_rms, FilteredMicropho
                                                    FRAME_BYTES, FrameChunker,
                                                    MicrophoneConverter,
                                                    mono_to_robot_stereo, pcm_duration,
-                                                   ROBOT_OUTPUT_RATE)
+                                                   ROBOT_OUTPUT_RATE, to_pcm16)
 from remote_dialogue.remote_dialogue_front_end import FrontEnd
 
 # naoqi_driver's channel_map for Pepper's four microphones
@@ -150,6 +150,46 @@ def test_filtered_converter_falls_back_to_one_microphone_when_it_cannot_filter()
 
     assert sent == MicrophoneConverter(channel=0).convert(data, PEPPER_MAP, rate)
     assert len(sent) == 2 * 16000
+
+
+def test_filtered_converter_gives_the_vad_the_front_end_output_unrounded():
+    # What the VAD sees must be the front end's float output, as in
+    # speech_event; to_pcm16 of it is exactly what convert() would send.
+    rate = 48000
+    rng = np.random.default_rng(1)
+    data = pepper_buffer([sine(700, 1.0, rate, amplitude=300) + 50 * rng.standard_normal(rate)
+                          for _ in range(4)])
+    reference = FrontEnd('superdirective', hum={})
+    for_vad, for_server = filtered_converter(), filtered_converter()
+
+    off_grid = 0
+    for start in range(0, data.size - 4 * 4096 + 1, 4 * 4096):
+        chunk = data[start:start + 4 * 4096]
+        samples = for_vad.samples(chunk, PEPPER_MAP, rate)
+        assert samples.dtype == np.float32
+        assert np.array_equal(samples, reference.process(chunk, PEPPER_MAP, rate))
+        assert to_pcm16(samples) == for_server.convert(chunk, PEPPER_MAP, rate)
+        off_grid += np.count_nonzero(samples * 32768.0 != np.round(samples * 32768.0))
+    assert off_grid > 0   # not already rounded to 16 bits
+
+
+def test_microphone_converter_samples_round_to_what_convert_sends():
+    rate = 48000
+    data = pepper_buffer([sine(1000, 0.5, rate)] + [sine(3000, 0.5, rate)] * 3)
+
+    samples = MicrophoneConverter(channel=0).samples(data, PEPPER_MAP, rate)
+    sent = MicrophoneConverter(channel=0).convert(data, PEPPER_MAP, rate)
+
+    assert samples.dtype == np.float32 and samples.size == 8000
+    assert to_pcm16(samples) == sent
+    assert MicrophoneConverter().samples([], PEPPER_MAP, rate).size == 0
+    assert filtered_converter().samples(data, PEPPER_MAP, 32000).dtype == np.float32
+
+
+def test_to_pcm16_rounds_and_clips():
+    pcm = np.frombuffer(to_pcm16(np.array([0.0, 0.5 / 32768, -1.0, 2.0, -2.0, 1.4 / 32768])),
+                        dtype='<i2')
+    assert pcm.tolist() == [0, 0, -32768, 32767, -32768, 1]
 
 
 def test_channel_rms_measures_the_requested_channel():

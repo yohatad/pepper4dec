@@ -28,8 +28,15 @@ The segment's duration, compared with min_speech_s, includes the lookback
 and the closing silence, as in speech_event.
 
 The lookback holds only audio from before the chunk that started speech, in
-order. (speech_event's ring buffer is filled with a whole message before the
-VAD runs on it, so its lookback can repeat the start of the speech.)
+order, as speech_event's does. One difference: it is emptied when speech
+starts, while speech_event's keeps filling during speech, so an utterance
+that starts within pre_speech_ms of the previous one's end has a shorter
+lookback here.
+
+Push the front end's float output, as remote_dialogue_implementation does,
+not audio already rounded to 16 bits: on the same float audio the segments
+equal speech_event's sample for sample, while rounding first moves
+probabilities near the thresholds and with them the utterance's ends.
 
 No ROS dependency, so it is unit-tested directly.
 

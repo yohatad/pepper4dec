@@ -50,7 +50,7 @@ from std_msgs.msg import Bool, String
 from std_srvs.srv import SetBool
 
 from .remote_dialogue_audio import (channel_rms, FilteredMicrophoneConverter, FRAME_BYTES,
-                                    MicrophoneConverter, mono_to_robot_stereo)
+                                    MicrophoneConverter, mono_to_robot_stereo, to_pcm16)
 from .remote_dialogue_front_end import BEAMFORMERS, FrontEnd
 from .remote_dialogue_logic import MicrophoneGate, PlaybackScheduler, TurnTracker
 from .remote_dialogue_session import DialogueSession, SUPPORTED_OUTPUT_RATES
@@ -454,7 +454,10 @@ class RemoteDialogueNode(LifecycleNode):
         # Convert every message, connected or not: the front end's filters and
         # its hum-line detector (8 s of history) stay current for the next turn.
         try:
-            pcm = self.converter.convert(msg.data, msg.channel_map, msg.frequency)
+            # Float, not rounded to 16 bits: the VAD gets what speech_event's
+            # gets, so the two cut utterances at the same samples. Rounding
+            # happens once, when an utterance is sent (_send_utterance).
+            samples = self.converter.samples(msg.data, msg.channel_map, msg.frequency)
         except ValueError as e:
             self.get_logger().error(f'Microphone audio rejected: {e}',
                                     throttle_duration_sec=10.0)
@@ -471,7 +474,6 @@ class RemoteDialogueNode(LifecycleNode):
             if connected:
                 self._send_events(session, events)
             return
-        samples = np.frombuffer(pcm, dtype='<i2').astype(np.float32) / 32768.0
         intense = channel_rms(msg.data, msg.channel_map) >= self.intensity_threshold
         self._send_events(session, self.segmenter.push(samples, intense))
 
@@ -496,7 +498,7 @@ class RemoteDialogueNode(LifecycleNode):
         trailing `end_silence_s` of zeros lets its end-of-speech detection
         close the utterance.
         """
-        pcm = np.clip(np.round(audio * 32768.0), -32768, 32767).astype('<i2').tobytes()
+        pcm = to_pcm16(audio)
         pcm += bytes(2 * int(round(self.end_silence_s * 16000)))
         for i in range(0, len(pcm), FRAME_BYTES):
             session.send_audio(pcm[i:i + FRAME_BYTES])
