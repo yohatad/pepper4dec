@@ -994,6 +994,61 @@ TEST_F(ScenarioTest, AsrPipelineSaysGoodbyeOnStop) {
     (Events{"recognize", "ask stop talking", "say Okay, goodbye!", "recognize"})) << eventLog();
 }
 
+// asr_cm_text_to_speech_pipeline.xml: the same pipeline, spoken by the
+// text_to_speech node (the world logs a /text_to_speech goal as "say ...").
+TEST_F(ScenarioTest, TextToSpeechPipelineSpeaksTheAnswerThroughTextToSpeech) {
+  startWorld("what is this robot", 2);
+  auto tree = treeFromFile(dataPath("asr_cm_text_to_speech_pipeline.xml"));
+
+  runUntil(tree, [this]() {return events("recognize").size() >= 3;});
+  EXPECT_EQ(
+    firstEvents(7),
+    (Events{"recognize", "ask what is this robot", "say Answer to: what is this robot",
+      "recognize", "ask what is this robot", "say Answer to: what is this robot",
+      "recognize"})) << eventLog();
+}
+
+TEST_F(ScenarioTest, TextToSpeechPipelinePromptsWhenNothingWasHeard) {
+  startWorld("", 1);
+  auto tree = treeFromFile(dataPath("asr_cm_text_to_speech_pipeline.xml"));
+
+  runUntil(tree, [this]() {return events("recognize").size() >= 2;});
+  EXPECT_EQ(firstEvents(3), (Events{"recognize", "say Any questions?", "recognize"}))
+    << eventLog();
+}
+
+TEST_F(ScenarioTest, TextToSpeechPipelineRoutesYes) {
+  startWorld("yes", 1);
+  auto tree = treeFromFile(dataPath("asr_cm_text_to_speech_pipeline.xml"));
+
+  runUntil(tree, [this]() {return events("recognize").size() >= 2;});
+  EXPECT_EQ(
+    firstEvents(4),
+    (Events{"recognize", "ask yes", "say Sure, what would you like to know?",
+      "recognize"})) << eventLog();
+}
+
+TEST_F(ScenarioTest, TextToSpeechPipelineRoutesNo) {
+  startWorld("no thanks", 1);
+  auto tree = treeFromFile(dataPath("asr_cm_text_to_speech_pipeline.xml"));
+
+  runUntil(tree, [this]() {return events("recognize").size() >= 2;});
+  EXPECT_EQ(
+    firstEvents(4),
+    (Events{"recognize", "ask no thanks", "say Okay. If you think of a question, just ask.",
+      "recognize"})) << eventLog();
+}
+
+TEST_F(ScenarioTest, TextToSpeechPipelineRoutesStop) {
+  startWorld("stop talking", 1);
+  auto tree = treeFromFile(dataPath("asr_cm_text_to_speech_pipeline.xml"));
+
+  runUntil(tree, [this]() {return events("recognize").size() >= 2;});
+  EXPECT_EQ(
+    firstEvents(4),
+    (Events{"recognize", "ask stop talking", "say Okay, goodbye!", "recognize"})) << eventLog();
+}
+
 TEST_F(ScenarioTest, ListenPipelineMutesTheMicWhileTheRobotSpeaks) {
   startWorld("tell me about the lab", 2);
   auto tree = treeFromFile(dataPath("listen_cm_tts_pipeline.xml"));
