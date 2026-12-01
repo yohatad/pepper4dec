@@ -19,6 +19,11 @@ speech_recognition:
   ros__parameters:
     # Log VAD start/end and Whisper timing for every segment.
     verbose_mode: false
+    # Save every utterance passed to Whisper here, exactly as it got it:
+    # utterance_<date-time>.wav (16 kHz, 16-bit, mono, filtered) and a .txt
+    # with its transcript. "" = off; "~" is expanded.
+    # e.g. "~/.ros/speech_event/utterances"
+    save_utterances_dir: ""
 
     # -------------------------------------------------------------------------
     # Audio Input

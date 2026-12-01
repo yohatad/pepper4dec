@@ -35,6 +35,8 @@ within the DEC project.
 
 import math
 import time
+import wave
+from datetime import datetime
 import numpy as np
 import os
 import onnxruntime
@@ -54,6 +56,28 @@ from naoqi_bridge_msgs.msg import AudioBuffer
 from faster_whisper import WhisperModel
 from scipy.signal import resample_poly
 from .speech_event_front_end import BEAMFORMERS, FrontEnd
+
+
+def save_utterance(directory, audio, text, rate=16000, when=None):
+    """Write one utterance as Whisper got it: a WAV and its transcript.
+
+    <directory>/utterance_<YYYYmmdd-HHMMSS-mmm>.wav, 16-bit PCM mono at
+    `rate` (the float samples rounded once), and a .txt next to it with the
+    transcript. Returns the WAV path.
+    """
+    when = when or datetime.now()
+    stem = os.path.join(directory, when.strftime("utterance_%Y%m%d-%H%M%S-") +
+                        f"{when.microsecond // 1000:03d}")
+    pcm = np.clip(np.round(np.asarray(audio, dtype=np.float64) * 32768.0),
+                  -32768, 32767).astype("<i2")
+    with wave.open(stem + ".wav", "wb") as wav:
+        wav.setnchannels(1)
+        wav.setsampwidth(2)
+        wav.setframerate(int(rate))
+        wav.writeframes(pcm.tobytes())
+    with open(stem + ".txt", "w", encoding="utf-8") as f:
+        f.write(text + "\n")
+    return stem + ".wav"
 
 
 class OnnxWrapper():
@@ -220,6 +244,9 @@ class SpeechRecognitionNode(LifecycleNode):
         self.declare_parameter("microphone_topic", "/audio")
         self.declare_parameter("action_server", True)
         self.declare_parameter("verbose_mode", False)
+        # Save every utterance passed to Whisper (16 kHz WAV + transcript)
+        # in this directory; "" = off.
+        self.declare_parameter("save_utterances_dir", "")
         self.declare_parameter("vad_always_active", False)
         # Front end (speech_event_front_end.py). false = the front-left
         # microphone resampled per message, exactly as before it existed.
@@ -265,6 +292,18 @@ class SpeechRecognitionNode(LifecycleNode):
         self.microphone_topic = self.get_parameter("microphone_topic").value
         self.action_server_enabled = bool(self.get_parameter("action_server").value)
         self.verbose_mode = bool(self.get_parameter("verbose_mode").value)
+        self.save_utterances_dir = os.path.expanduser(
+            str(self.get_parameter("save_utterances_dir").value).strip())
+        if self.save_utterances_dir:
+            try:
+                os.makedirs(self.save_utterances_dir, exist_ok=True)
+                self.get_logger().info(
+                    f"Saving every utterance passed to Whisper in {self.save_utterances_dir}")
+            except OSError as e:
+                self.get_logger().error(
+                    f"Cannot create save_utterances_dir {self.save_utterances_dir}: {e}; "
+                    "utterances are not saved")
+                self.save_utterances_dir = ""
         self.vad_always_active = bool(self.get_parameter("vad_always_active").value)
         p = self.get_parameter
         self.front_end_enabled = bool(p("front_end_enabled").value)
@@ -1097,6 +1136,13 @@ class SpeechRecognitionNode(LifecycleNode):
 
         self._vlog(f"ASR done. elapsed={elapsed:.3f}s, RTF={rtf:.3f}")
         self.get_logger().info(f"Transcript: '{text}'")
+
+        if self.save_utterances_dir:
+            try:
+                path = save_utterance(self.save_utterances_dir, audio, text, self.sample_rate)
+                self._vlog(f"Saved utterance: {path}")
+            except OSError as e:
+                self.get_logger().warning(f"Could not save the utterance: {e}")
 
         return text
 
