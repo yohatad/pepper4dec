@@ -1,0 +1,63 @@
+<?xml version="1.0"?>
+<!--
+  asr_cm_text_to_speech_pipeline.xml
+  ASR → Conversation Manager → TTS (the text_to_speech node)  (testing pipeline)
+
+  asr_cm_tts_pipeline.xml with the reply spoken by the text_to_speech node
+  (/text_to_speech: ElevenLabs or Kokoro, set by its engine) instead of
+  Pepper's own NAOqi voice (SpeechWithFeedback). For languages NAOqi cannot
+  speak, e.g. Amharic: conversation_manager answers in the visitor's
+  language, and ElevenLabs eleven_v4 speaks it. text_to_speech removes the
+  NAOqi prosody tags the LLM puts in its answer.
+
+  Started by: ros2 launch dec_launch asr_cm_pipeline.launch.py tts:=text_to_speech
+
+    1. SpeechRecognition    – listen for up to 20 s
+    2. ConversationManager  – RAG + LLM; writes {llm_response} and {intent}
+    3. Route on {intent}, then TTS:
+         AFFIRMATIVE -> "Sure, what would you like to know?", then listen again
+         NEGATIVE    -> "Okay. If you think of a question, just ask."
+         STOP        -> "Okay, goodbye!" (the response is empty for STOP)
+         otherwise   -> speak {llm_response}
+       A yes or a no comes back as the bare word "yes"/"no", meant for the
+       tree to decide on, not to be spoken. The fixed lines are English.
+-->
+<root BTCPP_format="4">
+
+  <BehaviorTree ID="asr_cm_text_to_speech_pipeline">
+    <Repeat num_cycles="-1">
+      <Sequence>
+        <Fallback>
+
+          <!-- Happy path: speech heard → LLM responds → robot speaks -->
+          <Sequence>
+            <SpeechRecognition
+              wait="20.0"
+              transcription="{user_speech}"
+              status="{asr_status}"/>
+
+            <ConversationManager
+              prompt="{user_speech}"
+              response="{llm_response}"
+              intent="{intent}"
+              confidence="{confidence}"
+              status="{cm_status}"/>
+
+            <Switch3 variable="{intent}"
+                     case_1="AFFIRMATIVE" case_2="NEGATIVE" case_3="STOP">
+              <TTS text="Sure, what would you like to know?"/>
+              <TTS text="Okay. If you think of a question, just ask."/>
+              <TTS text="Okay, goodbye!"/>
+              <TTS text="{llm_response}"/>
+            </Switch3>
+          </Sequence>
+
+          <!-- Fallback: no speech heard → prompt and retry -->
+          <TTS text="Any questions?"/>
+
+        </Fallback>
+      </Sequence>
+    </Repeat>
+  </BehaviorTree>
+
+</root>
