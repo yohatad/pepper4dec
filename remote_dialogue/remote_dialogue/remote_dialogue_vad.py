@@ -27,11 +27,12 @@ is below the intensity gate skips the VAD (it still goes into the lookback).
 The segment's duration, compared with min_speech_s, includes the lookback
 and the closing silence, as in speech_event.
 
-The lookback holds only audio from before the chunk that started speech, in
-order, as speech_event's does. One difference: it is emptied when speech
-starts, while speech_event's keeps filling during speech, so an utterance
-that starts within pre_speech_ms of the previous one's end has a shorter
-lookback here.
+The lookback is speech_event's pre-speech ring: the last pre_speech_ms of
+audio from before the chunk that started speech, in order. Every chunk goes
+into it after the VAD has seen it, in every state, and starting speech does
+not empty it, so an utterance that starts soon after the previous one ended
+begins with that one's last audio, as in speech_event. It is emptied only
+when the stream breaks (finish) or the microphone gate closes (reset/abort).
 
 Push the front end's float output, as remote_dialogue_implementation does,
 not audio already rounded to 16 bits: on the same float audio the segments
@@ -106,7 +107,7 @@ class SpeechSegmenter:
         self.max_chunks = int(max_speech_s * SAMPLE_RATE / CHUNK)
         self.min_speech_samples = min_speech_s * SAMPLE_RATE
         self.pre_samples = int((pre_speech_ms / 1000.0) * SAMPLE_RATE)
-        self.history = deque(maxlen=max(self.pre_samples, 1))
+        self.history = deque(maxlen=self.pre_samples)   # maxlen 0: no lookback
         self.pending = np.zeros(0, dtype=np.float32)
         self.active = False
         self.silence_chunks = 0
@@ -169,20 +170,26 @@ class SpeechSegmenter:
         return events
 
     def _chunk(self, chunk):
+        events = self._classify(chunk)
+        # As speech_event's feed_vad: every chunk joins the lookback once the
+        # VAD has seen it, in every state, so the next segment's lookback can
+        # hold the end of this one.
+        self.history.extend(chunk)
+        return events
+
+    def _classify(self, chunk):
         probability = self.vad(chunk)
         self.last_probability = probability
         is_speech = probability >= self.speech_threshold
         is_silence = probability < self.neg_threshold
         if not self.active:
             if not is_speech:
-                self.history.extend(chunk)
                 return []
             # ---- START ----
             self.active = True
             self.silence_chunks = 0
             self.chunk_count = 1
             lookback = np.array(self.history, dtype=np.float32)
-            self.history.clear()
             self.samples = lookback.size + chunk.size
             return [('start', np.concatenate([lookback, chunk]))]
 

@@ -53,6 +53,26 @@ def test_start_carries_the_lookback_before_the_chunk_in_order():
     assert np.array_equal(audio, expected)
 
 
+def test_lookback_after_an_utterance_holds_its_end_as_in_speech_event():
+    # speech_event's ring takes every chunk once the VAD has seen it, also
+    # during speech, so speech resuming right after a segment ended starts
+    # with that segment's last 200 ms.
+    seg, _ = segmenter()
+    tail = [0.10 + 0.001 * i for i in range(25)]   # 25 distinct silent chunks: 800 ms
+    seg.push(chunks(0.9, 0.9))
+    assert kinds(seg.push(chunks(*tail)))[-1] == ('end', 'silence')
+    events = seg.push(chunks(0.9))
+    assert kinds(events) == ['start']
+    expected = np.concatenate([chunks(*tail)[-3200:], chunks(0.9)])
+    assert np.array_equal(events[0][1], expected)
+
+
+def test_a_lookback_of_zero_keeps_no_audio():
+    seg, _ = segmenter(pre_speech_ms=0)
+    seg.push(chunks(0.1, 0.1))
+    assert np.array_equal(seg.push(chunks(0.9))[0][1], chunks(0.9))
+
+
 def test_ends_after_800_ms_of_silence():
     seg, vad = segmenter()
     seg.push(chunks(0.9))
