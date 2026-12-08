@@ -38,9 +38,9 @@ Configuration is managed via `config/gesture_execution_configuration.yaml`, decl
 ROS2 parameters in the constructor and read in `on_configure()`. The top-level key is the
 node name (`gesture_action_server`):
 
-| Parameter | Description | Default |
-|-----------|-------------|---------|
-| `verbose_mode` | Enable detailed logging and debugging | `false` |
+| Parameter | Description | Default | Shipped configuration |
+|-----------|-------------|---------|-----------------------|
+| `verbose_mode` | Enable detailed logging and debugging | `false` | `true` |
 
 Override at launch or inspect at runtime:
 

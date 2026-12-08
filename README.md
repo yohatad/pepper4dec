@@ -221,7 +221,7 @@ Each package contains configuration files in their `config/` directories:
 
 ## 🧪 Testing
 
-Every push to `main` or `devel` builds the workspace and runs the full suite in CI ([`.github/workflows/ci.yml`](.github/workflows/ci.yml)): 458 tests across the 14 packages, plus `ament_flake8`, `ament_pep257` and `ament_copyright` linting.
+Every push to `main` or `devel` builds the workspace and runs the full suite in CI ([`.github/workflows/ci.yml`](.github/workflows/ci.yml)): the tests of all 14 packages, plus `ament_flake8`, `ament_pep257` and `ament_copyright` linting.
 
 ```bash
 cd ~/ros2_ws
