@@ -57,7 +57,7 @@ def generate_launch_description():
         'config_file', default_value='l2lidar_rsimu.yaml',
         description='Point-LIO config under point_lio/config. l2lidar_rsimu.yaml '
                     '= RealSense IMU (default, the only L2 config; '
-                    'utils/L2_IMU/REPORT.md says why).')
+                    'D4.2, "Unitree L2 IMU Deficiency" says why).')
     declare_rviz_cmd = DeclareLaunchArgument('rviz', default_value='true')
 
     # 'urdf' with scope 'all' (below): the whole rig is republished even when

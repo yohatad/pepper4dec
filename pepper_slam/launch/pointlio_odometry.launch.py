@@ -93,7 +93,7 @@ def generate_launch_description():
         'config_file', default_value='l2lidar_rsimu.yaml',
         description='Point-LIO config under point_lio/config: l2lidar_rsimu.yaml, '
                     'the RealSense IMU (the L2 s own loses heading; see '
-                    'utils/L2_IMU/REPORT.md).')
+                    'D4.2, "Unitree L2 IMU Deficiency").')
     declare_rviz_cmd = DeclareLaunchArgument('rviz', default_value='true')
     declare_publish_map_identity_cmd = DeclareLaunchArgument(
         'publish_map_identity', default_value='true',
