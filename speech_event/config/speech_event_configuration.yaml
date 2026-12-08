@@ -129,9 +129,11 @@ speech_recognition:
 
     # -------------------------------------------------------------------------
     # VAD Always Active
-    # When true, VAD runs and publishes /speech_event/vad_speech_prob even when
-    # no ASR action goal is active. Speech is detected but NOT transcribed unless
-    # a goal is active. Enables barge-in monitoring during TTS playback.
+    # Action server mode only (action_server: true). When true, VAD runs and
+    # publishes /speech_event/vad_speech_prob even when no ASR action goal is
+    # active. Speech is detected but NOT transcribed unless a goal is active.
+    # Enables barge-in monitoring during TTS playback. With action_server: false
+    # VAD always runs and every segment is transcribed to /speech_event/text.
     # -------------------------------------------------------------------------
     vad_always_active: true
 

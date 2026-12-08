@@ -824,9 +824,10 @@ class SpeechRecognitionNode(LifecycleNode):
     def should_process_audio(self) -> bool:
         """Return True if audio should be processed right now.
 
-        With vad_always_active=True, audio is processed (and VAD probabilities
-        published) even when no ASR action goal is active.  Transcription is
-        still only attempted when a goal IS active (see finalize_speech_segment).
+        In action server mode with vad_always_active=True, audio is processed
+        (and VAD probabilities published) even when no ASR action goal is
+        active.  Transcription is still only attempted when a goal IS active
+        (see finalize_speech_segment).  Standalone mode always processes.
         """
         if not self.listening_enabled:
             return False
@@ -1067,9 +1068,11 @@ class SpeechRecognitionNode(LifecycleNode):
         with self.action_server_lock:
             in_action_mode = self.action_started
 
-        # In vad_always_active mode without an active goal: VAD ran for barge-in
-        # monitoring only.  Skip transcription — there is nobody waiting for it.
-        if self.vad_always_active and not in_action_mode:
+        # Action server mode with vad_always_active and no active goal: VAD ran
+        # for barge-in monitoring only.  Skip transcription — there is nobody
+        # waiting for it.  Standalone mode (action_server false) has no goals
+        # and always transcribes, to /speech_event/text.
+        if self.action_server_enabled and self.vad_always_active and not in_action_mode:
             self.reset_speech_state()
             return
 
