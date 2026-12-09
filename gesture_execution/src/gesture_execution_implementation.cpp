@@ -45,6 +45,9 @@ std::vector<std::string> armJointNames(const std::string & arm_name)
   if (arm_name == "LArm") {
     return {"LShoulderPitch", "LShoulderRoll", "LElbowYaw", "LElbowRoll", "LWristYaw"};
   }
+  if (arm_name == "RHand" || arm_name == "LHand") {
+    return {arm_name};
+  }
   if (arm_name == "Leg") {
     return {"HipPitch", "HipRoll", "KneePitch"};
   }

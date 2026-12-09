@@ -6,12 +6,12 @@ cannot animate audio synthesised elsewhere (Kokoro, ElevenLabs) and cannot be
 interrupted by a deliberate gesture, so this module drives the gestures
 itself, from Pepper's built-in animation library.
 
-While a sentence plays, the first keyword in it ("hello", "you", "this",
+While a sentence plays, the first keyword in it ("please", "you", "this",
 "don't know" ...; data/co_speech_gestures.yaml) picks a matching gesture, and
 body-talk gestures fill the rest. A sentence's keyword gesture takes over
 from the running gesture as the sentence starts: at once from body-talk,
 and from an earlier keyword gesture once that has run `keyword_min_s`, so a
-long one (Hey_7, 3.7 s) does not hide the next sentence's. When speech ends
+long one does not hide the next sentence's. When speech ends
 the running gesture is cancelled and the arms go back to the home pose.
 
 "Yes" and "no" are head gestures instead: a nod or head_shake goal for

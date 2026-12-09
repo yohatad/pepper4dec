@@ -75,7 +75,6 @@ def name(group):
 # ── keyword matching ────────────────────────────────────────────────────────
 
 @pytest.mark.parametrize('sentence,group', [
-    ('Hello, welcome to the center!', 'greeting'),
     ("I don't know the answer to that.", 'dont_know'),
     ('I don’t know.', 'dont_know'),
     ('Yes, the café is open.', 'yes'),
@@ -87,8 +86,13 @@ def test_keyword_groups(sentence, group):
     assert keyword_group(sentence, GROUPS)[0] == name(group)
 
 
+def test_greetings_are_left_to_gesture_execution():
+    for sentence in ('Hello, and welcome!', 'Goodbye'):   # the tours wave themselves
+        assert keyword_group(sentence, GROUPS) is None
+
+
 def test_keywords_match_whole_words_only():
-    assert keyword_group('Things change over history.', GROUPS) is None   # "hi" in "things"
+    assert keyword_group('A notable farmer.', GROUPS) is None   # "no", "far"
     assert keyword_group('The exhibition opens at nine.', GROUPS) is None
 
 
@@ -102,9 +106,9 @@ def test_every_animation_is_in_the_animation_library():
 
 def test_a_keyword_sentence_starts_with_its_gesture(rig):
     g, player, clock, _ = rig
-    g.sentence_started('Hello and welcome!')
+    g.sentence_started('Please come in!')
     g.step()
-    assert player.started[0].split('/')[-1].startswith('Hey_')
+    assert player.started[0].split('/')[-1].startswith('Please_')
 
 
 def test_body_talk_fills_the_rest_of_the_speech(rig):
@@ -258,13 +262,13 @@ def test_a_keyword_gesture_takes_over_from_body_talk_at_once(rig):
 
 def test_a_long_keyword_gesture_runs_its_minimum_before_giving_way(rig):
     g, player, clock, _ = rig
-    g.sentence_started('Hello, welcome!')
+    g.sentence_started('Please come in!')
     g.step()
-    assert '/Hey_' in player.started[-1]
+    assert '/Please_' in player.started[-1]
     clock.t += 0.5
     g.sentence_started('I do not know the answer.')
     g.step()
-    assert player.cancels == 0                 # Hey has run only 0.5 s
+    assert player.cancels == 0                 # Please has run only 0.5 s
     clock.t += 0.6                             # now 1.1 s
     g.step()
     assert player.cancels == 1
@@ -274,7 +278,7 @@ def test_a_long_keyword_gesture_runs_its_minimum_before_giving_way(rig):
 
 def test_no_takeover_without_a_keyword(rig):
     g, player, clock, _ = rig
-    g.sentence_started('Hello, welcome!')
+    g.sentence_started('Please come in!')
     g.step()
     clock.t += 2.0
     g.sentence_started('The exhibition opens at nine.')

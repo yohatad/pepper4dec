@@ -18,11 +18,9 @@
 
 prefix: "animations/Stand/"
 
+# No group for greetings ("hello", "goodbye"): the tours greet and wave with
+# gesture_execution, and a co-speech wave on top of it was a second one.
 keyword_groups:
-  - name: greeting
-    words: ["hello", "hi", "hey", "welcome", "goodbye", "bye"]
-    # Hey_3 and Hey_7: chosen on the robot (2026-12-09); the other Hey_* looked erratic.
-    animations: ["Gestures/Hey_3", "Gestures/Hey_7"]
   - name: dont_know
     words: ["don't know", "do not know", "not sure", "no idea"]
     # IDontKnow_1/_2 turn the head ~15 deg and tilt it ~26 deg; _3 leaves it to
