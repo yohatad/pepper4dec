@@ -30,6 +30,10 @@ class FakeNode:
         self.stop_requested = False
         self.send_ok = send_ok
         self.gesture_start_delay_s = 0.0
+        self.speaker_lag_s = 0.0      # end-of-speech waits: test_end_of_speech.py
+        self.echo_tail_s = 0.0
+
+    wait_for_echo = app.TextToSpeechNode.wait_for_echo
 
     def set_mic_enabled(self, enabled):
         self.events.append(('mic', enabled))
