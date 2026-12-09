@@ -807,7 +807,7 @@ TEST_F(ScenarioTest, VisitorWhoStaysSilentLeavesTheMicOff) {
 // unclear answer declines.
 TEST_F(ScenarioTest, UnclearAnswerIsAskedOnceMoreThenDeclines) {
   ASSERT_NO_FATAL_FAILURE(loadKnowledgeBase("labEnvironmentKnowledgeBase.yaml"));
-  startWorld("maybe later");
+  startWorld("hmm, perhaps");
   auto tree = treeFromFile(dataPath("lab_tour.xml"), tourBlackboard());
   StatusRecorder recorder(tree);
 
