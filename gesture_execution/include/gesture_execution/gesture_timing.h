@@ -15,8 +15,7 @@
  * Pure functions, no ROS: tested in test/test_gesture_timing.cpp.
  */
 
-#ifndef GESTURE_EXECUTION__GESTURE_TIMING_H_
-#define GESTURE_EXECUTION__GESTURE_TIMING_H_
+#pragma once
 
 #include <algorithm>
 #include <cstdint>
@@ -66,5 +65,3 @@ inline double iconicTimeScale(double natural_s, int64_t requested_ms)
 }
 
 }  // namespace gesture_timing
-
-#endif  // GESTURE_EXECUTION__GESTURE_TIMING_H_
