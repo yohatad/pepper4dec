@@ -15,7 +15,8 @@ prefix: "animations/Stand/"
 keyword_groups:
   - name: greeting
     words: ["hello", "hi", "hey", "welcome", "goodbye", "bye"]
-    animations: ["Gestures/Hey_1", "Gestures/Hey_3", "Gestures/Hey_4", "Gestures/Hey_6"]
+    # Hey_3 and Hey_7: chosen on the robot (2026-12-09); the other Hey_* looked erratic.
+    animations: ["Gestures/Hey_3", "Gestures/Hey_7"]
   - name: dont_know
     words: ["don't know", "do not know", "not sure", "no idea"]
     animations: ["Gestures/IDontKnow_1", "Gestures/IDontKnow_2", "Gestures/IDontKnow_3"]

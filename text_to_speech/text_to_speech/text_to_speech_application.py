@@ -737,13 +737,20 @@ class TextToSpeechNode(LifecycleNode):
         volume = float(self.stream_volume)
         self.set_mic_enabled(False)
         try:
-            self.playback_started()
+            started = False
+            # The request to ElevenLabs is made inside this loop: the first
+            # chunk arrives after the API's latency (1.5-1.7 s measured on
+            # Pepper, and it varies), so gestures start once that chunk has
+            # reached the speaker, not when the request goes out.
             for audio_list, wait_time in iter_robot_chunks(gen, api_rate, volume):
                 with self.state_lock:
                     if self.stop_requested:
                         return
                 if not self.send_audio_buffer(audio_list):
                     return
+                if not started:
+                    started = True
+                    self.playback_started()
                 time.sleep(wait_time)
         finally:
             self.set_mic_enabled(True)
