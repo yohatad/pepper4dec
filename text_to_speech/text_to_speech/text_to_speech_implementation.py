@@ -339,6 +339,113 @@ def stream_elevenlabs(
     return _gen(), api_rate
 
 
+def stream_elevenlabs_timed(
+    text: str,
+    voice_id: str,
+    api_key: str,
+    model_id: str = "eleven_turbo_v2_5",
+    sample_rate: int = 24000,
+    stability: float = 0.5,
+    similarity_boost: float = 0.75,
+    style: float = 0.0,
+    speed: float = 1.0,
+):
+    """
+    Stream a whole text from ElevenLabs with the time each character is spoken.
+
+    One request for the whole text: no gap between sentences, and the voice
+    phrases across them. Returns ``(generator, api_rate)``; the generator
+    yields ``(audio, char_start_times)`` pairs: float32 audio at *api_rate*
+    (possibly empty), and either None or the start times (seconds from the
+    start of the audio) of the next characters of *text*, in order.
+    SentenceTimeline turns these into sentence start times.
+    """
+    import base64
+
+    from elevenlabs import VoiceSettings
+    api_rate = min(ELEVENLABS_PCM_RATES, key=lambda r: abs(r - sample_rate))
+
+    def _gen():
+        """Yield (audio, char start times) from the timestamped streaming endpoint."""
+        client = elevenlabs_client(api_key)
+        logger.info(
+            f"ElevenLabs timed stream: voice={voice_id}, model={model_id}, "
+            f"format=pcm_{api_rate}, speed={speed}, stability={stability}, {len(text)} chars"
+        )
+        for chunk in client.text_to_speech.stream_with_timestamps(
+            voice_id=voice_id,
+            text=text,
+            model_id=model_id,
+            output_format=f"pcm_{api_rate}",
+            voice_settings=VoiceSettings(
+                stability=stability,
+                similarity_boost=similarity_boost,
+                style=style,
+                speed=speed,
+            ),
+        ):
+            raw = base64.b64decode(chunk.audio_base_64) if chunk.audio_base_64 else b""
+            audio = np.frombuffer(raw, dtype=np.int16).astype(np.float32) / 32768.0
+            alignment = chunk.alignment
+            starts = list(alignment.character_start_times_seconds) if alignment else None
+            yield audio, starts
+
+    return _gen(), api_rate
+
+
+class SentenceTimeline:
+    """Where each sentence of a text starts in its synthesised audio.
+
+    Built from the text and its sentences; fed the per-character start
+    times that come with the audio (stream_elevenlabs_timed), possibly in
+    several pieces. due(position) returns, once each, the sentences whose
+    first character has been reached at that playback position.
+    """
+
+    def __init__(self, text: str, sentences: List[str]):
+        """Locate each sentence's first character in *text*."""
+        self.sentences = []   # [(char offset, sentence)]
+        pos = 0
+        for sentence in sentences:
+            offset = text.find(sentence, pos)
+            if offset < 0:   # not found verbatim: keep the order, guess the place
+                offset = pos
+            self.sentences.append((offset, sentence))
+            pos = offset + len(sentence)
+        self.char_starts: List[float] = []
+        self.next = 0
+
+    def add_alignment(self, char_start_times) -> None:
+        """Append the start times of the next characters."""
+        self.char_starts.extend(float(t) for t in char_start_times)
+
+    def feed(self, chunks):
+        """Pass the audio of (audio, char start times) pairs on, recording the times."""
+        for audio, starts in chunks:
+            if starts:
+                self.add_alignment(starts)
+            if len(audio):
+                yield audio
+
+    def start_time(self, index: int) -> Optional[float]:
+        """Seconds into the audio where sentence *index* starts, or None if not known yet."""
+        offset = self.sentences[index][0]
+        if offset < len(self.char_starts):
+            return self.char_starts[offset]
+        return 0.0 if index == 0 else None
+
+    def due(self, position_s: float) -> List[str]:
+        """Sentences that start at or before *position_s* and were not returned before."""
+        out = []
+        while self.next < len(self.sentences):
+            start = self.start_time(self.next)
+            if start is None or start > position_s:
+                break
+            out.append(self.sentences[self.next][1])
+            self.next += 1
+        return out
+
+
 def synthesize_elevenlabs(
     text: str,
     voice_id: str,

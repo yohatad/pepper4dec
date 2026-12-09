@@ -131,10 +131,13 @@ from .text_to_speech_implementation import (
     iter_robot_chunks,
     prepare_stream_audio,
     resample_chunks,
+    ROBOT_RATE,
+    SentenceTimeline,
     split_into_sentences,
     strip_naoqi_tags,
     synthesize_kokoro,
     stream_elevenlabs,
+    stream_elevenlabs_timed,
 )
 
 SOFTWARE_VERSION = "v1.0"
@@ -446,9 +449,13 @@ class TextToSpeechNode(LifecycleNode):
             """Signal the action callback once this sentence has been spoken."""
             done_event.set()
 
-        sentences = split_into_sentences(text)
-        for sentence in sentences:
-            self.sentence_queue.put(sentence)
+        # The whole text in one piece, for every engine: replies are short
+        # (one sentence, about 10 words), and splitting only added a pause
+        # per sentence (a new ElevenLabs request, or a guessed naoqi_ros
+        # duration). Measured: ElevenLabs' first audio takes ~1 s whatever
+        # the length; Kokoro makes 32 s of speech in 0.3 s on the GPU, 7 s on
+        # CPU only (long texts can be prepared early by the behaviour tree).
+        self.sentence_queue.put(text)
         self.sentence_queue.put(sentinel)
 
         feedback_msg.status = "speaking"
@@ -457,8 +464,7 @@ class TextToSpeechNode(LifecycleNode):
         # A fixed 60 s ended the goal while a long text (an exhibit
         # description runs over a minute) was still being spoken, and the
         # behaviour tree moved on. Allow twice the estimated speaking time.
-        expected_s = sum(estimate_duration(s, self.chars_per_second, self.speech_padding_s)
-                         for s in sentences)
+        expected_s = estimate_duration(text, self.chars_per_second, self.speech_padding_s)
         if not done_event.wait(timeout=max(60.0, 2.0 * expected_s + 10.0)):
             self.get_logger().warning(
                 f"{self.node_name}: speech took over twice its expected {expected_s:.0f} s")
@@ -704,6 +710,29 @@ class TextToSpeechNode(LifecycleNode):
             f"(method={playback_method})"
         )
 
+        if playback_method == "stream":
+            # The whole text in one request; each sentence's gesture starts
+            # when the robot reaches it (character timestamps).
+            try:
+                gen, api_rate = stream_elevenlabs_timed(
+                    sentence,
+                    voice_id=self.elevenlabs_voice_id,
+                    api_key=self.elevenlabs_api_key,
+                    model_id=self.elevenlabs_model,
+                    sample_rate=self.sample_rate,
+                    stability=self.elevenlabs_stability,
+                    similarity_boost=self.elevenlabs_similarity_boost,
+                    style=self.elevenlabs_style,
+                    speed=self.elevenlabs_speed,
+                )
+            except RuntimeError as e:
+                self.get_logger().error(str(e))
+                return
+            self._current_sentence = None   # gestures are started per sentence instead
+            timeline = SentenceTimeline(sentence, split_into_sentences(sentence))
+            self.stream_elevenlabs_to_robot(gen, api_rate, timeline)
+            return
+
         try:
             gen, api_rate = stream_elevenlabs(
                 sentence,
@@ -720,40 +749,72 @@ class TextToSpeechNode(LifecycleNode):
             self.get_logger().error(str(e))
             return
 
-        if playback_method == "stream":
-            self.stream_elevenlabs_to_robot(gen, api_rate)
-        else:
-            # file mode: collect full audio → WAV bytes → play via action
-            audio = collect_and_resample(gen, api_rate, self.sample_rate)
-            if len(audio) == 0:
-                return
-            self.play_via_file(audio_to_wav_bytes(audio, self.sample_rate))
+        # file mode: collect full audio → WAV bytes → play via action
+        audio = collect_and_resample(gen, api_rate, self.sample_rate)
+        if len(audio) == 0:
+            return
+        self.play_via_file(audio_to_wav_bytes(audio, self.sample_rate))
 
-    def stream_elevenlabs_to_robot(self, gen, api_rate: int):
+    def stream_elevenlabs_to_robot(self, gen, api_rate: int, timeline=None):
         """
         Accumulate streaming float32 chunks into aligned robot buffers,
         resample to 48 kHz stereo, and send via send_audio_buffer.
+
+        Without a timeline, *gen* yields audio chunks and gestures start with
+        the first chunk on the speaker. With a SentenceTimeline, *gen* yields
+        (audio, character start times) and each sentence's gesture starts
+        when playback reaches it: the robot plays from the first send on, in
+        real time.
         """
         volume = float(self.stream_volume)
         self.set_mic_enabled(False)
+
+        def wait_and_start_sentences(t0, duration):
+            """Sleep *duration*, starting sentence gestures as playback reaches them."""
+            end = time.monotonic() + duration
+            while True:
+                now = time.monotonic()
+                if timeline is not None:
+                    for sentence in timeline.due(now - t0):
+                        self.sentence_audio_started(sentence)
+                if now >= end:
+                    return
+                with self.state_lock:
+                    if self.stop_requested:
+                        return
+                time.sleep(min(0.05, end - now))
+
         try:
-            started = False
+            audio = gen if timeline is None else timeline.feed(gen)
+            t0 = None
+            sent_s = 0.0
             # The request to ElevenLabs is made inside this loop: the first
             # chunk arrives after the API's latency (1.5-1.7 s measured on
             # Pepper, and it varies), so gestures start once that chunk has
             # reached the speaker, not when the request goes out.
-            for audio_list, wait_time in iter_robot_chunks(gen, api_rate, volume):
+            for audio_list, wait_time in iter_robot_chunks(audio, api_rate, volume):
                 with self.state_lock:
                     if self.stop_requested:
                         return
                 if not self.send_audio_buffer(audio_list):
                     return
-                if not started:
-                    started = True
-                    self.playback_started()
-                time.sleep(wait_time)
+                if t0 is None:
+                    t0 = time.monotonic()
+                    if timeline is None:
+                        self.playback_started()
+                sent_s += len(audio_list) / 4 / ROBOT_RATE   # stereo int16 bytes
+                wait_and_start_sentences(t0, wait_time)
+            if timeline is not None and t0 is not None:
+                # The robot is still playing the last piece.
+                wait_and_start_sentences(t0, t0 + sent_s - time.monotonic())
         finally:
             self.set_mic_enabled(True)
+
+    def sentence_audio_started(self, sentence: str):
+        """The robot has started speaking *sentence* of a longer text: gesture to it."""
+        self._vlog(f"{self.node_name}: sentence starts: '{sentence[:60]}'")
+        if self.gestures is not None:
+            self.gestures.gesturer.sentence_started(sentence)
 
     def play_via_file(self, wav_bytes: bytes):
         """
