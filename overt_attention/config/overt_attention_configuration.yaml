@@ -101,6 +101,24 @@ overt_attention:
 # ===========================================
 # Visualization node params
 # ===========================================
+    # Turning the body towards a visitor who stays far to one side (their face,
+    # or their body when the face is not detected), so
+    # the head does not stay at an extreme. /overt_attention/set_base_turn_enabled
+    # switches it at runtime. Never while a goal of base_turn_cancel_actions is
+    # active or something else drives; it waits for base_turn_wait_actions.
+    base_turn_enabled: false
+    base_turn_start_deg: 40.0        # a visitor beyond this ...
+    base_turn_dwell: 2.5             # ... for this long (s), about in one place, starts a turn
+    base_turn_stop_deg: 8.0          # close enough to straight ahead
+    base_turn_max_speed: 0.3         # rad/s, as Nav2
+    base_turn_lost_timeout: 1.5      # stop when nobody is seen for this long (s)
+    base_turn_head_limit_deg: 60.0   # the head goes no farther to a face while this is on
+    # /cmd_vel_raw is the start of Nav2's safety chain (collision monitor,
+    # sensor_guard). Without navigation running nothing listens there: set
+    # /cmd_vel, where only the driver's own bumper stop protects a rotation.
+    base_turn_cmd_vel_topic: "/cmd_vel_raw"
+    base_turn_odom_topic: "/pepper_odom"
+
 attention_visualization:
   ros__parameters:
     show_face_ids: true   # Draw face IDs on the overlay

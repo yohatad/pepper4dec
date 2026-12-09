@@ -17,6 +17,8 @@ find_package(sensor_msgs REQUIRED)
 find_package(std_msgs REQUIRED)
 find_package(std_srvs REQUIRED)
 find_package(geometry_msgs REQUIRED)
+find_package(nav_msgs REQUIRED)
+find_package(action_msgs REQUIRED)
 find_package(rclcpp_lifecycle REQUIRED)
 find_package(dec_interfaces REQUIRED)
 find_package(naoqi_bridge_msgs REQUIRED)
@@ -43,6 +45,8 @@ ament_target_dependencies(${PROJECT_NAME}_lib
   std_msgs
   std_srvs
   geometry_msgs
+  nav_msgs
+  action_msgs
   dec_interfaces
   naoqi_bridge_msgs
   cv_bridge
@@ -87,6 +91,8 @@ ament_export_dependencies(
   std_msgs
   std_srvs
   geometry_msgs
+  nav_msgs
+  action_msgs
   dec_interfaces
   naoqi_bridge_msgs
   cv_bridge
@@ -125,6 +131,10 @@ if(BUILD_TESTING)
     test/test_boolean_map_saliency.cpp
   )
   target_link_libraries(test_boolean_map_saliency ${PROJECT_NAME}_lib)
+
+  # When the body turns towards a visitor (header-only, no ROS).
+  ament_add_gtest(test_base_turn test/test_base_turn.cpp)
+  target_include_directories(test_base_turn PRIVATE include)
 
   # The controller itself, over ROS: its own ROS_DOMAIN_ID (isolated), so a
   # robot stack on this machine cannot interfere.

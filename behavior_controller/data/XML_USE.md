@@ -257,6 +257,21 @@ Calls the `/overt_attention/set_enabled` service (std_srvs/SetBool) to enable or
 
 ---
 
+### `SetBodyTurn` — Turning to the Visitor
+
+Calls the `/overt_attention/set_base_turn_enabled` service (std_srvs/SetBool): whether Pepper may turn its body to a visitor who stays far to one side. It only turns while attention is on and Nav2 has no goal. The tours switch it off before each drive and on again once Pepper has pointed at the exhibit (pointing fails at a target behind the robot), in `ForceSuccess`, so that a tour goes on without it.
+
+```xml
+<ForceSuccess><Action ID="SetBodyTurn" enabled="true"/></ForceSuccess>
+```
+
+| Port | Direction | Type | Default | Description |
+|------|-----------|------|---------|-------------|
+| `enabled` | input | bool | `true` | `true` = may turn the body, `false` = may not |
+| `message` | output | string | — | Response message from the service |
+
+---
+
 ### `SetSpeechListening` — Microphone Enable/Disable
 
 Calls the `/speech_event/set_enabled` service (std_srvs/SetBool) to mute or unmute the speech recognition microphone. Mute during TTS to avoid self-echo.

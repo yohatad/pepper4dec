@@ -67,6 +67,11 @@
   <BehaviorTree ID="DetectVisitor">
     <Sequence name="DetectVisitorSequence">
       <Action ID="SetOvertAttention" enabled="true"/>
+      <!-- Pepper may turn its body to a visitor standing far to one side.
+           Off again from each drive until it has pointed at the exhibit, or
+           the exhibit could end up behind it. ForceSuccess: a tour goes on
+           without it. -->
+      <ForceSuccess><Action ID="SetBodyTurn" enabled="true"/></ForceSuccess>
       <!-- Animate in background while waiting for a visitor;
            Parallel succeeds as soon as IsVisitorDiscovered succeeds,
            then halts AnimateBehavior cleanly -->
@@ -201,24 +206,27 @@
                          still succeeds: Pepper describes the exhibit without
                          pointing. Only a failed drive skips a stop with the
                          "cannot get to this exhibit" apology. -->
-                    <Fallback name="PointAtExhibit"
-                              _skipIf="exhibit_location_x == 0 &amp;&amp; exhibit_location_y == 0 &amp;&amp; exhibit_location_z == 0">
-                      <Sequence>
-                        <Action ID="SetOvertAttention" enabled="false"/>
-                        <Action ID="Gesture"
-                                gesture_type="deictic"
-                                location_x="{exhibit_location_x}"
-                                location_y="{exhibit_location_y}"
-                                location_z="{exhibit_location_z}"
-                                gesture_duration="6000"/>
-                        <Action ID="SetOvertAttention" enabled="true"/>
-                      </Sequence>
-                      <Sequence>
-                        <Action ID="SetOvertAttention" enabled="true"/>
-                        <Action ID="LogEvent" level="warn"
-                                message="Could not point at the exhibit; describing it without pointing"/>
-                      </Sequence>
-                    </Fallback>
+                    <Sequence name="PointThenFaceVisitor">
+                      <Fallback name="PointAtExhibit"
+                                _skipIf="exhibit_location_x == 0 &amp;&amp; exhibit_location_y == 0 &amp;&amp; exhibit_location_z == 0">
+                        <Sequence>
+                          <Action ID="SetOvertAttention" enabled="false"/>
+                          <Action ID="Gesture"
+                                  gesture_type="deictic"
+                                  location_x="{exhibit_location_x}"
+                                  location_y="{exhibit_location_y}"
+                                  location_z="{exhibit_location_z}"
+                                  gesture_duration="6000"/>
+                          <Action ID="SetOvertAttention" enabled="true"/>
+                        </Sequence>
+                        <Sequence>
+                          <Action ID="SetOvertAttention" enabled="true"/>
+                          <Action ID="LogEvent" level="warn"
+                                  message="Could not point at the exhibit; describing it without pointing"/>
+                        </Sequence>
+                      </Fallback>
+                      <ForceSuccess><Action ID="SetBodyTurn" enabled="true"/></ForceSuccess>
+                    </Sequence>
                   </Parallel>
                 </Sequence>
 
@@ -288,6 +296,7 @@
   <BehaviorTree ID="DriveToStandby">
     <Fallback name="DriveToStandbyOrRestoreAttention">
       <Sequence>
+        <ForceSuccess><Action ID="SetBodyTurn" enabled="false"/></ForceSuccess>
         <Action ID="SetOvertAttention" enabled="false"/>
         <Action ID="Navigate" goal_x="{standby_x}" goal_y="{standby_y}" goal_theta="{standby_theta}"/>
         <Action ID="SetOvertAttention" enabled="true"/>
@@ -302,6 +311,7 @@
   <!-- Navigation Subtree with Recovery -->
   <BehaviorTree ID="NavigateToLocation">
     <Sequence name="NavigationSequence">
+      <ForceSuccess><Action ID="SetBodyTurn" enabled="false"/></ForceSuccess>
       <Action ID="SetOvertAttention" enabled="false"/>
       <Action ID="StopAnimateBehavior" _skipIf="!idle_animation"/>
 
@@ -345,8 +355,13 @@
       <output_port name="message">Response message from the service</output_port>
     </Action>
 
+    <Action ID="SetBodyTurn">
+      <input_port name="enabled" default="true">true = Pepper may turn its body to a visitor far to one side</input_port>
+      <output_port name="message">Response message from the service</output_port>
+    </Action>
+
     <Action ID="Gesture">
-      <input_port name="gesture_type" default="">Gesture type (e.g. iconic, deictic, bow, nod)</input_port>
+      <input_port name="gesture_type" default="">Gesture type (e.g. iconic, deictic, bow, nod, head_shake)</input_port>
       <input_port name="gesture_name" default="">Gesture name (e.g. welcome, wave, shake)</input_port>
       <input_port name="gesture_duration" default="0">Total duration in ms (0 = the gesture's default)</input_port>
       <input_port name="bow_nod_angle" default="0">Bow/nod angle in degrees</input_port>
