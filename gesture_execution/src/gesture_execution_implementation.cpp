@@ -790,7 +790,7 @@ bool GestureExecutionNode::executeBowingGesture(int64_t bow_angle, int64_t durat
 bool GestureExecutionNode::executeNoddingGesture(int64_t nod_angle, int64_t duration_ms)
 {
   try {
-    // Down, up and back in the total gesture_duration (0 = the default), from
+    // Down and up, once or twice, and back in the total gesture_duration (0 = the default), from
     // where the head is looking (head_motion.h), not from straight ahead.
     double duration_sec = gesture_timing::motionDurationS(duration_ms);
     double nod_angle_clamped =
@@ -798,7 +798,8 @@ bool GestureExecutionNode::executeNoddingGesture(int64_t nod_angle, int64_t dura
     double nod_angle_rad = pepper_kinematics::degreesToRadians(nod_angle_clamped);
     const auto [pitch, yaw] = settledHead();
     moveJointsBezier(
-      {"HeadPitch", "HeadYaw"}, head_motion::nodWaypoints(pitch, yaw, nod_angle_rad),
+      {"HeadPitch", "HeadYaw"}, head_motion::nodWaypoints(
+        pitch, yaw, nod_angle_rad, head_motion::nodCount(duration_sec)),
       duration_sec, true);
     std::this_thread::sleep_for(std::chrono::duration<double>(duration_sec));
     return true;

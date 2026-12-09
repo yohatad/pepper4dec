@@ -296,7 +296,7 @@ class RosGestureIo:
         self.head_client = ActionClient(node, Gesture, head_gesture_action,
                                         callback_group=callback_group)
         # kind -> (angle in degrees, duration in ms)
-        self.head_gestures = head_gestures or {'nod': (28, 1800), 'head_shake': (20, 2200)}
+        self.head_gestures = head_gestures or {'nod': (23, 2600), 'head_shake': (20, 2200)}
         # Our head gestures' goal ids: not deliberate gestures to yield to.
         self.own_goals = deque(maxlen=16)
         self.joint_pub = node.create_publisher(JointAnglesWithSpeed, joint_angles_topic, 10)

@@ -190,12 +190,12 @@ ros2 action send_goal /gesture_execution dec_interfaces/action/Gesture \
 
 ### 4. Nodding Gestures
 Nods the robot's head around where it is looking (so a nod to a visitor at the side stays on them):
-down, up past the start, and back, swinging by the specified angle in total (5-30°), like NAOqi's own
-`Yes_1` (28°).
+down and up, swinging by the specified angle in total (5-30°; 40 % down, 60 % up), once, or twice
+if the duration is 2.4 s or more, and back.
 
 ```bash
 ros2 action send_goal /gesture_execution dec_interfaces/action/Gesture \
-  "{gesture_type: 'nod', gesture_name: '', gesture_duration: 3000, bow_nod_angle: 28, \
+  "{gesture_type: 'nod', gesture_name: '', gesture_duration: 2600, bow_nod_angle: 23, \
     location_x: 0.0, location_y: 0.0, location_z: 0.0}"
 ```
 

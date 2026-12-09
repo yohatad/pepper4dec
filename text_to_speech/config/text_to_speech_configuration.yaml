@@ -73,11 +73,11 @@ text_to_speech:
     gesture_home_speed: 0.15                          # fraction of max joint speed
     # "Yes" nods and "no" shakes the head (head_gesture groups), made by
     # gesture_execution around where the head is looking; skipped if it is
-    # not running. As big as NAOqi's own Yes/No animations; the nod angle is
-    # its whole swing, the shake's its first. 5-30 deg, from 1000 ms.
+    # not running. The nod angle is its whole swing (it nods twice in
+    # 2.4 s or more), the shake's its first swing. 5-30 deg, from 1000 ms.
     gesture_head_action: "/gesture_execution"
-    gesture_nod_angle_deg: 28
-    gesture_nod_duration_ms: 1800
+    gesture_nod_angle_deg: 23
+    gesture_nod_duration_ms: 2600
     gesture_shake_angle_deg: 20
     gesture_shake_duration_ms: 2200
     # Streamed audio (playback_method stream) is heard ~0.6 s after it is sent
