@@ -71,6 +71,15 @@ text_to_speech:
     gesture_joint_angles_topic: "/joint_angles"
     gesture_cmd_vel_topic: "/cmd_vel"
     gesture_home_speed: 0.15                          # fraction of max joint speed
+    # "Yes" nods and "no" shakes the head (head_gesture groups), made by
+    # gesture_execution around where the head is looking; skipped if it is
+    # not running. As big as NAOqi's own Yes/No animations; the nod angle is
+    # its whole swing, the shake's its first. 5-30 deg, from 1000 ms.
+    gesture_head_action: "/gesture_execution"
+    gesture_nod_angle_deg: 28
+    gesture_nod_duration_ms: 1800
+    gesture_shake_angle_deg: 20
+    gesture_shake_duration_ms: 2200
     # Streamed audio (playback_method stream) is heard ~0.6 s after it is sent
     # to Pepper; start gestures this much later. Less than the full lag: a
     # gesture naturally leads its word a little. 0 = no delay.

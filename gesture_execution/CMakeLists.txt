@@ -104,6 +104,10 @@ if(BUILD_TESTING)
   # What gesture_duration means (header-only, no ROS).
   ament_add_gtest(test_gesture_timing test/test_gesture_timing.cpp)
   target_include_directories(test_gesture_timing PRIVATE include)
+
+  # Nods and head shakes around the gaze, and which gestures hold overt_attention.
+  ament_add_gtest(test_head_motion test/test_head_motion.cpp)
+  target_include_directories(test_head_motion PRIVATE include)
 endif()
 
 ament_package()

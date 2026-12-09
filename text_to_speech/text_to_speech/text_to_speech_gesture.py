@@ -14,6 +14,10 @@ and from an earlier keyword gesture once that has run `keyword_min_s`, so a
 long one (Hey_7, 3.7 s) does not hide the next sentence's. When speech ends
 the running gesture is cancelled and the arms go back to the home pose.
 
+"Yes" and "no" are head gestures instead: a nod or head_shake goal for
+gesture_execution, which makes it around where the head is looking, while the
+arms go on with body-talk. No animation moves the head.
+
 Priority: deliberate gestures win. While any goal of a watched action
 (/gesture_execution, /animate_behavior by default) is active, the running
 co-speech gesture is cancelled at once (the animation stops within about
@@ -23,8 +27,9 @@ resume. They also stop while the base moves, and can be switched off.
 
 CoSpeechGesturer holds the decisions and has no ROS dependency (tested with
 a fake player). RosGestureIo connects it to naoqi_driver: the
-/naoqi_driver/run_animation action, the /joint_angles topic for the home
-pose, the watched actions' status topics, and /cmd_vel.
+/naoqi_driver/run_animation action, /gesture_execution for head gestures, the
+/joint_angles topic for the home pose, the watched actions' status topics,
+and /cmd_vel.
 
 Author: Yohannes Tadesse Haile
 Affiliation: Carnegie Mellon University Africa
@@ -37,15 +42,20 @@ This software is provided 'as-is' for research and educational purposes
 within the DEC project.
 """
 
+from collections import deque
 import random
 import re
 import threading
 import time
+import uuid
 
 import yaml
 
 # GoalStatus values of a goal that has not finished (action_msgs/GoalStatus).
 ACTIVE_GOAL_STATUSES = (1, 2, 3)   # ACCEPTED, EXECUTING, CANCELING
+
+# gesture_execution gesture types a keyword group may ask for.
+HEAD_GESTURES = ('nod', 'head_shake')
 
 
 def load_gesture_config(path):
@@ -53,21 +63,34 @@ def load_gesture_config(path):
 
     Returns:
         dict: keyword_groups [(name, [compiled regex], [animation])],
+        head_gestures {group name: 'nod' or 'head_shake'},
         body_talk [animation], home_pose {joint: angle}.
     """
     with open(path) as f:
         raw = yaml.safe_load(f)
     prefix = raw.get('prefix', '')
     groups = []
+    head_gestures = {}
     for g in raw.get('keyword_groups', []):
         patterns = [re.compile(r"(?<![\w'])" + re.escape(w.lower()) + r"(?![\w'])")
                     for w in g['words']]
-        groups.append((str(g['name']), patterns, [prefix + a for a in g['animations']]))
+        name = str(g['name'])
+        animations = [prefix + a for a in g.get('animations', [])]
+        head = g.get('head_gesture')
+        if head is not None:
+            if head not in HEAD_GESTURES:
+                raise ValueError('%s: group %s: head_gesture %r is not one of %s'
+                                 % (path, name, head, ', '.join(HEAD_GESTURES)))
+            head_gestures[name] = head
+        elif not animations:
+            raise ValueError('%s: group %s has no animations or head_gesture' % (path, name))
+        groups.append((name, patterns, animations))
     body_talk = [prefix + a for a in raw.get('body_talk', [])]
     if not body_talk:
         raise ValueError('%s: body_talk is empty' % path)
     home = {str(k): float(v) for k, v in raw.get('home_pose', {}).items()}
-    return {'keyword_groups': groups, 'body_talk': body_talk, 'home_pose': home}
+    return {'keyword_groups': groups, 'head_gestures': head_gestures,
+            'body_talk': body_talk, 'home_pose': home}
 
 
 def keyword_group(sentence, groups):
@@ -93,16 +116,20 @@ class CoSpeechGesturer:
             starting meanwhile (an LLM streaming its reply) continues.
         keyword_min_s: a keyword gesture runs at least this long before the
             next sentence's keyword gesture may take over from it.
+        head_gesture: callable making a 'nod' or 'head_shake'.
         rng: random.Random, for tests.
         clock: monotonic seconds, for tests.
     """
 
     def __init__(self, player, send_home, config, gap_s=(0.2, 0.8), end_grace_s=0.6,
-                 keyword_min_s=1.0, rng=None, clock=time.monotonic, logger=None):
+                 keyword_min_s=1.0, head_gesture=None, rng=None, clock=time.monotonic,
+                 logger=None):
         """Start idle: not speaking, enabled, nothing to yield to."""
         self.player = player
         self.send_home = send_home
         self.groups = config['keyword_groups']
+        self.head_gestures = config['head_gestures']
+        self.head_gesture = head_gesture
         self.body_talk = config['body_talk']
         self.gap_s = gap_s
         self.end_grace_s = end_grace_s
@@ -133,10 +160,16 @@ class CoSpeechGesturer:
         with self.lock:
             self.speaking = True
             group = keyword_group(sentence, self.groups)
-            self.pending_keyword = group[1] if group else None
+            # A head gesture leaves the arms to body-talk.
+            self.pending_keyword = (group[1] or None) if group else None
+            head = self.head_gestures.get(group[0]) if group else None
             if group:
                 self._log('keyword "%s" in "%s"' % (group[0], sentence[:60]))
             self.next_start = min(self.next_start, self.clock())
+            allowed = self.enabled and not self.yielding and not self.base_moving
+        if head and allowed and self.head_gesture is not None:
+            self._log('head gesture %s' % head)
+            self.head_gesture(head)
 
     def speech_ended(self):
         """Pepper stopped talking (no more queued sentences)."""
@@ -231,18 +264,23 @@ class RosGestureIo:
     """Connects a CoSpeechGesturer to naoqi_driver and the watched actions.
 
     Implements the player interface (start/busy/cancel) on the
-    /naoqi_driver/run_animation action, sends the home pose on /joint_angles,
-    and runs the gesturer's step() on a timer.
+    /naoqi_driver/run_animation action, head gestures on gesture_execution's
+    action, sends the home pose on /joint_angles, and runs the gesturer's
+    step() on a timer.
     """
 
     def __init__(self, node, config, run_animation_action, joint_angles_topic, cmd_vel_topic,
-                 yield_to_actions, home_speed, callback_group, logger):
-        """Create the action client, publisher, subscriptions and the 20 Hz timer."""
+                 yield_to_actions, home_speed, callback_group, logger,
+                 head_gesture_action='/gesture_execution',
+                 head_gestures=None):
+        """Create the action clients, publisher, subscriptions and the 20 Hz timer."""
         from action_msgs.msg import GoalStatusArray
+        from dec_interfaces.action import Gesture
         from geometry_msgs.msg import Twist
         from naoqi_bridge_msgs.action import RunBehavior
         from naoqi_bridge_msgs.msg import JointAnglesWithSpeed
         from rclpy.action import ActionClient
+        from unique_identifier_msgs.msg import UUID
 
         self.node = node
         self.logger = logger
@@ -253,6 +291,14 @@ class RosGestureIo:
         self.home_speed = float(home_speed)
         self.client = ActionClient(node, RunBehavior, run_animation_action,
                                    callback_group=callback_group)
+        self.Gesture = Gesture
+        self.UUID = UUID
+        self.head_client = ActionClient(node, Gesture, head_gesture_action,
+                                        callback_group=callback_group)
+        # kind -> (angle in degrees, duration in ms)
+        self.head_gestures = head_gestures or {'nod': (28, 1800), 'head_shake': (20, 2200)}
+        # Our head gestures' goal ids: not deliberate gestures to yield to.
+        self.own_goals = deque(maxlen=16)
         self.joint_pub = node.create_publisher(JointAnglesWithSpeed, joint_angles_topic, 10)
         self.lock = threading.Lock()
         self.goal_handle = None
@@ -271,7 +317,8 @@ class RosGestureIo:
         self.cmd_vel_sub = node.create_subscription(
             Twist, cmd_vel_topic, self._on_cmd_vel, 10, callback_group=callback_group)
 
-        self.gesturer = CoSpeechGesturer(self, self.send_home, config, logger=logger)
+        self.gesturer = CoSpeechGesturer(
+            self, self.send_home, config, head_gesture=self.head_gesture, logger=logger)
         self.timer = node.create_timer(0.05, self._tick, callback_group=callback_group)
 
     def destroy(self):
@@ -282,6 +329,7 @@ class RosGestureIo:
             self.node.destroy_subscription(sub)
         self.node.destroy_publisher(self.joint_pub)
         self.client.destroy()
+        self.head_client.destroy()
 
     # ── player interface ────────────────────────────────────────────────────
 
@@ -339,6 +387,20 @@ class RosGestureIo:
             self.pending = False
             self.goal_handle = None
 
+    def head_gesture(self, kind):
+        """Ask gesture_execution for a 'nod' or 'head_shake' (does not wait)."""
+        if not self.head_client.server_is_ready():
+            self.logger('head gesture %s skipped: gesture_execution is not running' % kind)
+            return
+        goal = self.Gesture.Goal()
+        goal.gesture_type = kind
+        angle, duration = self.head_gestures[kind]
+        goal.bow_nod_angle, goal.gesture_duration = int(angle), int(duration)
+        goal_id = uuid.uuid4().bytes
+        with self.lock:
+            self.own_goals.append(goal_id)   # before sending: its status may come first
+        self.head_client.send_goal_async(goal, goal_uuid=self.UUID(uuid=list(goal_id)))
+
     # ── other inputs ────────────────────────────────────────────────────────
 
     def send_home(self):
@@ -351,8 +413,9 @@ class RosGestureIo:
         self.joint_pub.publish(msg)
 
     def _on_status(self, action, msg):
-        active = sum(1 for s in msg.status_list if s.status in ACTIVE_GOAL_STATUSES)
         with self.lock:
+            active = sum(1 for s in msg.status_list if s.status in ACTIVE_GOAL_STATUSES
+                         and bytes(s.goal_info.goal_id.uuid) not in self.own_goals)
             self.active_goals[action] = active
             yielding = any(self.active_goals.values())
         self.gesturer.set_yielding(yielding)

@@ -47,9 +47,10 @@ Actions:
         result arrives when Pepper has finished speaking.
     /naoqi_driver/run_animation (naoqi_bridge_msgs/action/RunBehavior)
         Client playing co-speech gestures from Pepper's animation library.
-    /gesture_execution, /animate_behavior (status topics only)
+    /gesture_execution, /animate_behavior (status topics)
         Watched: while either has an active goal, co-speech gestures stop
-        and wait (deliberate gestures take priority).
+        and wait (deliberate gestures take priority). /gesture_execution
+        is also a client: the nod and head_shake for "yes" and "no".
     /naoqi_driver/play_audio (naoqi_bridge_msgs/action/PlayAudio)
         Client used to play an uploaded audio file on Pepper's speakers.
     /text_to_speech (dec_interfaces/action/TTS)
@@ -82,6 +83,12 @@ text_to_speech_configuration.yaml at launch or `ros2 param set` at runtime):
     gesture_joint_angles_topic (str, default: "/joint_angles")
     gesture_cmd_vel_topic (str, default: "/cmd_vel")
     gesture_home_speed (float, default: 0.15)
+    gesture_head_action (str, default: "/gesture_execution")
+    gesture_nod_angle_deg (int, default: 28)
+    gesture_nod_duration_ms (int, default: 1800)
+    gesture_shake_angle_deg (int, default: 20)
+    gesture_shake_duration_ms (int, default: 2200)
+        The nod ("yes") and head shake ("no") asked of gesture_execution.
     gesture_start_delay_s (float, default: 0.4)
         Audio streamed to Pepper (send_audio_buffer) is heard ~0.6 s after it
         is sent; gestures start this much after the audio is sent. Less than
@@ -210,6 +217,11 @@ class TextToSpeechNode(LifecycleNode):
         self.declare_parameter("gesture_joint_angles_topic", "/joint_angles")
         self.declare_parameter("gesture_cmd_vel_topic", "/cmd_vel")
         self.declare_parameter("gesture_home_speed", 0.15)
+        self.declare_parameter("gesture_head_action", "/gesture_execution")
+        self.declare_parameter("gesture_nod_angle_deg", 28)
+        self.declare_parameter("gesture_nod_duration_ms", 1800)
+        self.declare_parameter("gesture_shake_angle_deg", 20)
+        self.declare_parameter("gesture_shake_duration_ms", 2200)
         self.declare_parameter("gesture_start_delay_s", 0.4)
         # When Pepper has really finished speaking (mic unmute, action result)
         self.declare_parameter("speaker_lag_s", 0.6)
@@ -397,6 +409,11 @@ class TextToSpeechNode(LifecycleNode):
             cmd_vel_topic=p("gesture_cmd_vel_topic").value,
             yield_to_actions=actions,
             home_speed=float(p("gesture_home_speed").value),
+            head_gesture_action=p("gesture_head_action").value,
+            head_gestures={
+                kind: (p(f"gesture_{name}_angle_deg").value,
+                       p(f"gesture_{name}_duration_ms").value)
+                for kind, name in (("nod", "nod"), ("head_shake", "shake"))},
             callback_group=self._gesture_cb_group,
             logger=self._vlog)
         self.gestures.gesturer.set_enabled(enabled)

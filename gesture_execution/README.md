@@ -10,7 +10,7 @@ The **Gesture Execution** package is a ROS2 action server that executes various 
 
 ## ✨ Key Features
 - **ROS2 Native**: Built for ROS2 Humble with action-based interface
-- **Multiple Gesture Types**: Supports deictic, iconic, bowing, and nodding gestures
+- **Multiple Gesture Types**: Supports deictic, iconic, bowing, nodding, and head-shaking gestures
 - **Bézier Interpolation**: Smooth motion with continuous velocity and acceleration profiles
 - **Inverse Kinematics**: Calculates joint angles for pointing to specific 3D locations
 - **Joint Limit Safety**: Validates all motions against robot joint limits
@@ -112,6 +112,7 @@ stack via `dec_launch`'s `dec_system.launch.py`, which drives these transitions 
 |-------|------|-------------|
 | `/joint_angles_trajectory` | `naoqi_bridge_msgs/JointAnglesTrajectory` | Joint angle trajectory commands |
 | `/gesture_execution/visualization` | `visualization_msgs/Marker` | RViz2 visualization markers |
+| `/gesture_execution/head_busy` | `std_msgs/Bool` (latched) | True while a gesture moves the head or the camera with it (deictic, nod, head_shake, bow, iconic with `Leg`); `overt_attention` leaves the head alone meanwhile |
 
 ### Action Servers
 
@@ -127,19 +128,19 @@ stack via `dec_launch`'s `dec_system.launch.py`, which drives these transitions 
 
 | Field | Type | Description |
 |-------|------|-------------|
-| `gesture_type` | string | "deictic", "iconic", "bow", "nod" |
+| `gesture_type` | string | "deictic", "iconic", "bow", "nod", "head_shake" |
 | `gesture_name` | string | Name of predefined gesture (for iconic gestures) |
 | `gesture_duration` | int64 | Total time of the gesture in ms (1000-12000); 0 = default (below) |
-| `bow_nod_angle` | int64 | Angle for bowing/nodding in degrees |
+| `bow_nod_angle` | int64 | Angle for bowing/nodding in degrees; for `nod`, the total swing; for `head_shake`, the first swing |
 | `location_x` | float64 | X coordinate for pointing (meters) |
 | `location_y` | float64 | Y coordinate for pointing (meters) |
 | `location_z` | float64 | Z coordinate for pointing (meters) |
 
 `gesture_duration` is the whole gesture, for every type (`include/gesture_execution/gesture_timing.h`):
 iconic gestures are scaled to it, keeping their rhythm, but never played faster than 2x their own
-timing in `data/gesture.yaml` (a shorter request plays at that limit, with a warning); deictic, bow
-and nod go out and back within it. `0` means the default: an iconic gesture's own timing (`wave`
-8.2 s, `welcome` 5.0 s, `shake` 11.0 s), 2 s for deictic, bow and nod.
+timing in `data/gesture.yaml` (a shorter request plays at that limit, with a warning); deictic, bow,
+nod and head_shake go out and back within it. `0` means the default: an iconic gesture's own timing (`wave`
+8.2 s, `welcome` 5.0 s, `shake` 11.0 s), 2 s for deictic, bow, nod and head_shake.
 
 ### Result
 
@@ -188,11 +189,24 @@ ros2 action send_goal /gesture_execution dec_interfaces/action/Gesture \
 ```
 
 ### 4. Nodding Gestures
-Nods the robot's head at a specified angle (5-30°).
+Nods the robot's head around where it is looking (so a nod to a visitor at the side stays on them):
+down, up past the start, and back, swinging by the specified angle in total (5-30°), like NAOqi's own
+`Yes_1` (28°).
 
 ```bash
 ros2 action send_goal /gesture_execution dec_interfaces/action/Gesture \
-  "{gesture_type: 'nod', gesture_name: '', gesture_duration: 3000, bow_nod_angle: 15, \
+  "{gesture_type: 'nod', gesture_name: '', gesture_duration: 3000, bow_nod_angle: 28, \
+    location_x: 0.0, location_y: 0.0, location_z: 0.0}"
+```
+
+### 5. Head-Shaking Gestures
+Shakes the head around where it is looking: three swings, the first by the specified angle (5-30°),
+and back, like NAOqi's own `No_3` (20°). (The type
+is `head_shake`; `shake` is the handshake.)
+
+```bash
+ros2 action send_goal /gesture_execution dec_interfaces/action/Gesture \
+  "{gesture_type: 'head_shake', gesture_name: '', gesture_duration: 2200, bow_nod_angle: 20, \
     location_x: 0.0, location_y: 0.0, location_z: 0.0}"
 ```
 

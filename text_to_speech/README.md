@@ -102,6 +102,11 @@ action:
   editable). Body-talk gestures fill the rest of the speech. A sentence's
   keyword gesture takes over from the running gesture: at once from body-talk,
   and from an earlier keyword gesture once that has run 1 s.
+- "Yes" and "no" (groups with `head_gesture`) are a `nod` or `head_shake` goal
+  for `/gesture_execution`, made around where the head is looking, while the
+  arms go on with body-talk. Skipped if gesture_execution is not running. No
+  animation in the list moves the head, so `overt_attention` keeps it on the
+  visitor.
 - With `elevenlabs_pepper` streamed (the default), the whole text is one
   request and each sentence's start comes from ElevenLabs' character
   timestamps. Pepper's speaker plays streamed audio ~0.6 s after it is sent, so
@@ -205,6 +210,7 @@ ros2 action send_goal /text_to_speech dec_interfaces/action/TTS "{text: 'Hello, 
 | `/naoqi_driver/speech_with_feedback` | `naoqi_bridge_msgs/action/SpeechWithFeedback` | `naoqi_ros` engine |
 | `/naoqi_driver/play_audio` | `naoqi_bridge_msgs/action/PlayAudio` | `file` playback mode |
 | `/naoqi_driver/run_animation` | `naoqi_bridge_msgs/action/RunBehavior` | Co-speech gestures |
+| `/gesture_execution` | `dec_interfaces/action/Gesture` | Nod / head shake for "yes" / "no" |
 
 ## 🔌 Action Interface
 

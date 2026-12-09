@@ -14,6 +14,7 @@
   <depend>action_msgs</depend>
   <depend>geometry_msgs</depend>
   <depend>dec_interfaces</depend>
+  <depend>unique_identifier_msgs</depend>
   <depend>ament_index_python</depend>
   <!-- numpy is imported at module scope. scipy.signal.resample_poly is imported
        inside the resampling helpers; that is deferred loading, not optional, as

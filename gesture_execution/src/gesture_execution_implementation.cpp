@@ -2,8 +2,8 @@
  *
  * Implements GestureExecutionNode: loads gesture descriptors and topic
  * mappings from YAML, runs the /gesture_execution action server, and
- * computes/publishes the joint trajectories for deictic, iconic, bow, and
- * nod gestures. See gesture_execution_interface.h for the full
+ * computes/publishes the joint trajectories for deictic, iconic, bow, nod
+ * and head_shake gestures. See gesture_execution_interface.h for the full
  * subscriber/publisher/action/parameter reference and the lifecycle
  * state-machine diagram.
  *
@@ -176,6 +176,9 @@ GestureExecutionNode::CallbackReturn GestureExecutionNode::on_configure(
     "/joint_angles_trajectory", 10);
   marker_pub_ = create_publisher<visualization_msgs::msg::Marker>(
     "/gesture_execution/visualization", 10);
+  // Latched, so overt_attention started later still learns the state.
+  head_busy_pub_ = create_publisher<std_msgs::msg::Bool>(
+    "/gesture_execution/head_busy", rclcpp::QoS(1).transient_local());
 
   // Action server — handleGoal guards against inactive state
   action_server_ = rclcpp_action::create_server<GestureAction>(
@@ -245,6 +248,7 @@ GestureExecutionNode::CallbackReturn GestureExecutionNode::on_cleanup(
 {
   joint_traj_pub_.reset();
   marker_pub_.reset();
+  head_busy_pub_.reset();
   action_server_.reset();
   tf_listener_.reset();
   tf_buffer_.reset();
@@ -382,6 +386,15 @@ void GestureExecutionNode::execute(const std::shared_ptr<GoalHandleGesture> goal
   std::thread feedback_thread(&GestureExecutionNode::publishElapsedFeedback, this, goal_handle,
     start_time);
 
+  // overt_attention leaves the head alone while a gesture moves it.
+  std::vector<std::string> iconic_parts;
+  {
+    auto it = gestures_.find(goal->gesture_name.empty() ? gesture_type : goal->gesture_name);
+    if (it != gestures_.end()) {iconic_parts = it->second.arms;}
+  }
+  const bool moves_head = head_motion::movesHead(gesture_type, iconic_parts);
+  if (moves_head) {publishHeadBusy(true);}
+
   bool success = false;
   std::string error_message;
   try {
@@ -395,6 +408,7 @@ void GestureExecutionNode::execute(const std::shared_ptr<GoalHandleGesture> goal
 
   feedback_stop_ = true;
   if (feedback_thread.joinable()) {feedback_thread.join();}
+  if (moves_head) {publishHeadBusy(false);}
 
   result->success = success;
   result->actual_duration_seconds = static_cast<float>(nowSeconds() - start_time);
@@ -446,6 +460,8 @@ bool GestureExecutionNode::executeGesture(
     return executeBowingGesture(bow_nod_angle, gesture_duration_ms);
   } else if (gesture_type == "nod") {
     return executeNoddingGesture(bow_nod_angle, gesture_duration_ms);
+  } else if (gesture_type == "head_shake") {
+    return executeShakingGesture(bow_nod_angle, gesture_duration_ms);
   } else {
     return executeIconicGesture(gesture_type, gesture_duration_ms);
   }
@@ -774,23 +790,74 @@ bool GestureExecutionNode::executeBowingGesture(int64_t bow_angle, int64_t durat
 bool GestureExecutionNode::executeNoddingGesture(int64_t nod_angle, int64_t duration_ms)
 {
   try {
-    // Out and back in the total gesture_duration (0 = the default).
+    // Down, up and back in the total gesture_duration (0 = the default), from
+    // where the head is looking (head_motion.h), not from straight ahead.
     double duration_sec = gesture_timing::motionDurationS(duration_ms);
     double nod_angle_clamped =
       std::max(MIN_NOD_ANGLE, std::min(static_cast<double>(nod_angle), MAX_NOD_ANGLE));
     double nod_angle_rad = pepper_kinematics::degreesToRadians(nod_angle_clamped);
-    std::vector<std::string> joint_names = {"HeadPitch", "HeadYaw"};
-    std::vector<double> home_position = home_positions_.head;
-    std::vector<double> nod_position = {nod_angle_rad, 0.012271};
+    const auto [pitch, yaw] = settledHead();
     moveJointsBezier(
-      joint_names, {home_position, nod_position, home_position}, duration_sec,
-      true);
+      {"HeadPitch", "HeadYaw"}, head_motion::nodWaypoints(pitch, yaw, nod_angle_rad),
+      duration_sec, true);
     std::this_thread::sleep_for(std::chrono::duration<double>(duration_sec));
     return true;
   } catch (const std::exception & e) {
     RCLCPP_ERROR(get_logger(), "Nodding gesture failed: %s", e.what());
     return false;
   }
+}
+
+bool GestureExecutionNode::executeShakingGesture(int64_t shake_angle, int64_t duration_ms)
+{
+  try {
+    // Side to side and back in the total gesture_duration, around where the
+    // head is looking; bow_nod_angle is the first swing.
+    double duration_sec = gesture_timing::motionDurationS(duration_ms);
+    double angle_clamped =
+      std::max(MIN_NOD_ANGLE, std::min(static_cast<double>(shake_angle), MAX_NOD_ANGLE));
+    double angle_rad = pepper_kinematics::degreesToRadians(angle_clamped);
+    const auto [pitch, yaw] = settledHead();
+    moveJointsBezier(
+      {"HeadPitch", "HeadYaw"}, head_motion::shakeWaypoints(pitch, yaw, angle_rad),
+      duration_sec, true);
+    std::this_thread::sleep_for(std::chrono::duration<double>(duration_sec));
+    return true;
+  } catch (const std::exception & e) {
+    RCLCPP_ERROR(get_logger(), "Shaking gesture failed: %s", e.what());
+    return false;
+  }
+}
+
+std::pair<double, double> GestureExecutionNode::settledHead()
+{
+  // overt_attention stops commanding once head_busy is out, but NAOqi still
+  // finishes its last command: a gesture around a head on its way somewhere
+  // would end off the visitor. Wait until it has stood still for 150 ms
+  // (joint states arrive on the other executor thread), 0.8 s at most.
+  auto read = [this]() {
+      std::lock_guard<std::mutex> lock(state_mutex_);
+      return std::make_pair(joint_states_["HeadPitch"], joint_states_["HeadYaw"]);
+    };
+  auto head = read();
+  int still = 0;
+  for (int i = 0; i < 16 && still < 3; ++i) {
+    std::this_thread::sleep_for(std::chrono::milliseconds(50));
+    const auto now = read();
+    const bool moved = std::abs(now.first - head.first) > 0.005 ||
+      std::abs(now.second - head.second) > 0.005;
+    still = moved ? 0 : still + 1;
+    head = now;
+  }
+  return head;
+}
+
+void GestureExecutionNode::publishHeadBusy(bool busy)
+{
+  if (!head_busy_pub_) {return;}
+  std_msgs::msg::Bool msg;
+  msg.data = busy;
+  head_busy_pub_->publish(msg);
 }
 
 void GestureExecutionNode::moveJointsBezier(
