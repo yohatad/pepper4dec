@@ -77,6 +77,10 @@ text_to_speech_configuration.yaml at launch or `ros2 param set` at runtime):
     gesture_joint_angles_topic (str, default: "/joint_angles")
     gesture_cmd_vel_topic (str, default: "/cmd_vel")
     gesture_home_speed (float, default: 0.15)
+    gesture_start_delay_s (float, default: 0.4)
+        Audio streamed to Pepper (send_audio_buffer) is heard ~0.6 s after it
+        is sent; gestures start this much after the audio is sent. Less than
+        the full lag, as a gesture leads its word a little. 0 = no delay.
 
 Lifecycle:
     configure  -> read parameters, initialize the selected TTS backend, and
@@ -193,6 +197,7 @@ class TextToSpeechNode(LifecycleNode):
         self.declare_parameter("gesture_joint_angles_topic", "/joint_angles")
         self.declare_parameter("gesture_cmd_vel_topic", "/cmd_vel")
         self.declare_parameter("gesture_home_speed", 0.15)
+        self.declare_parameter("gesture_start_delay_s", 0.4)
 
     # ── Lifecycle callbacks ─────────────────────────────────────────────────────
 
@@ -208,6 +213,8 @@ class TextToSpeechNode(LifecycleNode):
         self.output_device = int(self.get_parameter("output_device").value)
         self.playback_method = self.get_parameter("playback_method").value
         self.stream_volume = float(self.get_parameter("stream_volume").value)
+        self.gesture_start_delay_s = max(
+            0.0, float(self.get_parameter("gesture_start_delay_s").value))
         self.elevenlabs_api_key = self.get_parameter("elevenlabs_api_key").value
         self.elevenlabs_voice_id = self.get_parameter("elevenlabs_voice_id").value
         self.elevenlabs_model = self.get_parameter("elevenlabs_model").value
@@ -764,19 +771,27 @@ class TextToSpeechNode(LifecycleNode):
         the first chunk on the speaker. With a SentenceTimeline, *gen* yields
         (audio, character start times) and each sentence's gesture starts
         when playback reaches it: the robot plays from the first send on, in
-        real time.
+        real time. Either way gestures start gesture_start_delay_s later, as
+        Pepper's speaker lags what it is sent.
         """
         volume = float(self.stream_volume)
+        delay = self.gesture_start_delay_s
         self.set_mic_enabled(False)
+        first_started = False
 
         def wait_and_start_sentences(t0, duration):
             """Sleep *duration*, starting sentence gestures as playback reaches them."""
+            nonlocal first_started
             end = time.monotonic() + duration
             while True:
                 now = time.monotonic()
+                heard = now - t0 - delay   # playback position the listener hears
                 if timeline is not None:
-                    for sentence in timeline.due(now - t0):
+                    for sentence in timeline.due(heard):
                         self.sentence_audio_started(sentence)
+                elif not first_started and heard >= 0.0:
+                    first_started = True
+                    self.playback_started()
                 if now >= end:
                     return
                 with self.state_lock:
@@ -800,13 +815,15 @@ class TextToSpeechNode(LifecycleNode):
                     return
                 if t0 is None:
                     t0 = time.monotonic()
-                    if timeline is None:
-                        self.playback_started()
                 sent_s += len(audio_list) / 4 / ROBOT_RATE   # stereo int16 bytes
                 wait_and_start_sentences(t0, wait_time)
-            if timeline is not None and t0 is not None:
-                # The robot is still playing the last piece.
-                wait_and_start_sentences(t0, t0 + sent_s - time.monotonic())
+            if t0 is not None:
+                # The robot is still playing the last piece; a gesture still
+                # due starts up to `delay` after the last audio is sent.
+                pending = (timeline.remaining() if timeline is not None
+                           else not first_started)
+                wait_and_start_sentences(
+                    t0, t0 + sent_s + (delay if pending else 0.0) - time.monotonic())
         finally:
             self.set_mic_enabled(True)
 
