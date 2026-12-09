@@ -79,9 +79,9 @@ output device, ElevenLabs voice settings, gesture topics and actions) with comme
 | Parameter | Description | Value |
 |-----------|-------------|-------|
 | `engine` | Synthesis + playback backend (above) | `naoqi_ros` |
-| `playback_method` | `stream` or `file` (pepper backends only) | `file` |
+| `playback_method` | `stream` or `file` (pepper backends only) | `stream` |
 | `voice` | Kokoro-82M voice (`af_bella`, `af_heart`, …) | `af_bella` |
-| `elevenlabs_voice_id` | ElevenLabs voice; the API key comes from `ELEVENLABS_API_KEY` | `D9xwB6HNBJ9h4YvQFWuE` |
+| `elevenlabs_voice_id` | ElevenLabs voice; the API key comes from `ELEVENLABS_API_KEY` | `hpp4J3VqNfWAUOO0d1Us` (Bella, American) |
 | `stream_volume` | PCM amplitude multiplier in `stream` mode | `2.0` |
 | `co_speech_gestures_enabled` | Gesture while talking (below) | `true` |
 | `verbose_mode` | Log each sentence as it is synthesised and played | `false` |

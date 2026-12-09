@@ -19,8 +19,10 @@ text_to_speech:
     # Playback method for *_pepper backends:
     #   "file"   - naoqi_driver SCPs WAV to robot, plays via ALAudioPlayer (full feedback)
     #              Requires passwordless SSH key access from driver machine to robot.
-    #   "stream" - Raw PCM chunks via send_audio_buffer / ALAudioDevice (no SCP needed)
-    playback_method: "file"
+    #   "stream" - Raw PCM chunks via send_audio_buffer / ALAudioDevice (no SCP needed).
+    #              With elevenlabs_pepper, audio plays as it arrives and co-speech
+    #              gestures start with the first chunk on the speaker.
+    playback_method: "stream"
 
     # naoqi_ros backend settings
     naoqi_speech_topic: "/speech"
@@ -34,7 +36,7 @@ text_to_speech:
 
     # ElevenLabs backend settings
     elevenlabs_api_key: ""  # Set via: export ELEVENLABS_API_KEY="sk_..."
-    elevenlabs_voice_id: "D9xwB6HNBJ9h4YvQFWuE"   # Rachel (default)
+    elevenlabs_voice_id: "hpp4J3VqNfWAUOO0d1Us"   # Bella: American, professional, bright
     elevenlabs_model: "eleven_turbo_v2_5"           # fastest model; eleven_multilingual_v2 for more languages
 
     # ElevenLabs voice settings (all 0.0–1.0; speed 0.7–1.2)
