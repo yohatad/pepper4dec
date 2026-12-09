@@ -14,23 +14,30 @@
 
 namespace hm = head_motion;
 
-TEST(HeadMotion, NodGoesDownUpAndBackAroundTheGaze)
+TEST(HeadMotion, NodGoesDownAndUpAroundTheGaze)
 {
   // Head turned 0.5 rad towards a visitor, slightly up.
-  const auto w = hm::nodWaypoints(-0.1, 0.5, 0.3);
-  ASSERT_EQ(w.size(), 3u);
-  for (const auto & p : w) {
-    EXPECT_DOUBLE_EQ(p[1], 0.5);    // yaw stays on the visitor
+  const auto w = hm::nodWaypoints(-0.1, 0.5, 0.5, 3);
+  ASSERT_EQ(w.size(), 7u);
+  for (size_t i = 0; i < w.size(); ++i) {
+    EXPECT_DOUBLE_EQ(w[i][1], 0.5);    // yaw stays on the visitor
+    const double pitch = i == 6 ? -0.1 : (i % 2 == 0 ? 0.1 : -0.4);
+    EXPECT_NEAR(w[i][0], pitch, 1e-9) << i;
   }
-  EXPECT_NEAR(w[0][0], 0.0, 1e-9);    // down by a third
-  EXPECT_NEAR(w[1][0], -0.3, 1e-9);   // up by two thirds
-  EXPECT_DOUBLE_EQ(w[2][0], -0.1);    // back to the gaze
+}
+
+TEST(HeadMotion, ALongerNodNodsMoreOften)
+{
+  EXPECT_EQ(hm::nodCount(1.0), 1);    // the shortest gesture
+  EXPECT_EQ(hm::nodCount(2.0), 1);    // the default
+  EXPECT_EQ(hm::nodCount(2.4), 2);
+  EXPECT_EQ(hm::nodCount(12.0), 2);
 }
 
 TEST(HeadMotion, NodKeepsItsSizeNearThePitchLimits)
 {
   for (const double pitch : {-0.68, 0.6}) {   // at a tall visitor; at the floor
-    const auto w = hm::nodWaypoints(pitch, 0.0, 0.45);
+    const auto w = hm::nodWaypoints(pitch, 0.0, 0.45, 1);
     EXPECT_NEAR(w[0][0] - w[1][0], 0.45, 1e-9) << pitch;
     EXPECT_GE(w[1][0], hm::kPitchMin);
     EXPECT_LE(w[0][0], hm::kPitchMax);

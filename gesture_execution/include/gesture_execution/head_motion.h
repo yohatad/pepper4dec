@@ -32,14 +32,22 @@ inline double clampPitch(double pitch) {return std::clamp(pitch, kPitchMin, kPit
 /// spent standing still.
 using Waypoints = std::vector<std::vector<double>>;
 
-/// A nod shaped like NAOqi's Yes_1 (measured: 9 deg down, then up to 19 deg
-/// above the start): down by a third of `swing_rad`, up by two thirds, and
-/// back to (pitch, yaw). Near a joint limit (looking up at a tall visitor)
-/// the swing is moved off the limit, so the nod stays as big.
-inline Waypoints nodWaypoints(double pitch, double yaw, double swing_rad)
+/// How many times a nod of `duration_s` goes down and up: at least 1.2 s
+/// each, so that it is not hurried, and twice at most.
+inline int nodCount(double duration_s)
 {
-  double down = pitch + swing_rad / 3.0;
-  double up = pitch - 2.0 * swing_rad / 3.0;
+  return std::clamp(static_cast<int>(duration_s / 1.2 + 1e-6), 1, 2);
+}
+
+/// A nod: `count` times down by 0.4 of `swing_rad` and up past the gaze by
+/// 0.6, then back to (pitch, yaw). NAOqi's Yes_1 goes 9 deg down and 19 up;
+/// at 23 deg this is 9 and 14, as more looked exaggerated on Pepper. Near a
+/// joint limit (looking up at a tall visitor) the swing is moved off the
+/// limit, so the nod stays as big.
+inline Waypoints nodWaypoints(double pitch, double yaw, double swing_rad, int count)
+{
+  double down = pitch + 0.4 * swing_rad;
+  double up = pitch - 0.6 * swing_rad;
   if (up < kPitchMin) {
     down += kPitchMin - up;
     up = kPitchMin;
@@ -48,7 +56,13 @@ inline Waypoints nodWaypoints(double pitch, double yaw, double swing_rad)
     up -= down - kPitchMax;
     down = kPitchMax;
   }
-  return {{down, yaw}, {clampPitch(up), yaw}, {pitch, yaw}};
+  Waypoints waypoints;
+  for (int i = 0; i < count; ++i) {
+    waypoints.push_back({down, yaw});
+    waypoints.push_back({clampPitch(up), yaw});
+  }
+  waypoints.push_back({pitch, yaw});
+  return waypoints;
 }
 
 /// A shake shaped like NAOqi's No_3 (measured: 20 deg right, 17 left, 15
