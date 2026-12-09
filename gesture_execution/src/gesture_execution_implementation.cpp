@@ -432,8 +432,8 @@ bool GestureExecutionNode::executeGesture(
   int64_t gesture_duration_ms, int64_t bow_nod_angle,
   double location_x, double location_y, double location_z)
 {
-  gesture_duration_ms =
-    std::max(MIN_GESTURE_DURATION_MS, std::min(gesture_duration_ms, MAX_GESTURE_DURATION_MS));
+  // The total time of the gesture; 0 = its default (gesture_timing.h).
+  gesture_duration_ms = gesture_timing::requestedDurationMs(gesture_duration_ms);
 
   if (gesture_type == "deictic") {
     return executeDeicticGesture(location_x, location_y, location_z, gesture_duration_ms);
@@ -598,7 +598,8 @@ bool GestureExecutionNode::executePointingMotion(
   double pointing_z)
 {
   try {
-    double duration_sec = duration_ms / 1000.0;
+    // Out and back in the total gesture_duration (0 = the default).
+    double duration_sec = gesture_timing::motionDurationS(duration_ms);
     auto head_angles = calculateHeadAnglesToTarget(pointing_x, pointing_y, pointing_z);
     double head_pitch = head_angles[0];
     double head_yaw = head_angles[1];
@@ -644,8 +645,8 @@ bool GestureExecutionNode::executePointingMotion(
 
     moveJointsBezier(
       joint_names, {home_waypoint, point_waypoint, return_waypoint},
-      duration_sec * 2, true);
-    std::this_thread::sleep_for(std::chrono::duration<double>(duration_sec * 2));
+      duration_sec, true);
+    std::this_thread::sleep_for(std::chrono::duration<double>(duration_sec));
     return true;
   } catch (const std::exception & e) {
     RCLCPP_ERROR(get_logger(), "Pointing motion failed: %s", e.what());
@@ -696,7 +697,9 @@ bool GestureExecutionNode::executeIconicGesture(
       if (!arm_times.empty()) {
         arm_duration = arm_times.back();
       } else {
-        arm_duration = duration_ms / 1000.0;
+        // No times in gesture.yaml: spread the waypoints evenly.
+        arm_duration = static_cast<double>(
+          duration_ms > 0 ? duration_ms : gesture_timing::DEFAULT_ICONIC_DURATION_MS) / 1000.0;
         size_t num_waypoints = aw.waypoints.size();
         arm_times.resize(num_waypoints);
         for (size_t i = 0; i < num_waypoints; ++i) {
@@ -723,6 +726,20 @@ bool GestureExecutionNode::executeIconicGesture(
       return false;
     }
 
+    // gesture_duration is the total time: scale the whole gesture to it,
+    // keeping its rhythm, but never faster than MAX_ICONIC_SPEEDUP x.
+    const double scale = gesture_timing::iconicTimeScale(max_duration, duration_ms);
+    if (duration_ms > 0 && scale * max_duration > duration_ms / 1000.0 + 1e-6) {
+      RCLCPP_WARN(
+        get_logger(), "'%s': %.1f s requested; played in %.1f s, the fastest safe (%.1fx its "
+        "own %.1f s)", gesture_name.c_str(), duration_ms / 1000.0, scale * max_duration,
+        gesture_timing::MAX_ICONIC_SPEEDUP, max_duration);
+    }
+    for (auto & t : all_times) {
+      t = static_cast<float>(t * scale);
+    }
+    max_duration *= scale;
+
     publishJointTrajectory(all_joint_names, all_joint_angles, all_times, true);
     std::this_thread::sleep_for(std::chrono::duration<double>(max_duration));
     return true;
@@ -735,7 +752,8 @@ bool GestureExecutionNode::executeIconicGesture(
 bool GestureExecutionNode::executeBowingGesture(int64_t bow_angle, int64_t duration_ms)
 {
   try {
-    double duration_sec = duration_ms / 1000.0;
+    // Out and back in the total gesture_duration (0 = the default).
+    double duration_sec = gesture_timing::motionDurationS(duration_ms);
     double bow_angle_clamped =
       std::max(MIN_BOW_ANGLE, std::min(static_cast<double>(bow_angle), MAX_BOW_ANGLE));
     double bow_angle_rad = -pepper_kinematics::degreesToRadians(bow_angle_clamped);
@@ -743,9 +761,9 @@ bool GestureExecutionNode::executeBowingGesture(int64_t bow_angle, int64_t durat
     std::vector<double> home_position = home_positions_.leg;
     std::vector<double> bow_position = {bow_angle_rad, -0.00766, 0.03221};
     moveJointsBezier(
-      joint_names, {home_position, bow_position, home_position}, duration_sec * 2,
+      joint_names, {home_position, bow_position, home_position}, duration_sec,
       true);
-    std::this_thread::sleep_for(std::chrono::duration<double>(duration_sec * 2));
+    std::this_thread::sleep_for(std::chrono::duration<double>(duration_sec));
     return true;
   } catch (const std::exception & e) {
     RCLCPP_ERROR(get_logger(), "Bowing gesture failed: %s", e.what());
@@ -756,7 +774,8 @@ bool GestureExecutionNode::executeBowingGesture(int64_t bow_angle, int64_t durat
 bool GestureExecutionNode::executeNoddingGesture(int64_t nod_angle, int64_t duration_ms)
 {
   try {
-    double duration_sec = duration_ms / 1000.0;
+    // Out and back in the total gesture_duration (0 = the default).
+    double duration_sec = gesture_timing::motionDurationS(duration_ms);
     double nod_angle_clamped =
       std::max(MIN_NOD_ANGLE, std::min(static_cast<double>(nod_angle), MAX_NOD_ANGLE));
     double nod_angle_rad = pepper_kinematics::degreesToRadians(nod_angle_clamped);
@@ -764,9 +783,9 @@ bool GestureExecutionNode::executeNoddingGesture(int64_t nod_angle, int64_t dura
     std::vector<double> home_position = home_positions_.head;
     std::vector<double> nod_position = {nod_angle_rad, 0.012271};
     moveJointsBezier(
-      joint_names, {home_position, nod_position, home_position}, duration_sec * 2,
+      joint_names, {home_position, nod_position, home_position}, duration_sec,
       true);
-    std::this_thread::sleep_for(std::chrono::duration<double>(duration_sec * 2));
+    std::this_thread::sleep_for(std::chrono::duration<double>(duration_sec));
     return true;
   } catch (const std::exception & e) {
     RCLCPP_ERROR(get_logger(), "Nodding gesture failed: %s", e.what());

@@ -1,6 +1,10 @@
 # Request
 string gesture_type
 string gesture_name
+# Total time of the gesture in ms (1000-12000), for every type: iconic
+# gestures are scaled to it (at most 2x their own speed), deictic/bow/nod go
+# out and back in it. 0 = the default: an iconic gesture's own timing in
+# gesture.yaml, 2 s for deictic/bow/nod.
 int64 gesture_duration
 int64 bow_nod_angle
 float64 location_x

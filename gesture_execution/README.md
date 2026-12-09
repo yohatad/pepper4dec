@@ -129,11 +129,17 @@ stack via `dec_launch`'s `dec_system.launch.py`, which drives these transitions 
 |-------|------|-------------|
 | `gesture_type` | string | "deictic", "iconic", "bow", "nod" |
 | `gesture_name` | string | Name of predefined gesture (for iconic gestures) |
-| `gesture_duration` | int64 | Duration in milliseconds (1000-5000) |
+| `gesture_duration` | int64 | Total time of the gesture in ms (1000-12000); 0 = default (below) |
 | `bow_nod_angle` | int64 | Angle for bowing/nodding in degrees |
 | `location_x` | float64 | X coordinate for pointing (meters) |
 | `location_y` | float64 | Y coordinate for pointing (meters) |
 | `location_z` | float64 | Z coordinate for pointing (meters) |
+
+`gesture_duration` is the whole gesture, for every type (`include/gesture_execution/gesture_timing.h`):
+iconic gestures are scaled to it, keeping their rhythm, but never played faster than 2x their own
+timing in `data/gesture.yaml` (a shorter request plays at that limit, with a warning); deictic, bow
+and nod go out and back within it. `0` means the default: an iconic gesture's own timing (`wave`
+8.2 s, `welcome` 5.0 s, `shake` 11.0 s), 2 s for deictic, bow and nod.
 
 ### Result
 
@@ -156,7 +162,7 @@ Points to a specific 3D location in the environment using inverse kinematics.
 
 ```bash
 ros2 action send_goal /gesture_execution dec_interfaces/action/Gesture \
-  "{gesture_type: 'deictic', gesture_name: '', gesture_duration: 2000, bow_nod_angle: 0, \
+  "{gesture_type: 'deictic', gesture_name: '', gesture_duration: 4000, bow_nod_angle: 0, \
     location_x: 2.0, location_y: 1.5, location_z: 0.8}"
 ```
 
@@ -168,7 +174,7 @@ Executes predefined arm motions from gesture.yaml:
 
 ```bash
 ros2 action send_goal /gesture_execution dec_interfaces/action/Gesture \
-  "{gesture_type: 'iconic', gesture_name: 'wave', gesture_duration: 3000, bow_nod_angle: 0, \
+  "{gesture_type: 'iconic', gesture_name: 'wave', gesture_duration: 0, bow_nod_angle: 0, \
     location_x: 0.0, location_y: 0.0, location_z: 0.0}"
 ```
 
@@ -177,7 +183,7 @@ Bows the robot forward at a specified angle (5-45°).
 
 ```bash
 ros2 action send_goal /gesture_execution dec_interfaces/action/Gesture \
-  "{gesture_type: 'bow', gesture_name: '', gesture_duration: 2500, bow_nod_angle: 30, \
+  "{gesture_type: 'bow', gesture_name: '', gesture_duration: 5000, bow_nod_angle: 30, \
     location_x: 0.0, location_y: 0.0, location_z: 0.0}"
 ```
 
@@ -186,7 +192,7 @@ Nods the robot's head at a specified angle (5-30°).
 
 ```bash
 ros2 action send_goal /gesture_execution dec_interfaces/action/Gesture \
-  "{gesture_type: 'nod', gesture_name: '', gesture_duration: 1500, bow_nod_angle: 15, \
+  "{gesture_type: 'nod', gesture_name: '', gesture_duration: 3000, bow_nod_angle: 15, \
     location_x: 0.0, location_y: 0.0, location_z: 0.0}"
 ```
 

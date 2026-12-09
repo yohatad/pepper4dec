@@ -52,9 +52,10 @@
 #include <visualization_msgs/msg/marker.hpp>
 #include <naoqi_bridge_msgs/msg/joint_angles_trajectory.hpp>
 
+#include "gesture_execution/gesture_timing.h"
+
 // ── Constants ─────────────────────────────────────────────────────────────────
-constexpr int64_t MIN_GESTURE_DURATION_MS = 1000;
-constexpr int64_t MAX_GESTURE_DURATION_MS = 5000;
+// Gesture durations: gesture_timing.h (gesture_duration is the total time).
 
 constexpr double UPPER_ARM_LENGTH = 150.0;
 constexpr double SHOULDER_OFFSET_X = -57.0;

@@ -100,6 +100,10 @@ if(BUILD_TESTING)
     src/gesture_pepper_kinematics.cpp
   )
   target_include_directories(test_pepper_kinematics PRIVATE include)
+
+  # What gesture_duration means (header-only, no ROS).
+  ament_add_gtest(test_gesture_timing test/test_gesture_timing.cpp)
+  target_include_directories(test_gesture_timing PRIVATE include)
 endif()
 
 ament_package()

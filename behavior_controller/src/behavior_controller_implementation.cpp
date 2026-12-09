@@ -213,7 +213,8 @@ BT::PortsList GestureNode::providedPorts()
     BT::InputPort<std::string>("action_name", "/gesture_execution", "Action server name"),
     BT::InputPort<std::string>("gesture_type", "", "Gesture type (e.g. iconic, deictic, bow, nod)"),
     BT::InputPort<std::string>("gesture_name", "", "Gesture name (e.g. welcome, wave, shake)"),
-    BT::InputPort<int64_t>("gesture_duration", 0, "Duration in ms"),
+    BT::InputPort<int64_t>(
+      "gesture_duration", 0, "Total duration in ms (0 = the gesture's default)"),
     BT::InputPort<int64_t>("bow_nod_angle", 0, "Bow/nod angle in degrees"),
     BT::InputPort<double>("location_x", 0.0, "Target x (metres)"),
     BT::InputPort<double>("location_y", 0.0, "Target y (metres)"),
