@@ -10,8 +10,8 @@ text_to_speech:
     #   "kokoro_pepper"      - Kokoro-82M synthesised locally, Pepper's speakers
     #   "elevenlabs_local"   - ElevenLabs API synthesised, laptop speakers
     #   "elevenlabs_pepper"  - ElevenLabs API synthesised, Pepper's speakers
-    # naoqi_ros: Pepper's own voice. Speech ends after an estimate
-    # (chars_per_second + speech_padding_s below), not on a playback signal.
+    # naoqi_ros: Pepper's own voice, through naoqi_driver's speech action,
+    # which reports when Pepper has finished speaking.
     # Override per run with the launch argument tts_engine, e.g.
     # tts_engine:=elevenlabs_pepper.
     engine: "naoqi_ros"
@@ -25,7 +25,9 @@ text_to_speech:
     playback_method: "stream"
 
     # naoqi_ros backend settings
-    naoqi_speech_topic: "/speech"
+    naoqi_speech_action: "/naoqi_driver/speech_with_feedback"
+    # Speaking-rate estimate: only the action goal's timeout (twice the
+    # estimate) and naoqi_ros' safety limit if NAOqi never reports the end.
     chars_per_second: 12.0
     speech_padding_s: 0.5
 
@@ -73,3 +75,13 @@ text_to_speech:
     # to Pepper; start gestures this much later. Less than the full lag: a
     # gesture naturally leads its word a little. 0 = no delay.
     gesture_start_delay_s: 0.4
+
+    # When Pepper has really finished speaking. Speech recognition
+    # (/speech_event/set_enabled) stays muted, and a /text_to_speech goal
+    # does not succeed, until then, so a behaviour tree can listen as soon
+    # as the goal returns. Without this speech_event transcribed Pepper's
+    # last words (tested on Pepper, 2026-12-09).
+    # Streamed audio is still playing speaker_lag_s after its play time.
+    speaker_lag_s: 0.6
+    # The room's echo once the sound has ended, every engine.
+    echo_tail_s: 0.3

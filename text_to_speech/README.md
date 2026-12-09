@@ -58,7 +58,7 @@ argument `tts_engine:=<engine>` overrides `engine` for one run.
 
 | `engine` value | Synthesis | Playback |
 |----------------|-----------|----------|
-| `naoqi_ros` | Pepper on-board ALTextToSpeech | Pepper speakers (no extra deps) |
+| `naoqi_ros` | Pepper's own NAOqi voice (`/naoqi_driver/speech_with_feedback`) | Pepper speakers (no extra deps) |
 | `kokoro_local` | Kokoro-82M (local GPU/CPU) | Laptop speakers via sounddevice |
 | `kokoro_pepper` | Kokoro-82M (local GPU/CPU) | Pepper speakers via naoqi_driver |
 | `elevenlabs_local` | ElevenLabs API (streaming) | Laptop speakers via sounddevice |
@@ -73,8 +73,8 @@ argument `tts_engine:=<engine>` overrides `engine` for one run.
 
 ### Main Parameters
 
-The file lists the rest (speaking-rate estimate for `naoqi_ros`, sample rate and
-output device, ElevenLabs voice settings, gesture topics and actions) with comments.
+The file lists the rest (sample rate and output device, ElevenLabs voice
+settings, gesture topics and actions, the end-of-speech timing) with comments.
 
 | Parameter | Description | Value |
 |-----------|-------------|-------|
@@ -84,6 +84,8 @@ output device, ElevenLabs voice settings, gesture topics and actions) with comme
 | `elevenlabs_voice_id` | ElevenLabs voice; the API key comes from `ELEVENLABS_API_KEY` | `hpp4J3VqNfWAUOO0d1Us` (Bella, American) |
 | `stream_volume` | PCM amplitude multiplier in `stream` mode | `2.0` |
 | `co_speech_gestures_enabled` | Gesture while talking (below) | `true` |
+| `speaker_lag_s` | How long Pepper still plays streamed audio after its play time | `0.6` |
+| `echo_tail_s` | Echo time after the sound ends, before speech recognition listens again | `0.3` |
 | `verbose_mode` | Log each sentence as it is synthesised and played | `false` |
 
 ## 🙌 Co-speech Gestures
@@ -117,7 +119,26 @@ action:
 - No gestures while the base moves (`/cmd_vel`), and the tree can switch them
   off and on with `/text_to_speech/set_gestures_enabled` (`std_srvs/SetBool`).
 
-`naoqi_ros` speaks with `ALTextToSpeech`, so it is gestured the same way.
+`naoqi_ros` speaks through `naoqi_driver`'s speech action with NAOqi's own body
+language off, so it is gestured the same way.
+
+## 🔇 Not Hearing Itself
+
+While Pepper speaks, speech recognition is muted through
+`/speech_event/set_enabled`, for every engine, and a `/text_to_speech` goal
+succeeds only once Pepper has really finished: the behaviour tree can start
+listening the moment the goal returns. The end of speech is:
+
+- `naoqi_ros`: the result of `/naoqi_driver/speech_with_feedback`, sent when
+  NAOqi has finished speaking. Pepper's echo cancellation does not keep its own
+  voice out of the microphones.
+- `file` playback: the end reported by ALAudioPlayer.
+- `stream` playback: the audio's play time plus `speaker_lag_s` (0.6 s), as
+  Pepper's speaker plays streamed audio that much after it is sent.
+
+Then `echo_tail_s` (0.3 s) more for the room's echo. Without this, speech_event
+transcribed the last word or two of Pepper's replies (all of them with
+`naoqi_ros`).
 
 ## 🚀 Running
 
@@ -154,14 +175,13 @@ ros2 action send_goal /text_to_speech dec_interfaces/action/TTS "{text: 'Hello, 
 | Topic | Type | Description |
 |-------|------|-------------|
 | `/text_to_speech/speaking` | `std_msgs/Bool` | `True` while Pepper is speaking |
-| `/speech` | `std_msgs/String` | Text forwarded to NAOqi TTS (naoqi_ros backend only) |
 | `/joint_angles` | `naoqi_bridge_msgs/JointAnglesWithSpeed` | Arms' home pose after speech (co-speech gestures) |
 
 ### Action Servers
 
 | Action | Type | Description |
 |--------|------|-------------|
-| `/text_to_speech` | `dec_interfaces/action/TTS` | Speak text and block until complete |
+| `/text_to_speech` | `dec_interfaces/action/TTS` | Speak text; succeeds once Pepper has finished speaking it |
 
 ### Services
 
@@ -173,7 +193,7 @@ ros2 action send_goal /text_to_speech dec_interfaces/action/TTS "{text: 'Hello, 
 
 | Service | Type | Used when |
 |---------|------|----------|
-| `/speech_event/set_enabled` | `std_srvs/SetBool` | Mute/unmute mic during playback |
+| `/speech_event/set_enabled` | `std_srvs/SetBool` | Mute speech recognition until Pepper has finished speaking |
 | `/naoqi_driver/load_audio_file` | `naoqi_bridge_msgs/srv/LoadAudioFile` | `file` playback mode |
 | `/naoqi_driver/unload_audio_file` | `naoqi_bridge_msgs/srv/UnloadAudioFile` | `file` playback mode |
 | `/naoqi_driver/send_audio_buffer` | `naoqi_bridge_msgs/srv/SendAudioBuffer` | `stream` playback mode |
@@ -182,6 +202,7 @@ ros2 action send_goal /text_to_speech dec_interfaces/action/TTS "{text: 'Hello, 
 
 | Action | Type | Used when |
 |--------|------|----------|
+| `/naoqi_driver/speech_with_feedback` | `naoqi_bridge_msgs/action/SpeechWithFeedback` | `naoqi_ros` engine |
 | `/naoqi_driver/play_audio` | `naoqi_bridge_msgs/action/PlayAudio` | `file` playback mode |
 | `/naoqi_driver/run_animation` | `naoqi_bridge_msgs/action/RunBehavior` | Co-speech gestures |
 
@@ -249,7 +270,7 @@ flowchart TD
     B(["/text_to_speech action goal"]) --> C
     C --> D["speak_sentence()"]
     D --> E{"engine"}
-    E -- "naoqi_ros" --> F(["/speech"])
+    E -- "naoqi_ros" --> F(["/naoqi_driver/speech_with_feedback"])
     E -- "kokoro_local /\nelevenlabs_local" --> G["sounddevice"]
     E -- "kokoro_pepper /\nelevenlabs_pepper" --> H{"playback_method"}
     H -- "stream" --> I["send_audio_buffer"]
