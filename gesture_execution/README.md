@@ -169,8 +169,8 @@ ros2 action send_goal /gesture_execution dec_interfaces/action/Gesture \
 
 ### 2. Iconic Gestures (Predefined Arm Motions)
 Executes predefined arm motions from gesture.yaml:
-- `welcome` - Welcome gesture (both arms + leg)
-- `wave` - Wave gesture (right arm)
+- `welcome` - Welcome gesture (both arms, palms open, + leg)
+- `wave` - Wave gesture (right arm, palm open)
 - `shake` - Handshake gesture (right arm)
 
 ```bash

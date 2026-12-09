@@ -97,7 +97,7 @@ built-in animation library through `naoqi_driver`'s `/naoqi_driver/run_animation
 action:
 
 - When a sentence's audio starts (not when synthesis starts), the first keyword
-  in it picks a matching gesture: "hello" waves, "you" points to the listener,
+  in it picks a matching gesture: "you" points to the listener,
   "this" shows, "I don't know" shrugs ... (`data/co_speech_gestures.yaml`,
   editable). Body-talk gestures fill the rest of the speech. A sentence's
   keyword gesture takes over from the running gesture: at once from body-talk,
