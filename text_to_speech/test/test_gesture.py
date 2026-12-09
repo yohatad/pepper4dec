@@ -7,11 +7,13 @@ ends, and deliberate gestures (gesture_execution) taking priority.
 
 import os
 import random
+import threading
+from types import SimpleNamespace
 
 import pytest
 
 from text_to_speech.text_to_speech_gesture import (
-    CoSpeechGesturer, keyword_group, load_gesture_config)
+    CoSpeechGesturer, RosGestureIo, keyword_group, load_gesture_config)
 
 CONFIG_PATH = os.path.join(os.path.dirname(__file__), '..', 'data', 'co_speech_gestures.yaml')
 CONFIG = load_gesture_config(CONFIG_PATH)
@@ -56,6 +58,14 @@ def rig():
     g = CoSpeechGesturer(player, lambda: homes.append(clock.t), CONFIG,
                          rng=random.Random(0), clock=clock)
     return g, player, clock, homes
+
+
+@pytest.fixture
+def head_rig():
+    player, clock, heads = FakePlayer(), Clock(), []
+    g = CoSpeechGesturer(player, lambda: None, CONFIG, head_gesture=heads.append,
+                         rng=random.Random(0), clock=clock)
+    return g, player, clock, heads
 
 
 def name(group):
@@ -283,6 +293,76 @@ def test_no_takeover_while_a_deliberate_gesture_holds_the_arms(rig):
     g.step()
     g.step()
     assert len(player.started) == 1
+
+
+# ── head gestures ───────────────────────────────────────────────────────────
+
+# Animations measured to move the head on the robot (2026-12-09).
+HEAD_MOVERS = {
+    'Enthusiastic_4', 'Enthusiastic_5', 'Great_1', 'No_3', 'No_8', 'No_9', 'Yes_1', 'Yes_2',
+    'Yes_3', 'IDontKnow_1', 'IDontKnow_2', 'Maybe_1', 'BodyTalk_1', 'BodyTalk_2'}
+
+
+def test_no_animation_moves_the_head():
+    names = CONFIG['body_talk'] + [a for _, _, anims in GROUPS for a in anims]
+    assert not HEAD_MOVERS & {n.split('/')[-1] for n in names}
+
+
+@pytest.mark.parametrize('sentence,kind', [
+    ('Yes, it is open.', 'nod'), ('No, it is closed.', 'head_shake')])
+def test_yes_and_no_move_the_head_and_the_arms_body_talk(head_rig, sentence, kind):
+    g, player, clock, heads = head_rig
+    g.sentence_started(sentence)
+    g.step()
+    assert heads == [kind]
+    assert '/BodyTalk/' in player.started[-1]
+
+
+def test_a_head_gesture_does_not_interrupt_the_arms(head_rig):
+    g, player, clock, heads = head_rig
+    g.sentence_started('The exhibition opens at nine.')
+    g.step()
+    g.sentence_started('Yes, every day.')
+    g.step()
+    assert heads == ['nod'] and player.cancels == 0
+
+
+@pytest.mark.parametrize('block', [
+    lambda g: g.set_enabled(False),
+    lambda g: g.set_yielding(True),
+    lambda g: g.set_base_moving(True)])
+def test_no_head_gesture_when_gestures_are_not_allowed(head_rig, block):
+    g, player, clock, heads = head_rig
+    block(g)
+    g.sentence_started('Yes, it is open.')
+    assert heads == []
+
+
+def _status(goal_id, status):
+    info = SimpleNamespace(goal_id=SimpleNamespace(uuid=list(goal_id)))
+    return SimpleNamespace(goal_info=info, status=status)
+
+
+def test_our_own_head_gesture_is_not_yielded_to_but_another_goal_is():
+    io = RosGestureIo.__new__(RosGestureIo)
+    yielding = []
+    io.lock, io.active_goals = threading.Lock(), {}
+    io.own_goals = [bytes(range(16))]
+    io.gesturer = SimpleNamespace(set_yielding=yielding.append)
+    ours, other = _status(range(16), 2), _status([7] * 16, 2)
+    io._on_status('/gesture_execution', SimpleNamespace(status_list=[ours]))
+    io._on_status('/gesture_execution', SimpleNamespace(status_list=[ours, other]))
+    assert yielding == [False, True]
+
+
+@pytest.mark.parametrize('group', [
+    'head_gesture: wave', 'animations: []'])
+def test_a_bad_keyword_group_is_refused(tmp_path, group):
+    p = tmp_path / 'g.yaml'
+    p.write_text('body_talk: [a]\nkeyword_groups:\n  - name: x\n    words: [x]\n    %s\n'
+                 % group)
+    with pytest.raises(ValueError):
+        load_gesture_config(str(p))
 
 
 def test_a_bad_config_is_refused(tmp_path):

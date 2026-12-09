@@ -9,6 +9,12 @@
 # order below, with a word or phrase in the sentence. The rest of the
 # sentence, and sentences without a keyword, get body_talk gestures. Matching
 # is on whole words, case-insensitive.
+#
+# No animation here moves the head: overt_attention keeps it on the visitor,
+# and NAOqi's head animations (Yes_*, No_*, Great_*, Enthusiastic_* ...) go to
+# fixed angles, i.e. look away from them. A group with head_gesture (nod or
+# head_shake) instead asks gesture_execution for one around the gaze, while
+# the arms go on with body_talk.
 
 prefix: "animations/Stand/"
 
@@ -19,19 +25,18 @@ keyword_groups:
     animations: ["Gestures/Hey_3", "Gestures/Hey_7"]
   - name: dont_know
     words: ["don't know", "do not know", "not sure", "no idea"]
-    animations: ["Gestures/IDontKnow_1", "Gestures/IDontKnow_2", "Gestures/IDontKnow_3"]
+    # IDontKnow_1/_2 turn the head ~15 deg and tilt it ~26 deg; _3 leaves it to
+    # overt_attention (measured on the robot, 2026-12-09).
+    animations: ["Gestures/IDontKnow_3"]
   - name: "yes"   # quoted: bare yes/no are booleans in YAML
     words: ["yes", "sure", "exactly", "correct", "absolutely"]
-    animations: ["Gestures/Yes_1", "Gestures/Yes_2", "Gestures/Yes_3"]
+    head_gesture: nod
   - name: "no"
     words: ["no", "never"]
-    animations: ["Gestures/No_3", "Gestures/No_8", "Gestures/No_9"]
+    head_gesture: head_shake
   - name: please
     words: ["please", "thank you", "thanks"]
     animations: ["Gestures/Please_1", "Gestures/Please_2", "Gestures/Please_3"]
-  - name: great
-    words: ["great", "wonderful", "amazing", "excellent", "fantastic"]
-    animations: ["Gestures/Great_1", "Gestures/Enthusiastic_4", "Gestures/Enthusiastic_5"]
   - name: you
     words: ["you", "your", "yours"]
     animations: ["Gestures/You_1", "Gestures/You_4", "Gestures/You_5"]
@@ -46,14 +51,16 @@ keyword_groups:
     animations: ["Gestures/Everything_1", "Gestures/Everything_2", "Gestures/Everything_3"]
   - name: thinking
     words: ["think", "maybe", "perhaps", "let me see"]
-    animations: ["Gestures/Thinking_1", "Gestures/Maybe_1"]
+    # Maybe_1 turned the head 16 deg and left it tilted 11 deg (2026-12-09).
+    animations: ["Gestures/Thinking_1"]
   - name: far
     words: ["far", "away"]
     animations: ["Gestures/Far_1", "Gestures/Far_2"]
 
 # Talking motion between and after keyword gestures, as ALAnimatedSpeech uses.
+# BodyTalk_1 and _2 are left out: they turn the head (10 and 4 deg) and leave
+# it turned, against overt_attention; the other 14 do not move it (2026-12-09).
 body_talk: [
-  "BodyTalk/Speaking/BodyTalk_1", "BodyTalk/Speaking/BodyTalk_2",
   "BodyTalk/Speaking/BodyTalk_3", "BodyTalk/Speaking/BodyTalk_4",
   "BodyTalk/Speaking/BodyTalk_5", "BodyTalk/Speaking/BodyTalk_6",
   "BodyTalk/Speaking/BodyTalk_7", "BodyTalk/Speaking/BodyTalk_8",

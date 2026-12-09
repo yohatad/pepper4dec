@@ -1,7 +1,7 @@
 /* gesture_execution_interface.h
  *
  * Lifecycle node implementing Pepper's gesture execution action server,
- * providing deictic, iconic, bowing, and nodding gestures with
+ * providing deictic, iconic, bowing, nodding and head-shaking gestures with
  * elapsed-time feedback. Loads gesture descriptors and topic mappings
  * from YAML, computes the joint trajectories needed to perform a
  * requested gesture (using inverse kinematics for deictic pointing via
@@ -42,6 +42,7 @@
 #include <mutex>
 #include <atomic>
 #include <memory>
+#include <utility>
 
 #include <rclcpp/rclcpp.hpp>
 #include <rclcpp_action/rclcpp_action.hpp>
@@ -49,10 +50,12 @@
 #include <sensor_msgs/msg/joint_state.hpp>
 #include <nav_msgs/msg/odometry.hpp>
 #include <geometry_msgs/msg/point.hpp>
+#include <std_msgs/msg/bool.hpp>
 #include <visualization_msgs/msg/marker.hpp>
 #include <naoqi_bridge_msgs/msg/joint_angles_trajectory.hpp>
 
 #include "gesture_execution/gesture_timing.h"
+#include "gesture_execution/head_motion.h"
 
 // ── Constants ─────────────────────────────────────────────────────────────────
 // Gesture durations: gesture_timing.h (gesture_duration is the total time).
@@ -236,6 +239,11 @@ private:
   bool executeIconicGesture(const std::string & gesture_name, int64_t duration_ms);
   bool executeBowingGesture(int64_t bow_angle, int64_t duration_ms);
   bool executeNoddingGesture(int64_t nod_angle, int64_t duration_ms);
+  bool executeShakingGesture(int64_t shake_angle, int64_t duration_ms);
+  // The head's {HeadPitch, HeadYaw} from /joint_states, once it stands still.
+  std::pair<double, double> settledHead();
+  // /gesture_execution/head_busy: true while a gesture moves the head.
+  void publishHeadBusy(bool busy);
 
   // Publishes a JointAnglesTrajectory directly from already-flattened,
   // joint-major joint_angles/times (one entry per (joint, waypoint) pair).
@@ -286,6 +294,7 @@ private:
   rclcpp_lifecycle::LifecyclePublisher<naoqi_bridge_msgs::msg::JointAnglesTrajectory>::SharedPtr
     joint_traj_pub_;
   rclcpp_lifecycle::LifecyclePublisher<visualization_msgs::msg::Marker>::SharedPtr marker_pub_;
+  rclcpp_lifecycle::LifecyclePublisher<std_msgs::msg::Bool>::SharedPtr head_busy_pub_;
   rclcpp::Subscription<sensor_msgs::msg::JointState>::SharedPtr joint_sub_;
   rclcpp::Subscription<nav_msgs::msg::Odometry>::SharedPtr pose_sub_;
   rclcpp_action::Server<GestureAction>::SharedPtr action_server_;
