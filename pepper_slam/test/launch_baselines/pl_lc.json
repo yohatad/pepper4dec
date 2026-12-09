@@ -30,7 +30,7 @@
     "prop_at_freq_of_imu": "True",
     "runtime_pos_log_enable": "False",
     "space_down_sample": "True",
-    "use_imu_as_input": "True",
+    "use_imu_as_input": "False",
     "use_sim_time": "false"
    }
   ],
@@ -40,20 +40,31 @@
   ]
  },
  {
-  "exe": "lio_odom_bridge.py",
+  "exe": "lio_odom_bridge",
   "name": "lio_odom_bridge",
   "ns": "<node_namespace_unspecified>",
   "params": [
+   "<unresolved>",
    {
-    "flatten_base_frame": "false",
-    "level_frame_as_child": "false",
+    "flatten_base_frame": "False",
     "lidar_imu_frame": "camera_imu_optical_frame",
-    "odom_topic": "/odom_lio\n...\n",
-    "publish_level_frame": "false",
+    "publish_level_frame": "False",
     "use_sim_time": "false"
    }
   ],
   "pkg": "pepper_slam",
+  "remaps": []
+ },
+ {
+  "exe": "rviz2",
+  "name": "rviz",
+  "ns": "<node_namespace_unspecified>",
+  "params": [
+   {
+    "use_sim_time": "false"
+   }
+  ],
+  "pkg": "rviz2",
   "remaps": []
  },
  {
@@ -76,10 +87,14 @@
     "loopFitnessScoreThreshold": "0.15",
     "loopNoiseScore": "0.3",
     "map_frame": "pgo_init\n...\n",
-    "map_pcd_path": "/home/yoha/ros2_ws/src/pepper4dec/pepper_navigation/map/pepper_map_lc.pcd",
+    "map_pcd_path": "/home/yoha/ros2_ws/src/pepper4dec/pepper_navigation/pcd/pepper_map_lc.pcd",
     "map_save_filter_size": "0.05",
     "mapviz_filter_size": "0.1",
     "odom_topic": "/odom_lio\n...\n",
+    "planar_gravity": "<unresolved>",
+    "planar_gravity_auto": "<unresolved>",
+    "planar_prior_enable": "<unresolved>",
+    "planar_sigma_h": "<unresolved>",
     "save_directory": "/home/yoha/Lidar/run_l2_lc_pointlio/pgo_output/",
     "sc_dist_thres": "0.2",
     "sc_max_radius": "20.0",
@@ -92,19 +107,13 @@
   "remaps": []
  },
  {
-  "exe": "pgo_map_odom_bridge.py",
+  "exe": "pgo_map_odom_bridge",
   "name": "pgo_map_odom_bridge",
   "ns": "<node_namespace_unspecified>",
   "params": [
+   "<unresolved>",
    {
-    "base_frame": "base_footprint\n...\n",
-    "level_frame": "map\n...\n",
     "lidar_imu_frame": "camera_imu_optical_frame",
-    "map_frame": "pgo_init\n...\n",
-    "odom_frame": "lio_init\n...\n",
-    "odom_topic": "/odom_lio\n...\n",
-    "pgo_odom_topic": "/aft_pgo_odom\n...\n",
-    "publish_level_frame": "True",
     "use_sim_time": "false"
    }
   ],
@@ -113,15 +122,11 @@
  },
  {
   "exe": "cloud_range_filter",
-  "name": "cloud_range_filter",
+  "name": "octomap_cloud_filter",
   "ns": "<node_namespace_unspecified>",
   "params": [
+   "<unresolved>",
    {
-    "input_topic": "/cloud_registered_body\n...\n",
-    "min_range": "0.8",
-    "output_topic": "/cloud_registered_body_filtered\n...\n",
-    "ror_min_neighbors": "0",
-    "ror_radius": "0.5",
     "use_sim_time": "false"
    }
   ],
