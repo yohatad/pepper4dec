@@ -97,7 +97,14 @@ action:
 - When a sentence's audio starts (not when synthesis starts), the first keyword
   in it picks a matching gesture: "hello" waves, "you" points to the listener,
   "this" shows, "I don't know" shrugs ... (`data/co_speech_gestures.yaml`,
-  editable). Body-talk gestures fill the rest of the speech.
+  editable). Body-talk gestures fill the rest of the speech. A sentence's
+  keyword gesture takes over from the running gesture: at once from body-talk,
+  and from an earlier keyword gesture once that has run 1 s.
+- With `elevenlabs_pepper` streamed (the default), the whole text is one
+  request and each sentence's start comes from ElevenLabs' character
+  timestamps. Pepper's speaker plays streamed audio ~0.6 s after it is sent, so
+  gestures start `gesture_start_delay_s` (0.4 s) later; a gesture should lead
+  its word a little.
 - When speech ends, the running gesture may finish for 0.6 s (an LLM streaming
   its next sentence keeps it going); then it is cancelled and the arms go to the
   home pose (arms at the sides, as in `animate_behavior`) on `/joint_angles`.

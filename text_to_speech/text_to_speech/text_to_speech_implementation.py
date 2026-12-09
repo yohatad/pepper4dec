@@ -434,6 +434,10 @@ class SentenceTimeline:
             return self.char_starts[offset]
         return 0.0 if index == 0 else None
 
+    def remaining(self) -> bool:
+        """True while a sentence has not been returned by due()."""
+        return self.next < len(self.sentences)
+
     def due(self, position_s: float) -> List[str]:
         """Sentences that start at or before *position_s* and were not returned before."""
         out = []

@@ -233,6 +233,58 @@ def test_one_keyword_gesture_per_sentence(rig):
     assert sum('/You_' in a for a in player.started) == 1
 
 
+def test_a_keyword_gesture_takes_over_from_body_talk_at_once(rig):
+    g, player, clock, _ = rig
+    g.sentence_started('The exhibition opens at nine.')
+    g.step()                                   # body-talk
+    assert '/BodyTalk/' in player.started[-1]
+    clock.t += 0.3
+    g.sentence_started('You can find it upstairs.')
+    g.step()                                   # cancel the body-talk
+    assert player.cancels == 1
+    g.step()                                   # and start at once, no pause
+    assert '/You_' in player.started[-1]
+
+
+def test_a_long_keyword_gesture_runs_its_minimum_before_giving_way(rig):
+    g, player, clock, _ = rig
+    g.sentence_started('Hello, welcome!')
+    g.step()
+    assert '/Hey_' in player.started[-1]
+    clock.t += 0.5
+    g.sentence_started('I do not know the answer.')
+    g.step()
+    assert player.cancels == 0                 # Hey has run only 0.5 s
+    clock.t += 0.6                             # now 1.1 s
+    g.step()
+    assert player.cancels == 1
+    g.step()
+    assert '/IDontKnow_' in player.started[-1]
+
+
+def test_no_takeover_without_a_keyword(rig):
+    g, player, clock, _ = rig
+    g.sentence_started('Hello, welcome!')
+    g.step()
+    clock.t += 2.0
+    g.sentence_started('The exhibition opens at nine.')
+    g.step()
+    assert player.cancels == 0 and len(player.started) == 1
+
+
+def test_no_takeover_while_a_deliberate_gesture_holds_the_arms(rig):
+    g, player, clock, _ = rig
+    g.sentence_started('The exhibition opens at nine.')
+    g.step()
+    g.set_yielding(True)
+    g.step()                                   # co-speech gesture cancelled
+    g.sentence_started('You can find it upstairs.')
+    clock.t += 1.0
+    g.step()
+    g.step()
+    assert len(player.started) == 1
+
+
 def test_a_bad_config_is_refused(tmp_path):
     p = tmp_path / 'g.yaml'
     p.write_text('prefix: "animations/Stand/"\nbody_talk: []\n')

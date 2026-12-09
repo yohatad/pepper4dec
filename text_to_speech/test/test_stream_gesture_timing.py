@@ -29,6 +29,7 @@ class FakeNode:
         self.state_lock = threading.Lock()
         self.stop_requested = False
         self.send_ok = send_ok
+        self.gesture_start_delay_s = 0.0
 
     def set_mic_enabled(self, enabled):
         self.events.append(('mic', enabled))
@@ -207,3 +208,68 @@ def test_timed_stream_starts_each_sentence_when_playback_reaches_it(monkeypatch)
     assert node.started[1][0] == pytest.approx(second, abs=0.06)
     assert node.started[2][0] == pytest.approx(third, abs=0.06)
     assert node.events[-1] == ('mic', True)
+
+
+def test_timed_stream_gestures_start_after_the_delay(monkeypatch):
+    clock = FakeClock()
+    monkeypatch.setattr(app, 'time', clock)
+    node = TimedNode(clock)
+    node.gesture_start_delay_s = 0.4
+    second = TEXT.index('I do') * 0.1
+
+    def fake_iter(audio, api_rate, volume):
+        list(audio)
+        for _ in range(8):
+            yield [0] * (app.ROBOT_RATE * 4), 0.99
+    monkeypatch.setattr(app, 'iter_robot_chunks', fake_iter)
+    tl = SentenceTimeline(TEXT, split_into_sentences(TEXT))
+    gen = iter([(np.zeros(10, dtype=np.float32), times_for(TEXT))])
+    app.TextToSpeechNode.stream_elevenlabs_to_robot(node, gen, 24000, tl)
+
+    assert node.started[0][0] == pytest.approx(0.4, abs=0.06)
+    assert node.started[1][0] == pytest.approx(second + 0.4, abs=0.06)
+    assert len(node.started) == 3
+
+
+def test_a_sentence_at_the_very_end_still_gets_its_gesture(monkeypatch):
+    """The last sentence starts within `delay` of the end of the audio."""
+    clock = FakeClock()
+    monkeypatch.setattr(app, 'time', clock)
+    node = TimedNode(clock)
+    node.gesture_start_delay_s = 0.4
+    text = 'Hello there. Bye.'
+
+    def fake_iter(audio, api_rate, volume):
+        list(audio)
+        yield [0] * (app.ROBOT_RATE * 4), 0.99   # 1 s of audio
+    monkeypatch.setattr(app, 'iter_robot_chunks', fake_iter)
+    tl = SentenceTimeline(text, split_into_sentences(text))
+    starts = [0.0] * 13 + [0.9] * (len(text) - 13)   # "Bye." at 0.9 s
+    app.TextToSpeechNode.stream_elevenlabs_to_robot(node, iter([(np.zeros(1), starts)]), 24000, tl)
+
+    assert [s for _, s in node.started] == ['Hello there.', 'Bye.']
+    assert node.started[1][0] == pytest.approx(1.3, abs=0.06)
+
+
+class DelayNode(FakeNode):
+    def __init__(self, clock):
+        super().__init__()
+        self.clock = clock
+        self.gesture_start_delay_s = 0.4
+
+    def playback_started(self):
+        self.events.append(('gesture_start', round(self.clock.t - 100.0, 2)))
+
+
+def test_first_chunk_gesture_waits_for_the_delay(monkeypatch):
+    clock = FakeClock()
+    monkeypatch.setattr(app, 'time', clock)
+    node = DelayNode(clock)
+
+    def fake_iter(gen, api_rate, volume):
+        for _ in range(3):
+            yield [0] * (app.ROBOT_RATE * 4), 0.99
+    monkeypatch.setattr(app, 'iter_robot_chunks', fake_iter)
+    run(node)
+    starts = [e for e in node.events if e[0] == 'gesture_start']
+    assert len(starts) == 1 and starts[0][1] == pytest.approx(0.4, abs=0.06)

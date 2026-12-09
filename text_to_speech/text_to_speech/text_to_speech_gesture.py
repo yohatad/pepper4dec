@@ -8,8 +8,11 @@ itself, from Pepper's built-in animation library.
 
 While a sentence plays, the first keyword in it ("hello", "you", "this",
 "don't know" ...; data/co_speech_gestures.yaml) picks a matching gesture, and
-body-talk gestures fill the rest. When speech ends the running gesture is
-cancelled and the arms go back to the home pose.
+body-talk gestures fill the rest. A sentence's keyword gesture takes over
+from the running gesture as the sentence starts: at once from body-talk,
+and from an earlier keyword gesture once that has run `keyword_min_s`, so a
+long one (Hey_7, 3.7 s) does not hide the next sentence's. When speech ends
+the running gesture is cancelled and the arms go back to the home pose.
 
 Priority: deliberate gestures win. While any goal of a watched action
 (/gesture_execution, /animate_behavior by default) is active, the running
@@ -88,12 +91,14 @@ class CoSpeechGesturer:
         end_grace_s: after speech ends, how long the running gesture may go
             on before it is cancelled and the arms go home; a sentence
             starting meanwhile (an LLM streaming its reply) continues.
+        keyword_min_s: a keyword gesture runs at least this long before the
+            next sentence's keyword gesture may take over from it.
         rng: random.Random, for tests.
         clock: monotonic seconds, for tests.
     """
 
     def __init__(self, player, send_home, config, gap_s=(0.2, 0.8), end_grace_s=0.6,
-                 rng=None, clock=time.monotonic, logger=None):
+                 keyword_min_s=1.0, rng=None, clock=time.monotonic, logger=None):
         """Start idle: not speaking, enabled, nothing to yield to."""
         self.player = player
         self.send_home = send_home
@@ -101,6 +106,7 @@ class CoSpeechGesturer:
         self.body_talk = config['body_talk']
         self.gap_s = gap_s
         self.end_grace_s = end_grace_s
+        self.keyword_min_s = keyword_min_s
         self.ended_at = None
         self.rng = rng or random.Random()
         self.clock = clock
@@ -116,6 +122,9 @@ class CoSpeechGesturer:
         self.next_start = 0.0
         self.last = None
         self.was_busy = False
+        self.current_is_keyword = False  # the running gesture is a keyword gesture
+        self.current_started = 0.0
+        self.taking_over = False      # cancelled the running gesture for a keyword one
 
     # ── inputs ──────────────────────────────────────────────────────────────
 
@@ -159,8 +168,10 @@ class CoSpeechGesturer:
             now = self.clock()
             busy = self.player.busy()
             if self.was_busy and not busy:
-                # A gesture just ended: pause before the next.
-                self.next_start = now + self.rng.uniform(*self.gap_s)
+                # A gesture just ended: pause before the next, unless it was
+                # cancelled to make way for a keyword gesture.
+                self.next_start = now if self.taking_over else now + self.rng.uniform(*self.gap_s)
+                self.taking_over = False
             self.was_busy = busy
             allowed = self.enabled and not self.yielding and not self.base_moving
             may_gesture = allowed and self.speaking
@@ -176,14 +187,24 @@ class CoSpeechGesturer:
                 return
 
             if busy:
+                if (may_gesture and self.pending_keyword and not self.taking_over and
+                        (not self.current_is_keyword or
+                         now - self.current_started >= self.keyword_min_s)):
+                    # The new sentence's keyword gesture takes over.
+                    self.player.cancel()
+                    self.taking_over = True
+                    self._log('making way for the keyword gesture')
                 return
 
             if may_gesture and now >= self.next_start:
+                is_keyword = bool(self.pending_keyword)
                 name = self._choose()
                 self.player.start(name)
                 self.was_busy = True
                 self.arms_out = True
                 self.last = name
+                self.current_is_keyword = is_keyword
+                self.current_started = now
                 self._log('gesture %s' % name)
                 return
 
