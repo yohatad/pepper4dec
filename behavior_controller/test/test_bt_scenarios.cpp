@@ -243,6 +243,12 @@ protected:
         response.success = true;
       });
     serveService<SetBool>(
+      "/overt_attention/set_base_turn_enabled",
+      [this](const SetBool::Request & request, SetBool::Response & response) {
+        log(request.data ? "turning on" : "turning off");
+        response.success = true;
+      });
+    serveService<SetBool>(
       "/speech_event/set_enabled",
       [this](const SetBool::Request & request, SetBool::Response & response) {
         *mic_on_ = request.data;
@@ -644,6 +650,8 @@ INSTANTIATE_TEST_SUITE_P(
 
 // Overt attention faces the visitor while Pepper speaks and is off while it
 // moves: every drive, and each pointing gesture (which turns the head itself).
+// Turning the body to the visitor is off there too: a turn would fight the
+// drive, or leave the exhibit behind Pepper.
 // Replays the event log, tracking the last attention switch before each event.
 class AttentionTest : public ScenarioTest, public ::testing::WithParamInterface<Tour>
 {
@@ -665,6 +673,8 @@ TEST_P(AttentionTest, OffWhileMovingOnWhileSpeaking) {
   }
 
   std::string attention = "unknown";
+  std::string turning = "unknown";
+  size_t turned_on = 0;
   bool pointing = false;   // a pointing gesture whose attention is not back on yet
   size_t drives = 0, points = 0, lines = 0;
   for (const auto & event : events()) {
@@ -673,13 +683,18 @@ TEST_P(AttentionTest, OffWhileMovingOnWhileSpeaking) {
       if (event == "attention on") {
         pointing = false;
       }
+    } else if (event == "turning on" || event == "turning off") {
+      turning = event;
+      turned_on += event == "turning on";
     } else if (event.rfind("navigate", 0) == 0) {
       ++drives;
+      EXPECT_EQ(turning, "turning off") << "drove with turning on: " << event;
       EXPECT_EQ(attention, "attention off") << "drove with attention on: " << event;
       EXPECT_FALSE(pointing) << "attention not restored after pointing, before: " << event;
     } else if (event.rfind("gesture point", 0) == 0) {
       ++points;
       pointing = true;
+      EXPECT_EQ(turning, "turning off") << "pointed with turning on: " << event;
       EXPECT_EQ(attention, "attention off") << "pointed with attention on: " << event;
     } else if (event.rfind("say ", 0) == 0) {
       ++lines;
@@ -690,6 +705,7 @@ TEST_P(AttentionTest, OffWhileMovingOnWhileSpeaking) {
   }
   EXPECT_GT(drives, 0u);
   EXPECT_GT(points, 0u);
+  EXPECT_GT(turned_on, points) << "for the greeting, and at every exhibit";
   EXPECT_GT(lines, 0u);
   EXPECT_FALSE(pointing) << "attention not restored after the last pointing gesture";
   EXPECT_EQ(attention, "attention on") << "the tour must end facing the next visitor";

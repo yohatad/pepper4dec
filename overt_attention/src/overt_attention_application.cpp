@@ -16,6 +16,13 @@
  *   /joint_states (sensor_msgs/msg/JointState)
  *     Current head joint positions.
  *
+ *   /gesture_execution/head_busy (std_msgs/msg/Bool)
+ *     While true, a gesture moves the head: no head commands.
+ *   /pepper_odom (nav_msgs/msg/Odometry), /cmd_vel (geometry_msgs/msg/Twist),
+ *   <action>/_action/status (action_msgs/msg/GoalStatusArray)
+ *     For turning the body: how far it turned, and whether something else
+ *     drives it or a gesture is running.
+ *
  * Publishers:
  *   /joint_angles (naoqi_bridge_msgs/msg/JointAnglesWithSpeed)
  *     Head yaw/pitch commands moving gaze to the selected target.
@@ -23,10 +30,16 @@
  *     Current attention target as yaw/pitch angles, for downstream nodes
  *     and visualization.
  *
+ *   /cmd_vel_raw (geometry_msgs/msg/Twist, base_turn_cmd_vel_topic)
+ *     Rotation towards a visitor far to the side (off by default).
+ *
  * Services:
  *   /overt_attention/set_enabled (std_srvs/srv/SetBool)
  *     Server that enables or disables attention control (used to hand the
  *     head over to other behaviors).
+ *
+ *   /overt_attention/set_base_turn_enabled (std_srvs/srv/SetBool)
+ *     Server that switches turning the body on or off.
  *
  * Parameters (config/overt_attention_configuration.yaml, under
  * overt_attention/ros__parameters, plus the shared wildcard block):
@@ -55,6 +68,7 @@
  *   ior_max_suppression (double, default: 0.9)
  *   ior_half_life (double, default: 3.0)
  *   ior_radius_deg (double, default: 15.0)
+ *   base_turn_* (see the configuration file)
  *
  * Lifecycle:
  *   configure  -> read parameters and topic names, create the head/target

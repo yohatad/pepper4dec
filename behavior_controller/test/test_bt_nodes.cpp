@@ -557,6 +557,23 @@ TEST_F(BtRosTest, SetOvertAttentionSendsTheEnabledFlag) {
   EXPECT_EQ(tree.rootBlackboard()->get<std::string>("message"), "ok");
 }
 
+TEST_F(BtRosTest, SetBodyTurnCallsItsOwnService) {
+  auto attention = serveService<SetBool>("/overt_attention/set_enabled");
+  auto server = serveService<SetBool>("/overt_attention/set_base_turn_enabled");
+  auto tree = treeFromText(
+    R"(<Sequence>
+         <SetBodyTurn enabled="true"/>
+         <SetBodyTurn enabled="false"/>
+       </Sequence>)");
+
+  ASSERT_EQ(tickUntilDone(tree), NodeStatus::SUCCESS);
+  const auto requests = server->requests();
+  ASSERT_EQ(requests.size(), 2u);
+  EXPECT_TRUE(requests[0].data);
+  EXPECT_FALSE(requests[1].data);
+  EXPECT_TRUE(attention->requests().empty());
+}
+
 TEST_F(BtRosTest, SetSpeechListeningSendsTheFlagAndMapsFailure) {
   auto server = serveService<SetBool>(
     "/speech_event/set_enabled",

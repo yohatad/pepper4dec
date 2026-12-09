@@ -44,6 +44,8 @@
  *       Stop the current animation (StopAnimateBehavior).
  *   /overt_attention/set_enabled (std_srvs/srv/SetBool)
  *       Enable or disable overt attention (SetOvertAttention).
+ *   /overt_attention/set_base_turn_enabled (std_srvs/srv/SetBool)
+ *       Allow or forbid turning the body to a visitor (SetBodyTurn).
  *   /speech_event/set_enabled (std_srvs/srv/SetBool)
  *       Mute or unmute speech recognition (SetSpeechListening).
  *

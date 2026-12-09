@@ -801,7 +801,7 @@ bool SetOvertAttention::setRequest(Request::SharedPtr & request)
   if (!enabled) {
     RCLCPP_ERROR(
       rclcpp::get_logger("behavior_controller"),
-      "[SetOvertAttention] Missing required input port 'enabled'");
+      "[%s] Missing required input port 'enabled'", registrationName().c_str());
     return false;
   }
 
@@ -810,7 +810,7 @@ bool SetOvertAttention::setRequest(Request::SharedPtr & request)
   if (ConfigManager::instance().isVerbose()) {
     RCLCPP_INFO(
       rclcpp::get_logger("behavior_controller"),
-      "[SetOvertAttention] Request → enabled=%s",
+      "[%s] Request → enabled=%s", registrationName().c_str(),
       request->data ? "true" : "false");
   }
   return true;
@@ -823,14 +823,15 @@ BT::NodeStatus SetOvertAttention::onResponseReceived(const Response::SharedPtr &
   if (!response->success) {
     RCLCPP_WARN(
       rclcpp::get_logger("behavior_controller"),
-      "[SetOvertAttention] Service returned failure: %s", response->message.c_str());
+      "[%s] Service returned failure: %s", registrationName().c_str(),
+      response->message.c_str());
     return BT::NodeStatus::FAILURE;
   }
 
   if (ConfigManager::instance().isVerbose()) {
     RCLCPP_INFO(
       rclcpp::get_logger("behavior_controller"),
-      "[SetOvertAttention] %s", response->message.c_str());
+      "[%s] %s", registrationName().c_str(), response->message.c_str());
   }
   return BT::NodeStatus::SUCCESS;
 }
@@ -839,8 +840,25 @@ BT::NodeStatus SetOvertAttention::onFailure(BT::ServiceNodeErrorCode error)
 {
   RCLCPP_ERROR(
     rclcpp::get_logger("behavior_controller"),
-    "[SetOvertAttention] Service error: %s", toStr(error));
+    "[%s] Service error: %s", registrationName().c_str(), toStr(error));
   return BT::NodeStatus::FAILURE;
+}
+
+//=============================================================================
+// SetBodyTurn
+// Service: /overt_attention/set_base_turn_enabled  (std_srvs::srv::SetBool)
+//
+// Whether Pepper may turn its body to a visitor far to one side.
+//=============================================================================
+
+BT::PortsList SetBodyTurn::providedPorts()
+{
+  return {
+    BT::InputPort<std::string>(
+      "service_name", "/overt_attention/set_base_turn_enabled", "Service name"),
+    BT::InputPort<bool>("enabled", true, "true = may turn the body, false = may not"),
+    BT::OutputPort<std::string>("message", "Response message from the service"),
+  };
 }
 
 //=============================================================================
@@ -1802,6 +1820,7 @@ void registerNodes(BT::BehaviorTreeFactory & factory, const BT::RosNodeParams & 
   factory.registerNodeType<AnimateBehaviorNode>("AnimateBehavior", params);
   factory.registerNodeType<StopAnimateBehavior>("StopAnimateBehavior", params);
   factory.registerNodeType<SetOvertAttention>("SetOvertAttention", params);
+  factory.registerNodeType<SetBodyTurn>("SetBodyTurn", params);
   factory.registerNodeType<SetSpeechListening>("SetSpeechListening", params);
   factory.registerNodeType<GestureNode>("Gesture", params);
   factory.registerNodeType<Navigate>("Navigate", params);
@@ -1892,7 +1911,8 @@ BT::Tree initializeTree(
     RCLCPP_INFO(
       logger,
       "[initializeTree] Registered nodes: AnimateBehavior, StopAnimateBehavior, "
-      "SetOvertAttention, SetSpeechListening, Gesture, Navigate, SpeechRecognition, "
+      "SetOvertAttention, SetBodyTurn, SetSpeechListening, Gesture, Navigate, "
+      "SpeechRecognition, "
       "ConversationManager, SpeechWithFeedback, TTS, CheckFaceDetected, ListenForSpeech");
     RCLCPP_INFO(logger, "[initializeTree] Loading tree: %s", xmlPath.c_str());
   }

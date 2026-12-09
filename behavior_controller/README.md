@@ -134,6 +134,7 @@ All nodes registered in the factory:
 | `Gesture` | `dec_interfaces::action::Gesture` | `gesture_type`, `location_x/y/z` in |
 | `Navigate` | `nav2_msgs::action::NavigateToPose` (`/navigate_to_pose`) | `goal_x`, `goal_y`, `goal_theta` in |
 | `SetOvertAttention` | `std_srvs::srv::SetBool` (`/overt_attention/set_enabled`) | `enabled` in |
+| `SetBodyTurn` | `std_srvs::srv::SetBool` (`/overt_attention/set_base_turn_enabled`) | `enabled` in |
 | `SetSpeechListening` | `std_srvs::srv::SetBool` (`/speech_event/set_enabled`) | `enabled` in |
 | `CheckFaceDetected` | `/face_detection/data` topic | `face_count`, `mutual_gaze` out |
 | `IsVisitorDiscovered` | `/face_detection/data` topic | `timeout` in |

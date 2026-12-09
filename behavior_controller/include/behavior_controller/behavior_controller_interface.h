@@ -478,6 +478,20 @@ public:
 };
 
 /**
+ * @class SetBodyTurn
+ * @brief Calls /overt_attention/set_base_turn_enabled (std_srvs::srv::SetBool):
+ *        whether Pepper may turn its body to a visitor far to one side.
+ *
+ * Input port 'enabled' (bool). Otherwise as SetOvertAttention.
+ */
+class SetBodyTurn : public SetOvertAttention
+{
+public:
+  using SetOvertAttention::SetOvertAttention;
+  static BT::PortsList providedPorts();
+};
+
+/**
  * @class ListenForSpeech
  * @brief Subscribes to /speech_event/text (standalone mode) and blocks (RUNNING)
  *        until a new transcription arrives after this node started, then returns
