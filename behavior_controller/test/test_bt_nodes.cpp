@@ -452,6 +452,62 @@ TEST(VisitorAnswer, ComesFromTheIntentNotTheReplyText) {
   EXPECT_EQ(classifyVisitorAnswer("UNKNOWN", "Yes, the cafe is open."), "unclear");
 }
 
+TEST(VisitorAnswer, PlainYesAndNoNeedNoLlm) {
+  using behavior_controller::plainVisitorAnswer;
+  for (const char * s : {"Yes.", "Yes please!", "Yeah, sure.", "Um, okay", "Of course", "Sure",
+      "I'd love to.", "I\u2019d love a tour", "Why not?", "Yes, I would like a tour please."})
+  {
+    EXPECT_EQ(plainVisitorAnswer(s), "yes") << s;
+  }
+  for (const char * s : {"No.", "No thank you.", "No, thank you.", "Nope", "Not now.",
+      "I don't want to.", "Maybe later.", "Uh, no", "Sorry, not today."})
+  {
+    EXPECT_EQ(plainVisitorAnswer(s), "no") << s;
+  }
+  // Doubtful, or overheard: ask again rather than drive off.
+  for (const char * s : {"", "Thank you.", "I don't know.", "I'm not sure.", "Yes, no, wait.",
+      "Of course not.", "What is this?", "I'm sure you know the way.", "No problem.", "Maybe",
+      "Yesterday we went there", "Yes and then I told them we should go to the office"})
+  {
+    EXPECT_EQ(plainVisitorAnswer(s), "unclear") << s;
+  }
+}
+
+TEST_F(BtRosTest, IsVisitorResponseYesWorksWhenTheLlmDoesNot) {
+  // conversation_manager without API credit: an apology, intent UNKNOWN.
+  serveAction<ConversationManager>(
+    "/conversation_manager", [](const ConversationManager::Goal &) {
+      Reply<ConversationManager> reply;
+      reply.result.success = true;
+      reply.result.intent = "UNKNOWN";
+      reply.result.response = "I'm sorry, I couldn't generate a response. Please try again.";
+      return reply;
+    });
+  const std::vector<std::vector<std::string>> cases{
+    {"Yes please.", "yes"}, {"No thank you.", "no"}, {"What is this?", "unclear"}};
+  for (const auto & c : cases) {
+    SCOPED_TRACE(c[0]);
+    auto tree = treeFromText(
+      R"(<IsVisitorResponseYes visitor_response="{visitor_response}" answer="{answer}"/>)");
+    tree.rootBlackboard()->set("visitor_response", c[0]);
+    EXPECT_EQ(
+      tickUntilDone(tree), c[1] == "yes" ? NodeStatus::SUCCESS : NodeStatus::FAILURE);
+    EXPECT_EQ(tree.rootBlackboard()->get<std::string>("answer"), c[1]);
+  }
+}
+
+TEST_F(BtRosTest, APlainYesBeatsAWrongClassification) {
+  serveAction<ConversationManager>(
+    "/conversation_manager", [](const ConversationManager::Goal &) {
+      Reply<ConversationManager> reply;
+      reply.result.success = true;
+      reply.result.intent = "ASK_EXHIBIT_QUESTION";   // deepseek-chat, 2026-12-09
+      return reply;
+    });
+  auto tree = treeFromText(R"(<IsVisitorResponseYes visitor_response="Yes please."/>)");
+  EXPECT_EQ(tickUntilDone(tree), NodeStatus::SUCCESS);
+}
+
 TEST_F(BtRosTest, IsVisitorResponseYesFollowsTheClassifiedAnswer) {
   auto server = serveAction<ConversationManager>(
     "/conversation_manager", [](const ConversationManager::Goal & goal) {

@@ -1733,6 +1733,67 @@ std::string classifyVisitorAnswer(const std::string & intent, const std::string 
   }
   return "unclear";
 }
+
+std::string plainVisitorAnswer(const std::string & utterance)
+{
+  // " lower case words ", with punctuation gone and apostrophes dropped.
+  std::string text = TextUtils::toLowerCase(utterance);
+  for (size_t at; (at = text.find("\u2019")) != std::string::npos; ) {
+    text.erase(at, std::string("\u2019").size());
+  }
+  std::string words = " ";
+  for (const unsigned char c : text) {
+    if (std::isalnum(c)) {
+      words += static_cast<char>(c);
+    } else if (c != '\'' && words.back() != ' ') {
+      words += ' ';
+    }
+  }
+  if (words.back() != ' ') {
+    words += ' ';
+  }
+  auto has = [&words](const std::string & phrase) {
+      return words.find(" " + phrase + " ") != std::string::npos;
+    };
+  auto has_any = [&has](const std::vector<std::string> & phrases) {
+      return std::any_of(phrases.begin(), phrases.end(), has);
+    };
+
+  // Overheard talk, or neither a yes nor a no.
+  constexpr int kMaxWords = 8;
+  if (std::count(words.begin(), words.end(), ' ') - 1 > kMaxWords ||
+    has_any({"dont know", "not sure", "no idea", "no problem", "dont mind"}))
+  {
+    return "unclear";
+  }
+  if (words == " why not ") {
+    return "yes";
+  }
+  const bool no = has_any(
+    {"no", "nope", "nah", "not", "never", "dont", "wont", "maybe later", "another time",
+      "some other time"});
+
+  for (bool filler = true; filler; ) {
+    filler = false;
+    for (const std::string word : {" um ", " uh ", " oh ", " ah ", " hmm ", " well ", " so "}) {
+      if (words.rfind(word, 0) == 0) {
+        words.erase(0, word.size() - 1);
+        filler = true;
+      }
+    }
+  }
+  bool yes = false;
+  for (const std::string start : {"yes", "yeah", "yep", "yup", "sure", "ok", "okay", "of course",
+      "absolutely", "definitely", "certainly", "please", "lets go", "id love", "id like",
+      "i would love", "i would like", "sounds good"})
+  {
+    yes = yes || words.rfind(" " + start + " ", 0) == 0;
+  }
+  if (yes == no) {
+    return "unclear";
+  }
+  return yes ? "yes" : "no";
+}
 }  // namespace behavior_controller
 
 bool IsVisitorResponseYes::setGoal(Goal & goal)
@@ -1767,8 +1828,7 @@ BT::NodeStatus IsVisitorResponseYes::onResultReceived(const WrappedResult & resu
     RCLCPP_WARN(
       rclcpp::get_logger("behavior_controller"),
       "[IsVisitorResponseYes] ConversationManager action failed");
-    setOutput("answer", std::string{});
-    return BT::NodeStatus::FAILURE;
+    return decideWithoutLlm("conversation_manager failed");
   }
 
   // The classification is conversation_manager's intent. Its response is a
@@ -1777,8 +1837,14 @@ BT::NodeStatus IsVisitorResponseYes::onResultReceived(const WrappedResult & resu
   // "Sure, \pau=150\ enjoy the next video..." and was used as the answer.
   // Only when the intent could not be parsed (UNKNOWN) is a bare "yes"/"no"
   // reply taken instead.
-  const std::string answer = behavior_controller::classifyVisitorAnswer(
-    result.result->intent, result.result->response);
+  // A plain "yes please" or "no thank you" needs no LLM, and it can be wrong
+  // about one: deepseek-chat called "Yes please." ASK_EXHIBIT_QUESTION.
+  const std::string utterance = getInput<std::string>("visitor_response").value_or("");
+  std::string answer = behavior_controller::plainVisitorAnswer(utterance);
+  if (answer == "unclear") {
+    answer = behavior_controller::classifyVisitorAnswer(
+      result.result->intent, result.result->response);
+  }
   setOutput("answer", answer);
   const bool yes = (answer == "yes");
 
@@ -1795,7 +1861,20 @@ BT::NodeStatus IsVisitorResponseYes::onFailure(BT::ActionNodeErrorCode error)
   RCLCPP_ERROR(
     rclcpp::get_logger("behavior_controller"),
     "[IsVisitorResponseYes] Action error: %s", toStr(error));
-  return BT::NodeStatus::FAILURE;
+  return decideWithoutLlm(toStr(error));
+}
+
+BT::NodeStatus IsVisitorResponseYes::decideWithoutLlm(const std::string & why)
+{
+  const std::string utterance = getInput<std::string>("visitor_response").value_or("");
+  const std::string answer =
+    utterance.empty() ? "" : behavior_controller::plainVisitorAnswer(utterance);
+  setOutput("answer", answer);
+  RCLCPP_WARN(
+    rclcpp::get_logger("behavior_controller"),
+    "[IsVisitorResponseYes] No classification (%s); from the words \"%s\" → \"%s\"",
+    why.c_str(), utterance.c_str(), answer.c_str());
+  return answer == "yes" ? BT::NodeStatus::SUCCESS : BT::NodeStatus::FAILURE;
 }
 
 namespace behavior_controller
