@@ -26,14 +26,14 @@ Publishers:
         True while Pepper is actively speaking, false otherwise.
     /joint_angles (naoqi_bridge_msgs/JointAnglesWithSpeed)
         The arms' home pose once speech ends (co-speech gestures).
-    <naoqi_speech_topic> (std_msgs/String)
-        Plain-text sentences for naoqi_bridge to speak (naoqi_ros engine only).
 
 Services:
     /text_to_speech/set_gestures_enabled (std_srvs/SetBool)
         Server: switch co-speech gestures on or off.
     /speech_event/set_enabled (std_srvs/SetBool)
-        Client used to mute/unmute the microphone during playback.
+        Client muting speech recognition while Pepper speaks, for every
+        engine, and unmuting it once Pepper has finished (see speaker_lag_s
+        and echo_tail_s), so it never transcribes Pepper's own voice.
     /naoqi_driver/load_audio_file (naoqi_bridge_msgs/srv/LoadAudioFile)
         Client used to upload synthesised WAV audio to the robot (Pepper backends).
     /naoqi_driver/unload_audio_file (naoqi_bridge_msgs/srv/UnloadAudioFile)
@@ -42,20 +42,26 @@ Services:
         Client used to stream raw PCM audio buffers to the robot (stream playback method).
 
 Actions:
+    <naoqi_speech_action> (naoqi_bridge_msgs/action/SpeechWithFeedback)
+        Client speaking with Pepper's own voice (naoqi_ros engine only); its
+        result arrives when Pepper has finished speaking.
     /naoqi_driver/run_animation (naoqi_bridge_msgs/action/RunBehavior)
         Client playing co-speech gestures from Pepper's animation library.
-    /gesture_execution, /animate_behavior (status topics only)
+    /gesture_execution, /animate_behavior (status topics)
         Watched: while either has an active goal, co-speech gestures stop
-        and wait (deliberate gestures take priority).
+        and wait (deliberate gestures take priority). /gesture_execution
+        is also a client: the nod and head_shake for "yes" and "no".
     /naoqi_driver/play_audio (naoqi_bridge_msgs/action/PlayAudio)
         Client used to play an uploaded audio file on Pepper's speakers.
     /text_to_speech (dec_interfaces/action/TTS)
-        Server that accepts text, queues it for speech, and reports completion.
+        Server that accepts text, queues it for speech, and succeeds once
+        Pepper has finished speaking it and speech recognition is unmuted:
+        a behaviour tree can start listening as soon as it returns.
 
 Parameters (declared as ROS2 parameters below; overridable via
 text_to_speech_configuration.yaml at launch or `ros2 param set` at runtime):
     engine (str, default: "naoqi_ros")
-    naoqi_speech_topic (str, default: "/speech")
+    naoqi_speech_action (str, default: "/naoqi_driver/speech_with_feedback")
     chars_per_second (float, default: 12.0)
     speech_padding_s (float, default: 0.5)
     voice (str, default: "af_bella")
@@ -77,6 +83,24 @@ text_to_speech_configuration.yaml at launch or `ros2 param set` at runtime):
     gesture_joint_angles_topic (str, default: "/joint_angles")
     gesture_cmd_vel_topic (str, default: "/cmd_vel")
     gesture_home_speed (float, default: 0.15)
+    gesture_head_action (str, default: "/gesture_execution")
+    gesture_nod_angle_deg (int, default: 23)
+    gesture_nod_duration_ms (int, default: 2600)
+    gesture_shake_angle_deg (int, default: 20)
+    gesture_shake_duration_ms (int, default: 2200)
+        The nod ("yes") and head shake ("no") asked of gesture_execution.
+    gesture_start_delay_s (float, default: 0.4)
+        Audio streamed to Pepper (send_audio_buffer) is heard ~0.6 s after it
+        is sent; gestures start this much after the audio is sent. Less than
+        the full lag, as a gesture leads its word a little. 0 = no delay.
+    speaker_lag_s (float, default: 0.6)
+        The same lag at the end: after the last streamed audio has been
+        sent and its play time has passed, Pepper is still playing for this
+        long. Speech recognition stays muted (and the action waits) until
+        then. Stream playback only.
+    echo_tail_s (float, default: 0.3)
+        Speech recognition stays muted this much longer once the sound has
+        ended, for the room's echo. Every engine.
 
 Lifecycle:
     configure  -> read parameters, initialize the selected TTS backend, and
@@ -117,7 +141,7 @@ from std_msgs.msg import Bool, String
 from std_srvs.srv import SetBool
 
 from dec_interfaces.action import TTS
-from naoqi_bridge_msgs.action import PlayAudio
+from naoqi_bridge_msgs.action import PlayAudio, SpeechWithFeedback
 from naoqi_bridge_msgs.srv import LoadAudioFile, UnloadAudioFile, SendAudioBuffer
 
 from ament_index_python.packages import get_package_share_directory
@@ -131,10 +155,13 @@ from .text_to_speech_implementation import (
     iter_robot_chunks,
     prepare_stream_audio,
     resample_chunks,
+    ROBOT_RATE,
+    SentenceTimeline,
     split_into_sentences,
     strip_naoqi_tags,
     synthesize_kokoro,
     stream_elevenlabs,
+    stream_elevenlabs_timed,
 )
 
 SOFTWARE_VERSION = "v1.0"
@@ -167,7 +194,7 @@ class TextToSpeechNode(LifecycleNode):
         # every configure, so `ros2 param set` + reconfigure picks up changes.
         self.declare_parameter("engine", "naoqi_ros")
         self.declare_parameter("verbose_mode", False)
-        self.declare_parameter("naoqi_speech_topic", "/speech")
+        self.declare_parameter("naoqi_speech_action", "/naoqi_driver/speech_with_feedback")
         self.declare_parameter("chars_per_second", 12.0)
         self.declare_parameter("speech_padding_s", 0.5)
         self.declare_parameter("voice", "af_bella")
@@ -190,6 +217,15 @@ class TextToSpeechNode(LifecycleNode):
         self.declare_parameter("gesture_joint_angles_topic", "/joint_angles")
         self.declare_parameter("gesture_cmd_vel_topic", "/cmd_vel")
         self.declare_parameter("gesture_home_speed", 0.15)
+        self.declare_parameter("gesture_head_action", "/gesture_execution")
+        self.declare_parameter("gesture_nod_angle_deg", 23)
+        self.declare_parameter("gesture_nod_duration_ms", 2600)
+        self.declare_parameter("gesture_shake_angle_deg", 20)
+        self.declare_parameter("gesture_shake_duration_ms", 2200)
+        self.declare_parameter("gesture_start_delay_s", 0.4)
+        # When Pepper has really finished speaking (mic unmute, action result)
+        self.declare_parameter("speaker_lag_s", 0.6)
+        self.declare_parameter("echo_tail_s", 0.3)
 
     # ── Lifecycle callbacks ─────────────────────────────────────────────────────
 
@@ -197,7 +233,7 @@ class TextToSpeechNode(LifecycleNode):
         """Initialize the TTS backend and create publishers, service clients, and action server."""
         self.engine = self.get_parameter("engine").value
         self.verbose_mode = bool(self.get_parameter("verbose_mode").value)
-        self.naoqi_speech_topic = self.get_parameter("naoqi_speech_topic").value
+        self.naoqi_speech_action = self.get_parameter("naoqi_speech_action").value
         self.chars_per_second = float(self.get_parameter("chars_per_second").value)
         self.speech_padding_s = float(self.get_parameter("speech_padding_s").value)
         self.voice = self.get_parameter("voice").value
@@ -205,6 +241,10 @@ class TextToSpeechNode(LifecycleNode):
         self.output_device = int(self.get_parameter("output_device").value)
         self.playback_method = self.get_parameter("playback_method").value
         self.stream_volume = float(self.get_parameter("stream_volume").value)
+        self.gesture_start_delay_s = max(
+            0.0, float(self.get_parameter("gesture_start_delay_s").value))
+        self.speaker_lag_s = max(0.0, float(self.get_parameter("speaker_lag_s").value))
+        self.echo_tail_s = max(0.0, float(self.get_parameter("echo_tail_s").value))
         self.elevenlabs_api_key = self.get_parameter("elevenlabs_api_key").value
         self.elevenlabs_voice_id = self.get_parameter("elevenlabs_voice_id").value
         self.elevenlabs_model = self.get_parameter("elevenlabs_model").value
@@ -248,12 +288,11 @@ class TextToSpeechNode(LifecycleNode):
         self.speaking_pub = self.create_lifecycle_publisher(Bool, "/text_to_speech/speaking", 10)
 
         if self.engine == "naoqi_ros":
-            self.naoqi_pub = self.create_lifecycle_publisher(
-                String, self.naoqi_speech_topic, 10
-            )
+            self._speech_client = ActionClient(
+                self, SpeechWithFeedback, self.naoqi_speech_action)
             self.get_logger().info(
-                f"{self.node_name}: naoqi_ros backend — "
-                f"publishing to '{self.naoqi_speech_topic}'"
+                f"{self.node_name}: naoqi_ros backend — speaking through "
+                f"'{self.naoqi_speech_action}'"
             )
 
         # Service clients
@@ -320,8 +359,8 @@ class TextToSpeechNode(LifecycleNode):
     def on_cleanup(self, _state) -> TransitionCallbackReturn:
         """Destroy publishers, service clients, the action server, and release the audio player."""
         self.destroy_lifecycle_publisher(self.speaking_pub)
-        if self.engine == "naoqi_ros" and hasattr(self, "naoqi_pub"):
-            self.destroy_lifecycle_publisher(self.naoqi_pub)
+        if self.engine == "naoqi_ros" and hasattr(self, "_speech_client"):
+            self._speech_client.destroy()
 
         self._tts_action.destroy()
         self.destroy_client(self.mic_client)
@@ -370,6 +409,11 @@ class TextToSpeechNode(LifecycleNode):
             cmd_vel_topic=p("gesture_cmd_vel_topic").value,
             yield_to_actions=actions,
             home_speed=float(p("gesture_home_speed").value),
+            head_gesture_action=p("gesture_head_action").value,
+            head_gestures={
+                kind: (p(f"gesture_{name}_angle_deg").value,
+                       p(f"gesture_{name}_duration_ms").value)
+                for kind, name in (("nod", "nod"), ("head_shake", "shake"))},
             callback_group=self._gesture_cb_group,
             logger=self._vlog)
         self.gestures.gesturer.set_enabled(enabled)
@@ -446,9 +490,13 @@ class TextToSpeechNode(LifecycleNode):
             """Signal the action callback once this sentence has been spoken."""
             done_event.set()
 
-        sentences = split_into_sentences(text)
-        for sentence in sentences:
-            self.sentence_queue.put(sentence)
+        # The whole text in one piece, for every engine: replies are short
+        # (one sentence, about 10 words), and splitting only added a pause
+        # per sentence (a new ElevenLabs request, or a guessed naoqi_ros
+        # duration). Measured: ElevenLabs' first audio takes ~1 s whatever
+        # the length; Kokoro makes 32 s of speech in 0.3 s on the GPU, 7 s on
+        # CPU only (long texts can be prepared early by the behaviour tree).
+        self.sentence_queue.put(text)
         self.sentence_queue.put(sentinel)
 
         feedback_msg.status = "speaking"
@@ -457,8 +505,7 @@ class TextToSpeechNode(LifecycleNode):
         # A fixed 60 s ended the goal while a long text (an exhibit
         # description runs over a minute) was still being spoken, and the
         # behaviour tree moved on. Allow twice the estimated speaking time.
-        expected_s = sum(estimate_duration(s, self.chars_per_second, self.speech_padding_s)
-                         for s in sentences)
+        expected_s = estimate_duration(text, self.chars_per_second, self.speech_padding_s)
         if not done_event.wait(timeout=max(60.0, 2.0 * expected_s + 10.0)):
             self.get_logger().warning(
                 f"{self.node_name}: speech took over twice its expected {expected_s:.0f} s")
@@ -563,28 +610,61 @@ class TextToSpeechNode(LifecycleNode):
 
     def speak_naoqi(self, sentence: str):
         """
-        Publish text to the NAOqi speech topic and wait for estimated duration.
+        Speak with Pepper's own voice through naoqi_driver's speech action.
 
-        Mic stays enabled — Pepper's hardware echo cancellation prevents
-        feedback.
+        The action's result arrives when NAOqi reports the speech finished,
+        so the end of speech is known, not estimated. Speech recognition is
+        muted meanwhile: Pepper's echo cancellation does not keep its own
+        voice out (every sentence was transcribed in a test on Pepper).
+        NAOqi's own body language is off; co-speech gestures move the arms.
         """
-        msg = String()
-        msg.data = sentence
-        self.playback_started()
-        self.naoqi_pub.publish(msg)
-        self._vlog(f"{self.node_name}: [naoqi_ros] speaking: '{sentence}'")
+        if not self._speech_client.wait_for_server(timeout_sec=2.0):
+            self.get_logger().error(
+                f"{self.node_name}: [naoqi_ros] {self.naoqi_speech_action} not available")
+            return
+        goal = SpeechWithFeedback.Goal()
+        goal.say = sentence
+        goal.body_language_mode = "disabled"
 
-        duration = estimate_duration(
-            sentence,
-            self.chars_per_second,
-            self.speech_padding_s,
-        )
-        deadline = time.monotonic() + duration
-        while time.monotonic() < deadline:
-            time.sleep(0.05)
-            with self.state_lock:
-                if self.stop_requested:
-                    return
+        accepted = threading.Event()
+        finished = threading.Event()
+        handle = []
+
+        def on_goal(future):
+            goal_handle = future.result()
+            if not goal_handle.accepted:
+                self.get_logger().warn(f"{self.node_name}: [naoqi_ros] speech goal rejected")
+                finished.set()
+                return
+            handle.append(goal_handle)
+            accepted.set()
+            goal_handle.get_result_async().add_done_callback(lambda _: finished.set())
+
+        self._vlog(f"{self.node_name}: [naoqi_ros] speaking: '{sentence}'")
+        self.set_mic_enabled(False)
+        try:
+            self._speech_client.send_goal_async(goal).add_done_callback(on_goal)
+            # A safety limit only, if the result never comes.
+            limit = time.monotonic() + 2.0 * estimate_duration(
+                sentence, self.chars_per_second, self.speech_padding_s) + 10.0
+            started = False
+            while not finished.wait(timeout=0.05):
+                if not started and accepted.is_set():
+                    started = True
+                    self.playback_started()
+                with self.state_lock:
+                    stop = self.stop_requested
+                if stop or time.monotonic() > limit:
+                    if not stop:
+                        self.get_logger().warn(
+                            f"{self.node_name}: [naoqi_ros] no result from "
+                            f"{self.naoqi_speech_action}; stopping the speech")
+                    if handle:
+                        handle[0].cancel_goal_async()
+                    break
+            self.wait_for_echo()
+        finally:
+            self.set_mic_enabled(True)
 
     # ── kokoro_local backend ─────────────────────────────────────────────────────
 
@@ -613,6 +693,7 @@ class TextToSpeechNode(LifecycleNode):
                 self.get_logger().info(
                     f"{self.node_name}: [kokoro_local] playback interrupted"
                 )
+            self.wait_for_echo()
         finally:
             self.set_mic_enabled(True)
 
@@ -682,6 +763,7 @@ class TextToSpeechNode(LifecycleNode):
                 self.get_logger().info(
                     f"{self.node_name}: [elevenlabs_local] playback interrupted"
                 )
+            self.wait_for_echo()
         except RuntimeError as e:
             self.get_logger().error(str(e))
         finally:
@@ -704,6 +786,29 @@ class TextToSpeechNode(LifecycleNode):
             f"(method={playback_method})"
         )
 
+        if playback_method == "stream":
+            # The whole text in one request; each sentence's gesture starts
+            # when the robot reaches it (character timestamps).
+            try:
+                gen, api_rate = stream_elevenlabs_timed(
+                    sentence,
+                    voice_id=self.elevenlabs_voice_id,
+                    api_key=self.elevenlabs_api_key,
+                    model_id=self.elevenlabs_model,
+                    sample_rate=self.sample_rate,
+                    stability=self.elevenlabs_stability,
+                    similarity_boost=self.elevenlabs_similarity_boost,
+                    style=self.elevenlabs_style,
+                    speed=self.elevenlabs_speed,
+                )
+            except RuntimeError as e:
+                self.get_logger().error(str(e))
+                return
+            self._current_sentence = None   # gestures are started per sentence instead
+            timeline = SentenceTimeline(sentence, split_into_sentences(sentence))
+            self.stream_elevenlabs_to_robot(gen, api_rate, timeline)
+            return
+
         try:
             gen, api_rate = stream_elevenlabs(
                 sentence,
@@ -720,33 +825,86 @@ class TextToSpeechNode(LifecycleNode):
             self.get_logger().error(str(e))
             return
 
-        if playback_method == "stream":
-            self.stream_elevenlabs_to_robot(gen, api_rate)
-        else:
-            # file mode: collect full audio → WAV bytes → play via action
-            audio = collect_and_resample(gen, api_rate, self.sample_rate)
-            if len(audio) == 0:
-                return
-            self.play_via_file(audio_to_wav_bytes(audio, self.sample_rate))
+        # file mode: collect full audio → WAV bytes → play via action
+        audio = collect_and_resample(gen, api_rate, self.sample_rate)
+        if len(audio) == 0:
+            return
+        self.play_via_file(audio_to_wav_bytes(audio, self.sample_rate))
 
-    def stream_elevenlabs_to_robot(self, gen, api_rate: int):
+    def stream_elevenlabs_to_robot(self, gen, api_rate: int, timeline=None):
         """
         Accumulate streaming float32 chunks into aligned robot buffers,
         resample to 48 kHz stereo, and send via send_audio_buffer.
+
+        Without a timeline, *gen* yields audio chunks and gestures start with
+        the first chunk on the speaker. With a SentenceTimeline, *gen* yields
+        (audio, character start times) and each sentence's gesture starts
+        when playback reaches it: the robot plays from the first send on, in
+        real time. Either way gestures start gesture_start_delay_s later, as
+        Pepper's speaker lags what it is sent. Returns, and unmutes speech
+        recognition, once the last audio has been heard (speaker_lag_s) and
+        its echo has died away (echo_tail_s).
         """
         volume = float(self.stream_volume)
+        delay = self.gesture_start_delay_s
         self.set_mic_enabled(False)
+        first_started = False
+
+        def wait_and_start_sentences(t0, duration):
+            """Sleep *duration*, starting sentence gestures as playback reaches them."""
+            nonlocal first_started
+            end = time.monotonic() + duration
+            while True:
+                now = time.monotonic()
+                heard = now - t0 - delay   # playback position the listener hears
+                if timeline is not None:
+                    for sentence in timeline.due(heard):
+                        self.sentence_audio_started(sentence)
+                elif not first_started and heard >= 0.0:
+                    first_started = True
+                    self.playback_started()
+                if now >= end:
+                    return
+                with self.state_lock:
+                    if self.stop_requested:
+                        return
+                time.sleep(min(0.05, end - now))
+
         try:
-            self.playback_started()
-            for audio_list, wait_time in iter_robot_chunks(gen, api_rate, volume):
+            audio = gen if timeline is None else timeline.feed(gen)
+            t0 = None
+            sent_s = 0.0
+            # The request to ElevenLabs is made inside this loop: the first
+            # chunk arrives after the API's latency (1.5-1.7 s measured on
+            # Pepper, and it varies), so gestures start once that chunk has
+            # reached the speaker, not when the request goes out.
+            for audio_list, wait_time in iter_robot_chunks(audio, api_rate, volume):
                 with self.state_lock:
                     if self.stop_requested:
                         return
                 if not self.send_audio_buffer(audio_list):
                     return
-                time.sleep(wait_time)
+                if t0 is None:
+                    t0 = time.monotonic()
+                sent_s += len(audio_list) / 4 / ROBOT_RATE   # stereo int16 bytes
+                wait_and_start_sentences(t0, wait_time)
+            if t0 is not None:
+                # The robot plays everything sent by t0 + sent_s, heard
+                # speaker_lag_s later: wait for that (starting any gesture
+                # still due), then for the echo, before unmuting and returning.
+                pending = (timeline.remaining() if timeline is not None
+                           else not first_started)
+                tail = max(self.speaker_lag_s, delay if pending else 0.0)
+                wait_and_start_sentences(t0, t0 + sent_s + tail - time.monotonic())
+                self.wait_for_echo()
         finally:
             self.set_mic_enabled(True)
+
+    def sentence_audio_started(self, sentence: str):
+        """The robot has started speaking *sentence* of a longer text: gesture to it."""
+        self._vlog(f"{self.node_name}: sentence starts: '{sentence[:60]}'")
+        if self.gestures is not None:
+            self.gestures.gesturer.sentence_started(sentence)
 
     def play_via_file(self, wav_bytes: bytes):
         """
@@ -768,10 +926,16 @@ class TextToSpeechNode(LifecycleNode):
         goal.pan = 0.0
         goal.loop = False
 
-        self.playback_started()
-        send_future = self._play_client.send_goal_async(goal)
-        send_future.add_done_callback(self.on_play_goal_response)
-        self.play_done_event.wait(timeout=60.0)
+        # ALAudioPlayer reports the real end of playback: only the echo to wait for.
+        self.set_mic_enabled(False)
+        try:
+            self.playback_started()
+            send_future = self._play_client.send_goal_async(goal)
+            send_future.add_done_callback(self.on_play_goal_response)
+            self.play_done_event.wait(timeout=60.0)
+            self.wait_for_echo()
+        finally:
+            self.set_mic_enabled(True)
 
         self.unload_audio_file(file_id)
 
@@ -789,6 +953,10 @@ class TextToSpeechNode(LifecycleNode):
                     self.get_logger().error(f"{self.node_name}: send_audio_buffer failed")
                     break
                 time.sleep(wait_time)
+            else:
+                # The last piece has played here; Pepper is speaker_lag_s behind.
+                time.sleep(self.speaker_lag_s)
+                self.wait_for_echo()
         finally:
             self.set_mic_enabled(True)
 
@@ -898,6 +1066,11 @@ class TextToSpeechNode(LifecycleNode):
         self.unload_client.call_async(req)
 
     # ── Mic mute helpers ─────────────────────────────────────────────────────────
+
+    def wait_for_echo(self):
+        """Wait echo_tail_s after the sound has ended, before speech recognition hears again."""
+        if self.echo_tail_s > 0.0:
+            time.sleep(self.echo_tail_s)
 
     def set_mic_enabled(self, enabled: bool):
         """Call /speech_event/set_enabled (best-effort, non-blocking)."""

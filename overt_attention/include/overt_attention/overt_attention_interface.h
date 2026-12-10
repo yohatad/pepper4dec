@@ -50,13 +50,19 @@
 #include <sensor_msgs/msg/camera_info.hpp>
 #include <sensor_msgs/msg/joint_state.hpp>
 #include <std_msgs/msg/float32_multi_array.hpp>
+#include <action_msgs/msg/goal_status_array.hpp>
+#include <geometry_msgs/msg/twist.hpp>
 #include <geometry_msgs/msg/vector3.hpp>
+#include <nav_msgs/msg/odometry.hpp>
 #include <geometry_msgs/msg/point.hpp>
+#include <std_msgs/msg/bool.hpp>
 #include <std_srvs/srv/set_bool.hpp>
 #include <naoqi_bridge_msgs/msg/joint_angles_with_speed.hpp>
 #include <dec_interfaces/msg/face_detection.hpp>
 #include <dec_interfaces/msg/person_detection.hpp>
 #include <opencv2/opencv.hpp>
+
+#include "overt_attention/base_turn.h"
 
 //=============================================================================
 // Shared configuration / helpers
@@ -341,6 +347,14 @@ private:
     double yaw, double pitch, double score = 0.0,
     const std::string & source = "unknown", bool force = false);
 
+  // Turning the body towards a visitor far to the side (base_turn.h).
+  void configureBaseTurn();
+  void baseTurnTick();
+  void stopBase();
+  void publishHeadCommand(double yaw, double pitch);
+  // Farthest head yaw for faces and persons.
+  double faceYawLimit() const;
+
   TopicsConfig topics_config_;
 
   // System parameters
@@ -403,6 +417,18 @@ private:
   // Enable/disable state
   bool attention_enabled_ = true;
 
+  // True while gesture_execution moves the head (nod, head_shake, pointing,
+  // bow): head commands wait, tracking state is kept.
+  bool head_held_ = false;
+
+  // Turning the body
+  bool base_turn_enabled_ = false;
+  double base_turn_head_limit_ = 60.0 * M_PI / 180.0;
+  overt_attention::BaseTurn base_turn_;
+  double other_driver_time_ = -1e9;   // last /cmd_vel that cannot be ours
+  int stop_commands_ = 0;             // zero velocities still to send
+  std::unordered_map<std::string, bool> cancel_actions_, wait_actions_;   // topic -> active
+
   // Camera intrinsics
   std::optional<double> fx_, fy_, cx_, cy_;
 
@@ -435,12 +461,20 @@ private:
   rclcpp::Subscription<std_msgs::msg::Float32MultiArray>::SharedPtr sub_saliency_;
   rclcpp::Subscription<sensor_msgs::msg::CameraInfo>::SharedPtr sub_caminfo_;
   rclcpp::Subscription<sensor_msgs::msg::JointState>::SharedPtr sub_joint_states_;
+  rclcpp::Subscription<std_msgs::msg::Bool>::SharedPtr sub_head_busy_;
 
   rclcpp_lifecycle::LifecyclePublisher<naoqi_bridge_msgs::msg::JointAnglesWithSpeed>::SharedPtr
     pub_head_;
   rclcpp_lifecycle::LifecyclePublisher<geometry_msgs::msg::Vector3>::SharedPtr pub_target_;
 
   rclcpp::Service<std_srvs::srv::SetBool>::SharedPtr srv_enable_;
+
+  rclcpp::Subscription<nav_msgs::msg::Odometry>::SharedPtr sub_odom_;
+  rclcpp::Subscription<geometry_msgs::msg::Twist>::SharedPtr sub_cmd_vel_;
+  std::vector<rclcpp::Subscription<action_msgs::msg::GoalStatusArray>::SharedPtr> sub_actions_;
+  rclcpp_lifecycle::LifecyclePublisher<geometry_msgs::msg::Twist>::SharedPtr pub_base_;
+  rclcpp::Service<std_srvs::srv::SetBool>::SharedPtr srv_base_turn_;
+  rclcpp::TimerBase::SharedPtr base_turn_timer_;
 };
 
 //=============================================================================

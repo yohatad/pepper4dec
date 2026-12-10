@@ -27,6 +27,7 @@
 #include "rclcpp/rclcpp.hpp"
 #include "sensor_msgs/msg/camera_info.hpp"
 #include "sensor_msgs/msg/joint_state.hpp"
+#include "std_msgs/msg/bool.hpp"
 #include "std_msgs/msg/float32_multi_array.hpp"
 
 using namespace std::chrono_literals;
@@ -67,6 +68,8 @@ protected:
       "/face_detection/data", 10);
     person_pub_ = io_->create_publisher<dec_interfaces::msg::PersonDetection>(
       "/person_detection/data", 10);
+    head_busy_pub_ = io_->create_publisher<std_msgs::msg::Bool>(
+      "/gesture_execution/head_busy", rclcpp::QoS(1).transient_local());
     cmd_sub_ = io_->create_subscription<JointAngles>(
       "/joint_angles", 10, [this](const JointAngles::SharedPtr msg) {
         std::lock_guard<std::mutex> lock(mutex_);
@@ -199,6 +202,7 @@ protected:
   rclcpp::Publisher<std_msgs::msg::Float32MultiArray>::SharedPtr peak_pub_;
   rclcpp::Publisher<dec_interfaces::msg::FaceDetection>::SharedPtr face_pub_;
   rclcpp::Publisher<dec_interfaces::msg::PersonDetection>::SharedPtr person_pub_;
+  rclcpp::Publisher<std_msgs::msg::Bool>::SharedPtr head_busy_pub_;
   rclcpp::Subscription<JointAngles>::SharedPtr cmd_sub_;
   std::mutex mutex_;
   std::vector<JointAngles> commands_;
@@ -331,6 +335,25 @@ TEST_F(AttentionControllerTest, APersonFartherThanTwoMetresIsIgnored) {
   const auto commands = driveWith(
     0.0, 0.0, [this]() {publishPerson(319.5f, 300.0f, 80.0f, 300.0f);}, 1500ms);
   EXPECT_TRUE(commands.empty()) << "head followed a person 3 m away";
+}
+
+TEST_F(AttentionControllerTest, TheHeadIsLeftToGestureExecutionThenTrackingResumes) {
+  // gesture_execution nods (head_busy true): a face 105 px right of centre
+  // must not move the head; once the nod is over, tracking aims at it.
+  std_msgs::msg::Bool busy;
+  busy.data = true;
+  head_busy_pub_->publish(busy);
+  std::this_thread::sleep_for(200ms);
+  const auto held = driveWith(
+    0.0, 0.0, [this]() {publishFace(424.5f, 239.5f);}, 1500ms);
+  EXPECT_TRUE(held.empty()) << "the head moved while gesture_execution had it";
+
+  busy.data = false;
+  head_busy_pub_->publish(busy);
+  const auto commands = driveWith(
+    0.0, 0.0, [this]() {publishFace(424.5f, 239.5f);}, 3000ms);
+  ASSERT_FALSE(commands.empty()) << "tracking did not resume";
+  EXPECT_NEAR(commands.front().joint_angles[0], -0.197, 0.01);   // the face it kept
 }
 
 int main(int argc, char ** argv)

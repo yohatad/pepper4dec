@@ -563,6 +563,20 @@ public:
 };
 
 /**
+ * @class SetBodyTurn
+ * @brief Calls /overt_attention/set_base_turn_enabled (std_srvs::srv::SetBool):
+ *        whether Pepper may turn its body to a visitor far to one side.
+ *
+ * Input port 'enabled' (bool). Otherwise as SetOvertAttention.
+ */
+class SetBodyTurn : public SetOvertAttention
+{
+public:
+  using SetOvertAttention::SetOvertAttention;
+  static BT::PortsList providedPorts();
+};
+
+/**
  * @class ListenForSpeech
  * @brief Subscribes to /speech_event/text (standalone mode) and blocks (RUNNING)
  *        until a new transcription arrives after this node started, then returns
@@ -869,6 +883,14 @@ public:
 namespace behavior_controller
 {
 std::string classifyVisitorAnswer(const std::string & intent, const std::string & response);
+
+/**
+ * @brief A plain yes or no in the visitor's own words, without the LLM: "yes",
+ * "no", or "unclear". Also works when conversation_manager cannot classify (no
+ * network, no API credit). Strict about yes, which makes Pepper drive: a short
+ * sentence that starts with one and holds no negative.
+ */
+std::string plainVisitorAnswer(const std::string & utterance);
 }  // namespace behavior_controller
 
 /**
@@ -877,7 +899,8 @@ std::string classifyVisitorAnswer(const std::string & intent, const std::string 
  *
  * The system prompt classifies AFFIRMATIVE utterances with answer="yes" and
  * NEGATIVE with answer="no". Returns SUCCESS if response == "yes", FAILURE
- * otherwise.
+ * otherwise. A plain yes or no (plainVisitorAnswer()) decides before the
+ * classification, and alone if conversation_manager fails.
  */
 class IsVisitorResponseYes
   : public BT::RosActionNode<dec_interfaces::action::ConversationManager>
@@ -894,6 +917,10 @@ public:
   BT::NodeStatus onFeedback(const std::shared_ptr<const Feedback> feedback) override;
   BT::NodeStatus onResultReceived(const WrappedResult & result) override;
   BT::NodeStatus onFailure(BT::ActionNodeErrorCode error) override;
+
+private:
+  // Sets {answer} and returns SUCCESS for "yes", without conversation_manager.
+  BT::NodeStatus decideWithoutLlm(const std::string & why);
 };
 
 //=============================================================================

@@ -5,7 +5,7 @@
     <Sequence name="TestSequence">
 
       <!-- 1. Welcome gesture -->
-      <Action ID="Gesture" gesture_type="iconic" gesture_name="welcome" gesture_duration="2000"/>
+      <Action ID="Gesture" gesture_type="iconic" gesture_name="welcome" gesture_duration="0"/>
 
       <!-- 2. Announce movement -->
       <Action ID="SpeechWithFeedback" say="I will now navigate to the exhibit."/>
@@ -19,7 +19,7 @@
               location_x="5.0"
               location_y="6.8"
               location_z="1.2"
-              gesture_duration="3000"/>
+              gesture_duration="6000"/>
 
       <!-- 5. Describe what is being pointed at -->
       <Action ID="SpeechWithFeedback" say="This is the exhibit."/>
@@ -28,7 +28,7 @@
       <Action ID="Navigate" goal_x="0.0" goal_y="0.0" goal_theta="0.0"/>
 
       <!-- 7. Goodbye gesture -->
-      <Action ID="Gesture" gesture_type="iconic" gesture_name="wave" gesture_duration="2000"/>
+      <Action ID="Gesture" gesture_type="iconic" gesture_name="wave" gesture_duration="0"/>
 
     </Sequence>
   </BehaviorTree>
@@ -36,7 +36,7 @@
   <TreeNodesModel>
     <Action ID="Gesture">
       <input_port name="gesture_type" default="">Gesture type (e.g. welcome, point, goodbye)</input_port>
-      <input_port name="gesture_duration" default="0">Duration in ms</input_port>
+      <input_port name="gesture_duration" default="0">Total duration in ms (0 = the gesture's default)</input_port>
       <input_port name="location_x" default="0.0">Target x (metres)</input_port>
       <input_port name="location_y" default="0.0">Target y (metres)</input_port>
       <input_port name="location_z" default="0.0">Target z (metres)</input_port>

@@ -129,7 +129,7 @@ def generate_launch_description():
                     'odom (e.g. PGO publishing map -> odom).'
     )
     # The L2's own gyro cancels rotation about the gravity axis below ~16 deg/s
-    # and cost 139 deg of heading over a 744 s run (utils/L2_IMU/REPORT.md).
+    # and cost 139 deg of heading over a 744 s run (D4.2, "Unitree L2 IMU Deficiency").
     # The RealSense measured 3.8% -> 2.4% mean yaw error, 11.2% -> 4.6% worst,
     # so it is the permanent choice. l2.yaml (the L2's own IMU) was removed
     # after it diverged on slam_20260823_aligned (FAST_LIO 78a8d0c).

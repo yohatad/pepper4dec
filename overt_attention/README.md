@@ -86,6 +86,9 @@ Camera/depth/camera-info topics are resolved from `data/pepper_topics.yaml` base
 | `/camera/aligned_depth_to_color/image_raw_custom` | `sensor_msgs/Image` | RealSense depth image (`saliency_node`, if `use_depth_weighting`; never with Pepper's camera) |
 | `/pepper/front/camera_info` | `sensor_msgs/CameraInfo` | Camera intrinsics (`attention_visualization`) |
 | `/joint_states` | `sensor_msgs/JointState` | Current head position (`overt_attention`) |
+| `/pepper_odom` | `nav_msgs/Odometry` | How far the body has turned (`overt_attention`) |
+| `/cmd_vel`, `<action>/_action/status` | `geometry_msgs/Twist`, `action_msgs/GoalStatusArray` | Whether something else drives the base, or a gesture runs (`overt_attention`) |
+| `/gesture_execution/head_busy` | `std_msgs/Bool` (latched) | While true a gesture moves the head: no head commands are sent; the tracked face is kept and followed again afterwards |
 
 With `camera_type: "realsense"`, these resolve instead to `/camera/color/image_raw_custom`,
 `/camera/aligned_depth_to_color/image_raw_custom`, and `/camera/color/camera_info`. When
@@ -96,6 +99,7 @@ With `camera_type: "realsense"`, these resolve instead to `/camera/color/image_r
 | Topic | Type | Description |
 |-------|------|-------------|
 | `/joint_angles` | `naoqi_bridge_msgs/msg/JointAnglesWithSpeed` | Head joint commands |
+| `/cmd_vel_raw` | `geometry_msgs/Twist` | Rotation towards a visitor far to the side (`base_turn_cmd_vel_topic`; off by default) |
 | `/overt_attention/target_angles` | `geometry_msgs/msg/Vector3` | Current attention target (yaw, pitch, score) |
 | `/overt_attention/saliency_peak` | `std_msgs/msg/Float32MultiArray` | Detected saliency peaks |
 | `/overt_attention/visualization` | `sensor_msgs/Image` | Annotated visualization overlay |
@@ -105,6 +109,26 @@ With `camera_type: "realsense"`, these resolve instead to `/camera/color/image_r
 | Service | Type | Description |
 |---------|------|-------------|
 | `/overt_attention/set_enabled` | `std_srvs/SetBool` | Enable/disable the attention system |
+| `/overt_attention/set_base_turn_enabled` | `std_srvs/SetBool` | Allow/forbid turning the body |
+
+## 🔄 Turning the Body
+
+With `base_turn_enabled` (off by default, or the service above, which the tours
+use: `SetBodyTurn`), Pepper turns its
+body towards a visitor who stays more than 40° to one side for 2.5 s, until
+they are within 8° of straight ahead. The head turns back as the body turns, so the
+gaze stays on them, and never goes past 60° for a face. Someone walking past does
+not start a turn. The body turns at 0.3 rad/s at most and stops if
+
+- nobody is seen for 1.5 s, the odometry stops, or the turn takes too long;
+- Nav2 has a goal, or something else publishes `/cmd_vel`;
+- attention or turning is switched off.
+
+During a gesture (`/gesture_execution`, `/animate_behavior`) it stands still and
+then goes on. The velocity goes to `/cmd_vel_raw`, through Nav2's collision monitor;
+without navigation running, set `base_turn_cmd_vel_topic` to `/cmd_vel`.
+
+`scripts/base_turn_fake_driver.py` tries it without the robot, against a fake driver.
 
 ## ⚖️ Attention Prioritization Logic
 

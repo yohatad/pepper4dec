@@ -213,7 +213,8 @@ BT::PortsList GestureNode::providedPorts()
     BT::InputPort<std::string>("action_name", "/gesture_execution", "Action server name"),
     BT::InputPort<std::string>("gesture_type", "", "Gesture type (e.g. iconic, deictic, bow, nod)"),
     BT::InputPort<std::string>("gesture_name", "", "Gesture name (e.g. welcome, wave, shake)"),
-    BT::InputPort<int64_t>("gesture_duration", 0, "Duration in ms"),
+    BT::InputPort<int64_t>(
+      "gesture_duration", 0, "Total duration in ms (0 = the gesture's default)"),
     BT::InputPort<int64_t>("bow_nod_angle", 0, "Bow/nod angle in degrees"),
     BT::InputPort<double>("location_x", 0.0, "Target x (metres)"),
     BT::InputPort<double>("location_y", 0.0, "Target y (metres)"),
@@ -1024,7 +1025,7 @@ bool SetOvertAttention::setRequest(Request::SharedPtr & request)
   if (!enabled) {
     RCLCPP_ERROR(
       rclcpp::get_logger("behavior_controller"),
-      "[SetOvertAttention] Missing required input port 'enabled'");
+      "[%s] Missing required input port 'enabled'", registrationName().c_str());
     return false;
   }
 
@@ -1033,7 +1034,7 @@ bool SetOvertAttention::setRequest(Request::SharedPtr & request)
   if (ConfigManager::instance().isVerbose()) {
     RCLCPP_INFO(
       rclcpp::get_logger("behavior_controller"),
-      "[SetOvertAttention] Request → enabled=%s",
+      "[%s] Request → enabled=%s", registrationName().c_str(),
       request->data ? "true" : "false");
   }
   return true;
@@ -1046,14 +1047,15 @@ BT::NodeStatus SetOvertAttention::onResponseReceived(const Response::SharedPtr &
   if (!response->success) {
     RCLCPP_WARN(
       rclcpp::get_logger("behavior_controller"),
-      "[SetOvertAttention] Service returned failure: %s", response->message.c_str());
+      "[%s] Service returned failure: %s", registrationName().c_str(),
+      response->message.c_str());
     return BT::NodeStatus::FAILURE;
   }
 
   if (ConfigManager::instance().isVerbose()) {
     RCLCPP_INFO(
       rclcpp::get_logger("behavior_controller"),
-      "[SetOvertAttention] %s", response->message.c_str());
+      "[%s] %s", registrationName().c_str(), response->message.c_str());
   }
   return BT::NodeStatus::SUCCESS;
 }
@@ -1062,8 +1064,25 @@ BT::NodeStatus SetOvertAttention::onFailure(BT::ServiceNodeErrorCode error)
 {
   RCLCPP_ERROR(
     rclcpp::get_logger("behavior_controller"),
-    "[SetOvertAttention] Service error: %s", toStr(error));
+    "[%s] Service error: %s", registrationName().c_str(), toStr(error));
   return BT::NodeStatus::FAILURE;
+}
+
+//=============================================================================
+// SetBodyTurn
+// Service: /overt_attention/set_base_turn_enabled  (std_srvs::srv::SetBool)
+//
+// Whether Pepper may turn its body to a visitor far to one side.
+//=============================================================================
+
+BT::PortsList SetBodyTurn::providedPorts()
+{
+  return {
+    BT::InputPort<std::string>(
+      "service_name", "/overt_attention/set_base_turn_enabled", "Service name"),
+    BT::InputPort<bool>("enabled", true, "true = may turn the body, false = may not"),
+    BT::OutputPort<std::string>("message", "Response message from the service"),
+  };
 }
 
 //=============================================================================
@@ -1938,6 +1957,67 @@ std::string classifyVisitorAnswer(const std::string & intent, const std::string 
   }
   return "unclear";
 }
+
+std::string plainVisitorAnswer(const std::string & utterance)
+{
+  // " lower case words ", with punctuation gone and apostrophes dropped.
+  std::string text = TextUtils::toLowerCase(utterance);
+  for (size_t at; (at = text.find("\u2019")) != std::string::npos; ) {
+    text.erase(at, std::string("\u2019").size());
+  }
+  std::string words = " ";
+  for (const unsigned char c : text) {
+    if (std::isalnum(c)) {
+      words += static_cast<char>(c);
+    } else if (c != '\'' && words.back() != ' ') {
+      words += ' ';
+    }
+  }
+  if (words.back() != ' ') {
+    words += ' ';
+  }
+  auto has = [&words](const std::string & phrase) {
+      return words.find(" " + phrase + " ") != std::string::npos;
+    };
+  auto has_any = [&has](const std::vector<std::string> & phrases) {
+      return std::any_of(phrases.begin(), phrases.end(), has);
+    };
+
+  // Overheard talk, or neither a yes nor a no.
+  constexpr int kMaxWords = 8;
+  if (std::count(words.begin(), words.end(), ' ') - 1 > kMaxWords ||
+    has_any({"dont know", "not sure", "no idea", "no problem", "dont mind"}))
+  {
+    return "unclear";
+  }
+  if (words == " why not ") {
+    return "yes";
+  }
+  const bool no = has_any(
+    {"no", "nope", "nah", "not", "never", "dont", "wont", "maybe later", "another time",
+      "some other time"});
+
+  for (bool filler = true; filler; ) {
+    filler = false;
+    for (const std::string word : {" um ", " uh ", " oh ", " ah ", " hmm ", " well ", " so "}) {
+      if (words.rfind(word, 0) == 0) {
+        words.erase(0, word.size() - 1);
+        filler = true;
+      }
+    }
+  }
+  bool yes = false;
+  for (const std::string start : {"yes", "yeah", "yep", "yup", "sure", "ok", "okay", "of course",
+      "absolutely", "definitely", "certainly", "please", "lets go", "id love", "id like",
+      "i would love", "i would like", "sounds good"})
+  {
+    yes = yes || words.rfind(" " + start + " ", 0) == 0;
+  }
+  if (yes == no) {
+    return "unclear";
+  }
+  return yes ? "yes" : "no";
+}
 }  // namespace behavior_controller
 
 bool IsVisitorResponseYes::setGoal(Goal & goal)
@@ -1972,8 +2052,7 @@ BT::NodeStatus IsVisitorResponseYes::onResultReceived(const WrappedResult & resu
     RCLCPP_WARN(
       rclcpp::get_logger("behavior_controller"),
       "[IsVisitorResponseYes] ConversationManager action failed");
-    setOutput("answer", std::string{});
-    return BT::NodeStatus::FAILURE;
+    return decideWithoutLlm("conversation_manager failed");
   }
 
   // The classification is conversation_manager's intent. Its response is a
@@ -1982,8 +2061,14 @@ BT::NodeStatus IsVisitorResponseYes::onResultReceived(const WrappedResult & resu
   // "Sure, \pau=150\ enjoy the next video..." and was used as the answer.
   // Only when the intent could not be parsed (UNKNOWN) is a bare "yes"/"no"
   // reply taken instead.
-  const std::string answer = behavior_controller::classifyVisitorAnswer(
-    result.result->intent, result.result->response);
+  // A plain "yes please" or "no thank you" needs no LLM, and it can be wrong
+  // about one: deepseek-chat called "Yes please." ASK_EXHIBIT_QUESTION.
+  const std::string utterance = getInput<std::string>("visitor_response").value_or("");
+  std::string answer = behavior_controller::plainVisitorAnswer(utterance);
+  if (answer == "unclear") {
+    answer = behavior_controller::classifyVisitorAnswer(
+      result.result->intent, result.result->response);
+  }
   setOutput("answer", answer);
   const bool yes = (answer == "yes");
 
@@ -2000,7 +2085,20 @@ BT::NodeStatus IsVisitorResponseYes::onFailure(BT::ActionNodeErrorCode error)
   RCLCPP_ERROR(
     rclcpp::get_logger("behavior_controller"),
     "[IsVisitorResponseYes] Action error: %s", toStr(error));
-  return BT::NodeStatus::FAILURE;
+  return decideWithoutLlm(toStr(error));
+}
+
+BT::NodeStatus IsVisitorResponseYes::decideWithoutLlm(const std::string & why)
+{
+  const std::string utterance = getInput<std::string>("visitor_response").value_or("");
+  const std::string answer =
+    utterance.empty() ? "" : behavior_controller::plainVisitorAnswer(utterance);
+  setOutput("answer", answer);
+  RCLCPP_WARN(
+    rclcpp::get_logger("behavior_controller"),
+    "[IsVisitorResponseYes] No classification (%s); from the words \"%s\" → \"%s\"",
+    why.c_str(), utterance.c_str(), answer.c_str());
+  return answer == "yes" ? BT::NodeStatus::SUCCESS : BT::NodeStatus::FAILURE;
 }
 
 namespace behavior_controller
@@ -2025,6 +2123,7 @@ void registerNodes(BT::BehaviorTreeFactory & factory, const BT::RosNodeParams & 
   factory.registerNodeType<AnimateBehaviorNode>("AnimateBehavior", params);
   factory.registerNodeType<StopAnimateBehavior>("StopAnimateBehavior", params);
   factory.registerNodeType<SetOvertAttention>("SetOvertAttention", params);
+  factory.registerNodeType<SetBodyTurn>("SetBodyTurn", params);
   factory.registerNodeType<SetSpeechListening>("SetSpeechListening", params);
   factory.registerNodeType<GestureNode>("Gesture", params);
   factory.registerNodeType<Navigate>("Navigate", params);
@@ -2118,7 +2217,8 @@ BT::Tree initializeTree(
     RCLCPP_INFO(
       logger,
       "[initializeTree] Registered nodes: AnimateBehavior, StopAnimateBehavior, "
-      "SetOvertAttention, SetSpeechListening, Gesture, Navigate, SpeechRecognition, "
+      "SetOvertAttention, SetBodyTurn, SetSpeechListening, Gesture, Navigate, "
+      "SpeechRecognition, "
       "RemoteDialogueTurn, ResetDialogue, SetDialogueLanguage, ConversationManager, "
       "SpeechWithFeedback, TTS, CheckFaceDetected, ListenForSpeech");
     RCLCPP_INFO(logger, "[initializeTree] Loading tree: %s", xmlPath.c_str());

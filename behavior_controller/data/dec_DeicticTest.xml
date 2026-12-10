@@ -38,7 +38,7 @@
                       location_x="{exhibit_location_x}"
                       location_y="{exhibit_location_y}"
                       location_z="{exhibit_location_z}"
-                      gesture_duration="3000"/>
+                      gesture_duration="6000"/>
 
               <!-- Remove visited exhibit from queue -->
               <Action ID="PopExhibitFromList" exhibit_list="{exhibit_queue}"/>
@@ -84,7 +84,7 @@
 
     <Action ID="Gesture">
       <input_port name="gesture_type" default="">Gesture type</input_port>
-      <input_port name="gesture_duration" default="0">Duration in ms</input_port>
+      <input_port name="gesture_duration" default="0">Total duration in ms (0 = the gesture's default)</input_port>
       <input_port name="location_x" default="0.0">Target x (metres)</input_port>
       <input_port name="location_y" default="0.0">Target y (metres)</input_port>
       <input_port name="location_z" default="0.0">Target z (metres)</input_port>
