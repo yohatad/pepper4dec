@@ -75,7 +75,8 @@ TEST_F(BaseTurnTest, LeavesAVisitorInFrontToTheHead)
 
 TEST_F(BaseTurnTest, IgnoresSomebodyWalkingPast)
 {
-  for (double p = -80.0; p <= 80.0; p += 20.0 * kDt) {   // 20 deg/s: 2 s beyond 40 deg
+  // -80 to 80 deg at 20 deg/s (1 deg per step): 2 s beyond 40 deg
+  for (int p = -80; p <= 80; ++p) {
     run(kDt, p * kDeg);
   }
   run(3.0, 0.0, false);
