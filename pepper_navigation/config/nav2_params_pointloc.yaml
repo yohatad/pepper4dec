@@ -197,7 +197,11 @@ local_costmap:
       height: 3
       resolution: 0.05
       robot_radius: 0.25
-      plugins: ["voxel_layer", "inflation_layer"]
+      # Same STVL layers as nav2_params_fastloc.yaml: local = RealSense only
+      # (the L2 no longer marks here; it still feeds the global costmap and
+      # the collision monitor).
+      plugins: ["stvl_layer", "inflation_layer"]
+      # plugins: ["voxel_layer", "inflation_layer"]    # previous: L2 + RealSense voxel layer
       inflation_layer:
         plugin: "nav2_costmap_2d::InflationLayer"
         cost_scaling_factor: 4.0
@@ -205,6 +209,66 @@ local_costmap:
         # 0.01 m footprint_padding, as a 16-gon, is 0.255 m. 0.35 leaves ~9.5 cm:
         # MPPI's CostCritic steers on this gradient, and ~4 cm was too thin.
         inflation_radius: 0.35
+
+      # RealSense on the spatio-temporal voxel layer (ros-humble-spatio-temporal-
+      # voxel-layer). The plain voxel_layer below freed a voxel only when a ray
+      # crossed it on the way to a return ABOVE 0.10 m: a person who stepped
+      # away left a column of marks with open floor behind it and nothing to
+      # clear it. Here every voxel decays on its own, and any voxel inside the
+      # camera's view that is no longer seen decays much faster.
+      stvl_layer:
+        plugin: "spatio_temporal_voxel_layer/SpatioTemporalVoxelLayer"
+        enabled: true
+        voxel_decay: 4.0              # s, linear: out-of-view marks last this long
+        decay_model: 0                # 0 linear, 1 exponential, -1 persistent
+        voxel_size: 0.05
+        # false, as before: never-seen cells stay free, not NO_INFORMATION.
+        track_unknown_space: false
+        mark_threshold: 0             # any marked voxel marks the cell
+        update_footprint_enabled: true
+        combination_method: 1         # Max, as every layer here (see voxel_layer)
+        origin_z: 0.0
+        publish_voxel_map: false      # CPU; true only for the 3D RViz view
+        transform_tolerance: 0.2
+        mapping_mode: false
+        map_save_duration: 60.0
+        observation_sources: realsense_mark realsense_clear
+
+        realsense_mark:
+          topic: /camera/depth/color/points
+          data_type: PointCloud2
+          marking: true
+          clearing: false
+          obstacle_range: 2.5
+          # Same band as voxel_layer: body tilt lifts floor returns with range.
+          min_obstacle_height: 0.15
+          max_obstacle_height: 1.30
+          expected_update_rate: 0.0
+          observation_persistence: 0.0
+          inf_is_valid: false
+          filter: "voxel"             # downsample to voxel_size before marking
+          voxel_min_points: 0
+          clear_after_reading: true
+
+        realsense_clear:
+          # Frustum clearing: voxels inside the camera's view that the current
+          # frame does not re-observe decay with decay_acceleration.
+          # The cloud's frame is camera_depth_optical_frame (z forward), as
+          # model_type 0 expects.
+          topic: /camera/depth/color/points
+          data_type: PointCloud2
+          marking: false
+          clearing: true
+          min_z: 0.1
+          max_z: 3.0
+          # Slightly inside the colour-aligned D435i view (~69 x 42 deg), so the
+          # frustum never clears what the camera did not actually see.
+          horizontal_fov_angle: 1.10
+          vertical_fov_angle: 0.68
+          decay_acceleration: 15.0    # 1/s^2
+          model_type: 0               # 0 depth camera, 1 3D lidar
+
+      # Inert: not in plugins. The previous L2 + RealSense layer, kept to switch back.
       voxel_layer:
         plugin: "nav2_costmap_2d::VoxelLayer"
         enabled: True
@@ -271,7 +335,60 @@ global_costmap:
       robot_radius: 0.25
       resolution: 0.05
       track_unknown_space: true
-      plugins: ["static_layer", "voxel_layer", "inflation_layer"]
+      # Same STVL layer as nav2_params_fastloc.yaml.
+      plugins: ["static_layer", "stvl_layer", "inflation_layer"]
+      # plugins: ["static_layer", "voxel_layer", "inflation_layer"]   # plain L2 voxel layer
+      # plugins: ["static_layer", "inflation_layer"]                  # static map only
+
+      # The L2 on the spatio-temporal voxel layer, MARKING ONLY: every mark
+      # fades after voxel_decay, and anything really there is re-marked on
+      # every scan. The plain voxel_layer below freed a voxel only when an L2
+      # ray crossed it on the way to a return above 0.10 m, so a person who
+      # walked off left marks (and their inflation) for many seconds. STVL's
+      # own frustum clearing is not used: its lidar model assumes an upright,
+      # level sensor, and the L2 is mounted pitched ~66 deg.
+      stvl_layer:
+        plugin: "spatio_temporal_voxel_layer/SpatioTemporalVoxelLayer"
+        enabled: true
+        voxel_decay: 5.0              # s, linear: a mark not re-seen is gone after this
+        decay_model: 0                # 0 linear, 1 exponential, -1 persistent
+        voxel_size: 0.05              # = resolution
+        # false: cells it has no reading for add nothing, so the static map shows.
+        track_unknown_space: false
+        # Voxels in a column needed to mark the cell. Marks accumulate over the
+        # decay window, so a person or a chair fills a column within a few scans
+        # while a thin band of floor or ghost returns does not -- the job
+        # voxel_layer's mark_threshold 3 (at 0.10 m voxels) did.
+        mark_threshold: 4
+        update_footprint_enabled: true
+        # Max, so a live reading can't erase a wall from the static map.
+        combination_method: 1
+        origin_z: 0.0
+        publish_voxel_map: false      # CPU; true only for the 3D RViz view
+        transform_tolerance: 0.2
+        mapping_mode: false
+        map_save_duration: 60.0
+        observation_sources: points_mark
+
+        points_mark:
+          topic: /points
+          data_type: PointCloud2
+          marking: true
+          clearing: false
+          obstacle_range: 4.0
+          # 0.15, not voxel_layer's 0.10: the floor reads high with range (body
+          # tilt, and the L2 itself ~3 cm high near the robot), and here marks
+          # accumulate instead of being cleared every scan.
+          min_obstacle_height: 0.15
+          max_obstacle_height: 1.30
+          expected_update_rate: 0.0
+          observation_persistence: 0.0
+          inf_is_valid: false
+          filter: "voxel"             # downsample to voxel_size before marking
+          voxel_min_points: 0
+          clear_after_reading: true
+
+      # Inert: not in plugins. The previous L2 layer, kept to switch back.
       voxel_layer:
         plugin: "nav2_costmap_2d::VoxelLayer"
         enabled: True
