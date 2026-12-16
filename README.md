@@ -10,6 +10,19 @@
 
 </div>
 
+## 🎬 Demos
+
+### Mapping the CMU-Africa space
+
+https://github.com/user-attachments/assets/ee16bd38-b184-47ee-bdbe-cf9557ad9f97
+
+*Pepper maps the building on a 503 m run with its Unitree L2 lidar (FAST-LIO with pose-graph loop closure): about 32 minutes of driving, sped up 16×. The view shows the raw and loop-closed 3D maps, the occupancy grid, and Pepper's head and RealSense cameras. Details and results: [pepper_slam](pepper_slam/README.md).*
+
+<!-- To add a demo: drag the video into the text box of a GitHub issue, copy the
+     https://github.com/user-attachments/assets/... link it makes, and add a
+     "### Title" here with the link alone on its own line, so that GitHub shows
+     a player, then a one-line caption. -->
+
 ## 📋 Overview
 
 Pepper4DEC is a ROS 2 Humble stack that lets a SoftBank Pepper humanoid work autonomously as a guide in a public space. The robot navigates between points of interest on a Nav2 stack with interchangeable localization backends, detects and tracks visitors, engages whoever makes eye contact, holds LLM-backed dialogue about what it is showing, and drives speech, gaze and gestures from a single behavior tree, with no operator in the loop.
