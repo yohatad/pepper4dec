@@ -2,7 +2,7 @@
 
 # Pepper4DEC: Autonomous Humanoid Guide Platform
 
-<img src="images/upanzi-logo.svg" alt="Upanzi Logo" width="800px">
+<img src="images/upanzi-logo.svg" alt="Upanzi Logo" width="480px">
 
 [![CI](https://github.com/yohatad/pepper4dec/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/yohatad/pepper4dec/actions/workflows/ci.yml)
 ![ROS 2 Humble](https://img.shields.io/badge/ROS_2-Humble-blue)
@@ -10,24 +10,46 @@
 
 </div>
 
+Pepper4DEC is a ROS 2 Humble stack that lets a SoftBank Pepper humanoid work autonomously as a guide in a public space. The robot navigates between points of interest on a Nav2 stack with interchangeable localization backends, detects and tracks visitors, engages whoever makes eye contact, holds LLM-backed dialogue about what it is showing, and drives speech, gaze and gestures from a single behavior tree, with no operator in the loop.
+
+<div align="center">
+
+[Demos](#-demos) · [Overview](#-overview) · [Hardware](#️-hardware-setup) · [Architecture](#️-system-architecture) · [Quick Start](#-quick-start) · [Running](#️-running-the-tour-system) · [Docker](#-docker) · [Testing](#-testing) · [Documentation](#-documentation)
+
+</div>
+
 ## 🎬 Demos
 
-### Mapping the CMU-Africa space
+<table>
+<tr>
+<td width="50%">
 
 https://github.com/user-attachments/assets/ee16bd38-b184-47ee-bdbe-cf9557ad9f97
 
-*Pepper maps the building on a 503 m run with its Unitree L2 lidar (FAST-LIO with pose-graph loop closure): about 32 minutes of driving, sped up 16×. The view shows the raw and loop-closed 3D maps, the occupancy grid, and Pepper's head and RealSense cameras. Details and results: [pepper_slam](pepper_slam/README.md).*
+</td>
+<td width="50%" valign="top">
 
-<!-- To add a demo: drag the video into the text box of a GitHub issue, copy the
-     https://github.com/user-attachments/assets/... link it makes, and add a
-     "### Title" here with the link alone on its own line, so that GitHub shows
-     a player, then a one-line caption. -->
+**Mapping the CMU-Africa space**
+
+Pepper maps the building on a 503 m run with its Unitree L2 lidar, using FAST-LIO with pose-graph loop closure. About 32 minutes of driving, sped up 16×.
+
+The view shows the raw and loop-closed 3D maps, the occupancy grid, and Pepper's head and RealSense cameras.
+
+Details and results: [pepper_slam](pepper_slam/README.md)
+
+</td>
+</tr>
+</table>
+
+<!-- To add a demo: drag the video into the text box of a GitHub issue and copy the
+     https://github.com/user-attachments/assets/... link it makes. Copy the <tr> block
+     above and put the link alone on its own line, with blank lines around it, so that
+     GitHub shows a player. The table cell sets the size: GitHub ignores a width on
+     the video itself. -->
 
 ## 📋 Overview
 
-Pepper4DEC is a ROS 2 Humble stack that lets a SoftBank Pepper humanoid work autonomously as a guide in a public space. The robot navigates between points of interest on a Nav2 stack with interchangeable localization backends, detects and tracks visitors, engages whoever makes eye contact, holds LLM-backed dialogue about what it is showing, and drives speech, gaze and gestures from a single behavior tree, with no operator in the loop.
-
-It is built as a configurable platform rather than a one-off demo. Everything that defines a deployment is data, not code:
+Pepper4DEC is built as a configurable platform rather than a one-off demo. Everything that defines a deployment is data, not code:
 
 - **The mission** - a BehaviorTree.CPP XML selected by parameter (`dec_Tour.xml`, `lab_tour.xml`, ...)
 - **The venue** - an environment knowledge base describing locations and exhibits (`decEnvironmentKnowledgeBase.yaml`, `labEnvironmentKnowledgeBase.yaml`)
@@ -85,6 +107,33 @@ Localization-only deployments get their `map → base_footprint` pose (`/localiz
 - **`dec_interfaces`** - Custom ROS2 message, service, and action definitions
 - **`dec_common`** - Shared C++ utilities: the camera lifecycle node base class, the ByteTrack multi-object tracker, and ROS2 parameter-loading helpers
 
+<details>
+<summary><b>More on face detection, the behavior controller and navigation</b> (inputs, outputs, algorithms)</summary>
+
+#### **Face Detection System**
+- **Algorithms**: SixDRepNet for head pose estimation, MiVOLO for age/gender estimation
+- **Features**: Multi-face detection, mutual gaze evaluation; age/gender estimation is triggered for tracked persons exhibiting mutual gaze within range, with temporal smoothing across repeated estimates
+- **Input**: RGB-D streams from RealSense or Pepper cameras
+- **Output**: `/face_detection/data` (face centroids, dimensions, gaze status) from the `face_detection` node; `/face_detection/age_gender_results` (per-person age/gender JSON) from the separate `age_gender_detection` node
+- **Performance**: Real-time processing with GPU acceleration support
+
+#### **Behavior Controller**
+- **Function**: Mission orchestrator, built on BehaviorTree.CPP v4 / BehaviorTree.ROS2
+- **Input**: XML behavior trees in `behavior_controller/data/`, plus culture and environment knowledge bases (YAML)
+- **Coordination**: Dispatches ROS2 actions to speech, TTS, gesture, navigation, conversation and face-detection nodes
+- **Adaptation**: Intent-aware routing — the `ConversationManager` BT node exposes `intent`/`confidence` output ports the tree branches on
+- **Tooling**: Publishes BT state for live Groot2 visualization
+
+#### **Navigation System**
+- **Mapping** (`pepper_slam`): FAST-LIO / Point-LIO 3D lidar-inertial mapping and odometry on the Unitree L2, with pose-graph loop closure
+- **Localization** (`pepper_navigation`): FAST-LIO against a prior 3D map via `fastlio_localization` by default; other backends are selectable as launch-time profiles sharing the same costmaps and tuning (see [pepper_navigation/README.md](pepper_navigation/README.md))
+- **Odometry**: wheel odometry (`/pepper_odom` from `naoqi_driver2`), LIO odometry
+- **Path Planning**: Nav2 with 3D voxel costmaps consuming the L2's 360° `PointCloud2` directly, no flattening step
+- **Safety**: An independent collision monitor gates every velocity command straight off the lidar, bypassing the costmaps
+- **Integration**: Full coordination with the behavior controller
+
+</details>
+
 ## 🚀 Quick Start
 
 ### Prerequisites
@@ -116,6 +165,9 @@ git clone https://github.com/yohatad/naoqi_driver2.git
 git clone -b pepper4dec https://github.com/yohatad/BehaviorTree.ROS2.git
 ```
 
+<details>
+<summary>Already cloned <code>BehaviorTree.ROS2</code> from upstream? Switch it to the fork</summary>
+
 If `src/BehaviorTree.ROS2` was already cloned from upstream
 (`BehaviorTree/BehaviorTree.ROS2`), switch it to the fork rather than
 re-cloning. Without the fixes, `behavior_controller` aborts with
@@ -133,6 +185,8 @@ git remote add origin https://github.com/yohatad/BehaviorTree.ROS2.git
 git fetch origin && git switch -c pepper4dec --track origin/pepper4dec
 cd ~/ros2_ws && colcon build --packages-select behaviortree_ros2 behavior_controller
 ```
+
+</details>
 
 The lidar stack additionally needs the L2 driver (`l2lidar_node`, publishing
 `/points` + `/imu/data`) and the LIO packages referenced by
@@ -176,7 +230,7 @@ Most perception/actuation packages (`animate_behavior`, `behavior_controller`, `
 
    They fall back to the CPU, with a warning saying why, when there is no GPU or CUDA cannot start. Without the GPU release the build falls back to `onnxruntime_vendor` and warns; to switch an existing build over, run the script and rebuild with `colcon build --packages-select dec_common face_detection person_detection --cmake-force-configure`. `ONNXRUNTIME_ROOT` overrides the release location. Do **not** copy GPU libraries into `/opt/ros/humble/opt/onnxruntime_vendor`: an apt upgrade replaces the core library with the CPU build, and a CUDA provider from one build loaded by another crashes (`CUDNN_FE failure 11`).
 
-## 🚀 Running the Tour System
+## ▶️ Running the Tour System
 
 ### Basic Launch
 ```bash
@@ -232,24 +286,6 @@ Each package contains configuration files in their `config/` directories:
 - `pepper_slam/config/` and `pepper_navigation/config/` - SLAM, costmap and Nav2 tuning
 - Gesture, attention, speech and TTS parameters in their respective package configs
 
-## 🧪 Testing
-
-Every push to `main` or `devel` builds the workspace and runs the full suite in CI ([`.github/workflows/ci.yml`](.github/workflows/ci.yml)): the tests of all 14 packages, plus `ament_flake8`, `ament_pep257` and `ament_copyright` linting.
-
-```bash
-cd ~/ros2_ws
-colcon test --packages-select dec_common person_detection   # or any subset
-colcon test-result --verbose
-```
-
-Coverage by tier:
-
-- **Unit, C++ (gtest)** - ByteTrack multi-object tracking, Pepper arm kinematics and joint-limit clamping, the animate_behavior motion math, behavior-tree utilities and knowledge-base validation, Boolean Map Saliency, age/gender temporal smoothing, camera-topic and pixel-to-angle helpers, COCO class filtering
-- **Unit, Python (pytest)** - the LIO divergence guard, the map-leveling frame contract, sound-localization geometry, the speech front end DSP (beamforming, hum removal), LLM response parsing, TTS audio helpers, and a drift check on the Nav2 parameter sections shared across localization profiles
-- **Integration, CSSR4Africa bags** - `face_detection`, `person_detection` and `overt_attention` (with face detection on colour and depth) replay the CSSR4Africa RealSense test recordings (single and multiple people, mutual gaze, two lighting conditions) at the recorded 15 fps and check what each node reports and that it keeps up with the camera. They need the GPU (Installation step 5) and the bags, which `scripts/fetch_test_bags.sh` downloads (about 370 MB, into `~/ros2_ws/bags/cssr4africa`) from the [ROS 2 copy](https://huggingface.co/cssr4africa/dec_unit_test_data_files) of the [CSSR4Africa test recordings](https://huggingface.co/cssr4africa/cssr4africa_unit_tests_data_files). The ROS 2 bags keep every topic, including aligned depth and camera info; `scripts/convert_cssr4africa_bags.sh` rebuilds them from the ROS 1 originals
-
-Tests that need an optional dependency (ONNX model weights, `pyroomacoustics`, ChromaDB) skip cleanly when it is absent, so the suite passes on a bare CI runner and exercises everything on a full workstation.
-
 ## 🐳 Docker
 
 A CUDA-capable image and a Compose file are provided; the Dockerfile builds a
@@ -268,29 +304,23 @@ docker compose --profile viz up  # adds rviz2
 docker compose --profile dev up  # live-mounts the source over the image
 ```
 
-## 📊 Package Details
+## 🧪 Testing
 
-### **Face Detection System**
-- **Algorithms**: SixDRepNet for head pose estimation, MiVOLO for age/gender estimation
-- **Features**: Multi-face detection, mutual gaze evaluation; age/gender estimation is triggered for tracked persons exhibiting mutual gaze within range, with temporal smoothing across repeated estimates
-- **Input**: RGB-D streams from RealSense or Pepper cameras
-- **Output**: `/face_detection/data` (face centroids, dimensions, gaze status) from the `face_detection` node; `/face_detection/age_gender_results` (per-person age/gender JSON) from the separate `age_gender_detection` node
-- **Performance**: Real-time processing with GPU acceleration support
+Every push to `main` or `devel` builds the workspace and runs the full suite in CI ([`.github/workflows/ci.yml`](.github/workflows/ci.yml)): the tests of all 14 packages, plus `ament_flake8`, `ament_pep257` and `ament_copyright` linting.
 
-### **Behavior Controller**
-- **Function**: Mission orchestrator, built on BehaviorTree.CPP v4 / BehaviorTree.ROS2
-- **Input**: XML behavior trees in `behavior_controller/data/`, plus culture and environment knowledge bases (YAML)
-- **Coordination**: Dispatches ROS2 actions to speech, TTS, gesture, navigation, conversation and face-detection nodes
-- **Adaptation**: Intent-aware routing — the `ConversationManager` BT node exposes `intent`/`confidence` output ports the tree branches on
-- **Tooling**: Publishes BT state for live Groot2 visualization
+```bash
+cd ~/ros2_ws
+colcon test --packages-select dec_common person_detection   # or any subset
+colcon test-result --verbose
+```
 
-### **Navigation System**
-- **Mapping** (`pepper_slam`): FAST-LIO / Point-LIO 3D lidar-inertial mapping and odometry on the Unitree L2, with pose-graph loop closure
-- **Localization** (`pepper_navigation`): FAST-LIO against a prior 3D map via `fastlio_localization` by default; other backends are selectable as launch-time profiles sharing the same costmaps and tuning (see [pepper_navigation/README.md](pepper_navigation/README.md))
-- **Odometry**: wheel odometry (`/pepper_odom` from `naoqi_driver2`), LIO odometry
-- **Path Planning**: Nav2 with 3D voxel costmaps consuming the L2's 360° `PointCloud2` directly, no flattening step
-- **Safety**: An independent collision monitor gates every velocity command straight off the lidar, bypassing the costmaps
-- **Integration**: Full coordination with the behavior controller
+Coverage by tier:
+
+- **Unit, C++ (gtest)** - ByteTrack multi-object tracking, Pepper arm kinematics and joint-limit clamping, the animate_behavior motion math, behavior-tree utilities and knowledge-base validation, Boolean Map Saliency, age/gender temporal smoothing, camera-topic and pixel-to-angle helpers, COCO class filtering
+- **Unit, Python (pytest)** - the LIO divergence guard, the map-leveling frame contract, sound-localization geometry, the speech front end DSP (beamforming, hum removal), LLM response parsing, TTS audio helpers, and a drift check on the Nav2 parameter sections shared across localization profiles
+- **Integration, CSSR4Africa bags** - `face_detection`, `person_detection` and `overt_attention` (with face detection on colour and depth) replay the CSSR4Africa RealSense test recordings (single and multiple people, mutual gaze, two lighting conditions) at the recorded 15 fps and check what each node reports and that it keeps up with the camera. They need the GPU (Installation step 5) and the bags, which `scripts/fetch_test_bags.sh` downloads (about 370 MB, into `~/ros2_ws/bags/cssr4africa`) from the [ROS 2 copy](https://huggingface.co/cssr4africa/dec_unit_test_data_files) of the [CSSR4Africa test recordings](https://huggingface.co/cssr4africa/cssr4africa_unit_tests_data_files). The ROS 2 bags keep every topic, including aligned depth and camera info; `scripts/convert_cssr4africa_bags.sh` rebuilds them from the ROS 1 originals
+
+Tests that need an optional dependency (ONNX model weights, `pyroomacoustics`, ChromaDB) skip cleanly when it is absent, so the suite passes on a bare CI runner and exercises everything on a full workstation.
 
 ## 📚 Documentation
 
@@ -310,6 +340,7 @@ Developed at Carnegie Mellon University Africa as a spin-off of the **Culturally
 For issues or questions:
 - **Contact**: 
   - [yohatad123@gmail.com](mailto:yohatad123@gmail.com)
+
 ## 📜 License
 Copyright (C) 2025 Carnegie Mellon University Africa
 Licensed under the BSD-3-Clause License. See individual package licenses for details. Third-party pretrained model weights are **not** covered by this license — see [MODELS.md](MODELS.md).
