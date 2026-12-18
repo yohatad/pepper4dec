@@ -46,6 +46,12 @@ PEPPER_SLAM_CONFIG = os.path.join(
 # LISTEN to TF are remapped -- never one that broadcasts it.
 TF_NAV = ('/tf', '/tf_nav')
 
+# Nav2's navigate_to_pose_w_replanning_and_recovery.xml without BackUp: nothing
+# sees behind Pepper, so reversing would be blind (see the file's header).
+NAV_TO_POSE_BT = os.path.join(
+    get_package_share_directory('pepper_navigation'), 'behavior_trees',
+    'navigate_to_pose_no_backup.xml')
+
 
 def _log(log_level, arguments=()):
     """Node arguments, with --log-level when the profile sets one."""
@@ -58,26 +64,27 @@ def _log(log_level, arguments=()):
 def nav2_servers(params, cmd_vel_out='cmd_vel_raw', log_level=None):
     """controller_server, planner_server, behavior_server and bt_navigator.
 
-    The controller's and behaviours' velocity goes to cmd_vel_out: cmd_vel_raw
-    is the collision monitor's input, so recovery motions (spin, backup) go
-    through it too. The monitor publishes cmd_vel_safe (nav2_params_*.yaml),
+    bt_navigator runs NAV_TO_POSE_BT. The controller's and behaviours'
+    velocity goes to cmd_vel_out: cmd_vel_raw is the collision monitor's
+    input, so recovery motions (spin) go through it too. The monitor publishes cmd_vel_safe (nav2_params_*.yaml),
     and sensor_guard passes it on as cmd_vel.
     """
-    def server(package, executable, remappings):
+    def server(package, executable, remappings, overrides=None):
         return Node(
             package=package,
             executable=executable,
             name=executable,
             output='screen',
             arguments=_log(log_level),
-            parameters=[params],
+            parameters=[params] + ([overrides] if overrides else []),
             remappings=remappings,
         )
     return [
         server('nav2_controller', 'controller_server', [('cmd_vel', cmd_vel_out), TF_NAV]),
         server('nav2_planner', 'planner_server', [TF_NAV]),
         server('nav2_behaviors', 'behavior_server', [('cmd_vel', cmd_vel_out), TF_NAV]),
-        server('nav2_bt_navigator', 'bt_navigator', [TF_NAV]),
+        server('nav2_bt_navigator', 'bt_navigator', [TF_NAV],
+               {'default_nav_to_pose_bt_xml': NAV_TO_POSE_BT}),
     ]
 
 

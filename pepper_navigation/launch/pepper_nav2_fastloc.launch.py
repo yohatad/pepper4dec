@@ -22,11 +22,9 @@ Nodes started:
     nav2_collision_monitor/collision_monitor — the safety chain.
     nav2_costmap_2d/nav2_costmap_2d_markers x2 (local_voxel_markers,
     global_voxel_markers) — voxel visualization for the 3D RViz view. The
-        LOCAL grid covers the RealSense forward cone only: the local costmap
-        is a hybrid whose 3D layer is fed by the camera alone, with the L2 on
-        a separate 2D layer that publishes no voxels (see
-        nav2_params_fastloc.yaml). Sides and rear will look empty in the
-        local voxel view even when the L2 has marked them.
+        LOCAL grid's sensor layer is the RealSense alone, so it covers the
+        forward cone only; the local costmap adds the static map's walls,
+        which publish no voxels (see nav2_params_fastloc.yaml).
     pepper_navigation/sensor_guard — the last gate before cmd_vel: stops
         translation while /points_safety is silent.
     pepper_navigation/wait_for_map_then_start — holds the lifecycle
@@ -362,8 +360,8 @@ def generate_launch_description():
             use_sim_time,
             PythonExpression(["'cmd_vel_safe' if '", cm_on, is_true, " else 'cmd_vel_raw'"]),
             log_level),
-        # The 3D view's LOCAL grid covers the RealSense cone only: the L2 is
-        # on a 2D ObstacleLayer beside it, which publishes no voxels.
+        # The 3D view's LOCAL grid covers the RealSense cone only: the
+        # local costmap's other layer is the static map, which has no voxels.
         *nav2_nodes.voxel_markers(
             use_sim_time, log_level, IfCondition(LaunchConfiguration('voxel_markers'))),
         nav2_nodes.rviz(use_sim_time, LaunchConfiguration('rviz_config'),

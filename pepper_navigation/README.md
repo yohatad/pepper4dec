@@ -364,7 +364,7 @@ collision monitor on the benchmark bag, which skips without the bag
 |---|---|
 | Nav2 never becomes active, no error | fastloc: keyframe clouds missing, so no lock. Check `pcd/sc_pcd_20260823/` exists and `ros2 lifecycle get /controller_server` |
 | Costmaps empty, no plan | `/points` not flowing: `ros2 topic hz /points` (and `/imu/data`) |
-| fastloc: local costmap empty, obstacles ignored | The RealSense is not running: `/camera/depth/color/points` is the local costmap's only source |
+| fastloc: local costmap shows only the map's walls, obstacles ignored | The RealSense is not running: `/camera/depth/color/points` is the local costmap's only sensor |
 | Local costmap stops updating after a while | The Nav2 nodes are on the full `/tf`: check `ros2 topic hz /tf_nav` |
 | Goal active but the robot does not move | `/cmd_vel_raw` flows but `/cmd_vel` is zero. Either the collision monitor is stopping it (`/cmd_vel_safe` zero too), or `sensor_guard` is (`/cmd_vel_safe` moves, `/cmd_vel` has no translation): check `ros2 topic hz /points_safety`. A bumper stop shows in red in the driver's terminal |
 | `map -> odom` jitter or TF warnings | Two publishers of one transform: check `bridge_level_frame`, and `ros2 run tf2_ros tf2_echo map base_footprint` |
