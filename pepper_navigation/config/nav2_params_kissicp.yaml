@@ -354,10 +354,11 @@ global_costmap:
         map_subscribe_transient_local: True
       inflation_layer:
         plugin: "nav2_costmap_2d::InflationLayer"
-        cost_scaling_factor: 4.0
-        # Above the 0.255 m inscribed radius (~9 cm band), low enough for
-        # doorways.
-        inflation_radius: 0.35
+        cost_scaling_factor: 3.0
+        # 0.5 here, 0.35 in the local costmap: a ~25 cm band past the 0.255 m
+        # inscribed radius keeps planned routes off the walls and in the
+        # middle of corridors. It only adds cost, so doorways stay open.
+        inflation_radius: 0.5
       always_send_full_costmap: True
 
 planner_server:
