@@ -116,6 +116,9 @@ if(BUILD_TESTING)
   find_package(ament_cmake_pytest REQUIRED)
   ament_add_pytest_test(test_bt_viewer test/test_bt_viewer.py
     WORKING_DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR})
+  # The tours' poses on the maps they are for (pepper_navigation/map).
+  ament_add_pytest_test(test_knowledge_base_on_map test/test_knowledge_base_on_map.py
+    WORKING_DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR})
 
   ament_add_gtest(test_behavior_controller_utilities
     test/test_behavior_controller_utilities.cpp
