@@ -92,7 +92,9 @@ def generate_launch_description():
     return LaunchDescription([
         DeclareLaunchArgument('use_sim_time', default_value='false'),
         DeclareLaunchArgument(
-            'map', default_value=os.path.join(pkg_share, 'map', 'pepper_map_20261126_aligned_fixed.yaml'),
+            'map',
+            default_value=os.path.join(
+                pkg_share, 'map', 'pepper_map_20261126_aligned_fixed.yaml'),
             description='2D occupancy grid served as /map.'),
         DeclareLaunchArgument('start_x', default_value='0.0',
                               description='Start spot x in the map (m).'),

@@ -66,8 +66,9 @@ def nav2_servers(params, cmd_vel_out='cmd_vel_raw', log_level=None):
 
     bt_navigator runs NAV_TO_POSE_BT. The controller's and behaviours'
     velocity goes to cmd_vel_out: cmd_vel_raw is the collision monitor's
-    input, so recovery motions (spin) go through it too. The monitor publishes cmd_vel_safe (nav2_params_*.yaml),
-    and sensor_guard passes it on as cmd_vel.
+    input, so recovery motions (spin) go through it too. The monitor
+    publishes cmd_vel_safe (nav2_params_*.yaml), and sensor_guard passes it
+    on as cmd_vel.
     """
     def server(package, executable, remappings, overrides=None):
         return Node(
