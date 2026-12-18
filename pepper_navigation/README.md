@@ -83,7 +83,7 @@ per-keyframe clouds and poses it registers against (`map_scan_dir`,
 costmap (`map`). All three default to the files shipped in this package, with
 one catch:
 
-> `map_scan_dir` defaults to `pcd/sc_pcd_20260823/`. Those clouds are
+> `map_scan_dir` defaults to `pcd/sc_pcd_20261126/`. Those clouds are
 > gitignored (75 MB) and **are not in a fresh checkout**; copy them in first.
 > Without them `fastlio_localization` fails `on_configure`, nothing publishes
 > `map -> base_footprint`, and the whole Nav2 bringup sits inactive with no
@@ -333,10 +333,12 @@ pepper_navigation/
 │   ├── pepper_nav2_kissicp.launch.py   # Nav2 + AMCL on KISS-ICP odom
 │   ├── bag_test/                       # the costmaps and the collision monitor on a bag
 │   └── tools/                          # remote RViz, safety-cut view, odometry test
-├── map/                                # pepper_map_lc.yaml / .pgm, the 2D grid every profile defaults to
+├── map/                                # pepper_map_20261126_aligned_fixed.yaml / .pgm, the 2D grid every
+│                                       # profile defaults to; pepper_map_lc is the older set the bag tests use
 ├── pcd/
-│   ├── sc_pose_20260823.json           # per-keyframe poses for fastloc / pointloc
-│   └── sc_pcd_20260823/                # matching keyframe clouds; gitignored, copy in
+│   ├── sc_pose_20261126.json           # per-keyframe poses for fastloc / pointloc
+│   ├── sc_pcd_20261126/                # matching keyframe clouds; gitignored, copy in
+│   └── sc_pose_20260823.json, sc_pcd_20260823/  # the older set, for the slam_20260823_aligned bag tests
 ├── src/                                # C++ nodes: sensor_guard, tf_nav_relay, the localization watchdog
 │                                       # and recovery, wait_for_map_then_start
 ├── scripts/, utils/                    # Python tools: safety-cut and collision-zone views, bag helpers
@@ -362,7 +364,7 @@ collision monitor on the benchmark bag, which skips without the bag
 
 | Symptom | Likely cause and check |
 |---|---|
-| Nav2 never becomes active, no error | fastloc: keyframe clouds missing, so no lock. Check `pcd/sc_pcd_20260823/` exists and `ros2 lifecycle get /controller_server` |
+| Nav2 never becomes active, no error | fastloc: keyframe clouds missing, so no lock. Check `pcd/sc_pcd_20261126/` exists and `ros2 lifecycle get /controller_server` |
 | Costmaps empty, no plan | `/points` not flowing: `ros2 topic hz /points` (and `/imu/data`) |
 | fastloc: local costmap shows only the map's walls, obstacles ignored | The RealSense is not running: `/camera/depth/color/points` is the local costmap's only sensor |
 | Local costmap stops updating after a while | The Nav2 nodes are on the full `/tf`: check `ros2 topic hz /tf_nav` |

@@ -24,7 +24,7 @@ Nodes started:
     rviz2, with rviz:=true.
 
 Launch arguments:
-    map (default: <share>/map/pepper_map_lc.yaml)
+    map (default: <share>/map/pepper_map_20261126_aligned_fixed.yaml)
     start_x, start_y, start_yaw_deg (default: 0, 0, 0): the start spot in the
         map; the default is the map origin, where mapping started.
     rviz (default: "false")
@@ -92,7 +92,7 @@ def generate_launch_description():
     return LaunchDescription([
         DeclareLaunchArgument('use_sim_time', default_value='false'),
         DeclareLaunchArgument(
-            'map', default_value=os.path.join(pkg_share, 'map', 'pepper_map_lc.yaml'),
+            'map', default_value=os.path.join(pkg_share, 'map', 'pepper_map_20261126_aligned_fixed.yaml'),
             description='2D occupancy grid served as /map.'),
         DeclareLaunchArgument('start_x', default_value='0.0',
                               description='Start spot x in the map (m).'),
