@@ -232,7 +232,8 @@ TEST(Singletons, EnvironmentPhrasesReplaceTheCultureDefaults) {
   auto & km = KnowledgeManager::instance();
 
   ASSERT_TRUE(load("labEnvironmentKnowledgeBase.yaml"));
-  EXPECT_NE(km.getUtilityPhrase("query_tour_speech").find("Upanzi lab"), std::string::npos);
+  EXPECT_NE(
+    km.getUtilityPhrase("query_tour_speech").find("Robotics and AI Lab"), std::string::npos);
   const std::string culture_default = km.getUtilityPhrase("follow_me_speech");
 
   ASSERT_TRUE(load("decEnvironmentKnowledgeBase.yaml"));
