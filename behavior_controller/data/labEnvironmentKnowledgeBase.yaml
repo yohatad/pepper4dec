@@ -2,16 +2,17 @@
 #
 # Poses are on pepper_map_20261126_aligned_fixed (the navigation default):
 # x, y in metres in the map; theta in degrees (0 = +x, 90 = +y). Each exhibit
-# stop faces so its exhibit is in front of Pepper or to one side (pointing
-# fails for a target behind it). Gesture targets lie 1.5 m from the stop in
-# the exhibit's direction: they set where Pepper points, not how far.
+# stop faces the visitors; the exhibit may be behind Pepper, which turns to
+# point at it and back. gesture_message_english is said while pointing,
+# closing_message_english (optional) after that, facing the visitors again.
+# Gesture targets are the exhibits' own places, picked on the map.
 tour_specification: [1, 2, 3, 4, 5]
 
 # Where the tour starts and Pepper waits between visitors: the first stop.
 standby_pose:
   x: 0.62
-  y: 0.11
-  theta: 1.4
+  y: 0.02
+  theta: 0.5
 
 # Replace the culture knowledge base's phrases of the same name. The first
 # stop introduces the place, so the welcome stays short where it does.
@@ -25,8 +26,8 @@ locations:
     robot_location_description: "Pepper's starting location"
     robot_location_pose:
       x: 0.62
-      y: 0.11
-      theta: 1.4
+      y: 0.02
+      theta: 0.5
     gesture_target:
       x: 0.0
       y: 0.0
@@ -35,53 +36,56 @@ locations:
     cultural_knowledge: ["SymbolicShapeRespect", "BowExtentRespect"]
 
   2:
-    # The Roomba is at 90 deg from here, 45 deg to Pepper's left.
+    # The Roomba is almost straight behind Pepper.
     robot_location_description: "Roomba"
     robot_location_pose:
-      x: 4.65
-      y: 0.55
-      theta: 45.0
+      x: 4.28
+      y: 0.48
+      theta: 287.1
     gesture_target:
-      x: 4.65
-      y: 2.05
-      z: 0.82
-    gesture_message_english: "This is the Roomba. We use it for teaching mobile robotics"
+      x: 4.21
+      y: 1.54
+      z: 0.5
+    gesture_message_english: "This is the Roomba."
+    closing_message_english: "We use it for teaching mobile robotics"
     cultural_knowledge: ["DeicticShape"]
 
   3:
-    # The Lynxmotion is at 271 deg from here, almost straight ahead.
+    # The Lynxmotion is behind Pepper's right side.
     robot_location_description: "Lynxmotion"
     robot_location_pose:
-      x: 2.17
-      y: -3.73
-      theta: 275.4
+      x: 1.78
+      y: -3.55
+      theta: 77.5
     gesture_target:
-      x: 2.20
-      y: -5.23
-      z: 0.82
-    gesture_message_english: "This is the Lynxmotion robot. We use it for teaching robot manipulation"
+      x: 2.03
+      y: -4.78
+      z: 0.5
+    gesture_message_english: "This is the Lynxmotion robot."
+    closing_message_english: "We use it for teaching robot manipulation"
     cultural_knowledge: ["DeicticShape"]
 
   4:
-    # The other Pepper is at 140 deg from here, 45 deg to Pepper's left.
+    # The other Pepper is on Pepper's left.
     robot_location_description: "The (other) Pepper robot"
     robot_location_pose:
-      x: 1.99
-      y: -2.15
-      theta: 95.0
+      x: 1.71
+      y: -1.85
+      theta: 47.0
     gesture_target:
-      x: 0.84
-      y: -1.19
-      z: 0.82
-    gesture_message_english: "This is the Pepper humanoid robot. We use it for research in social robotics and human-robot interaction"
+      x: 0.54
+      y: -0.94
+      z: 0.5
+    gesture_message_english: "This is the Pepper humanoid robot."
+    closing_message_english: "We use it for research in social robotics and human-robot interaction"
     cultural_knowledge: ["DeicticShape"]
 
   5:
     robot_location_description: "Pepper's starting location"
     robot_location_pose:
       x: 0.62
-      y: 0.11
-      theta: 1.4
+      y: 0.02
+      theta: 0.5
     gesture_target:
       x: 0.0
       y: 0.0

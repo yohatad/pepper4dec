@@ -32,6 +32,12 @@
                       goal_y="{exhibit_goal_y}"
                       goal_theta="{exhibit_goal_theta}"/>
 
+              <!-- The target may be behind Pepper: turn until the arm can reach it -->
+              <Action ID="TurnTo"
+                      target_x="{exhibit_location_x}"
+                      target_y="{exhibit_location_y}"
+                      within_deg="70"/>
+
               <!-- Deictic point at the exhibit target -->
               <Action ID="Gesture"
                       gesture_type="deictic"
@@ -80,6 +86,13 @@
       <input_port name="goal_x">Goal x position (metres)</input_port>
       <input_port name="goal_y">Goal y position (metres)</input_port>
       <input_port name="goal_theta" default="0.0">Goal heading (radians)</input_port>
+    </Action>
+
+    <Action ID="TurnTo">
+      <input_port name="heading">Heading to turn to, in the map (radians)</input_port>
+      <input_port name="target_x">Turn towards this point instead: map x (metres)</input_port>
+      <input_port name="target_y">Turn towards this point instead: map y (metres)</input_port>
+      <input_port name="within_deg" default="0.0">Stop turning once the direction is this far to the side (degrees)</input_port>
     </Action>
 
     <Action ID="Gesture">

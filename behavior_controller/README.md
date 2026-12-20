@@ -117,6 +117,8 @@ The following must be available before the behavior controller starts executing:
 | `/animate_behavior` | `dec_interfaces::action::AnimateBehavior` | `animate_behavior` |
 | `/gesture_execution` | `dec_interfaces::action::Gesture` | `gesture_execution` |
 | `/navigate_to_pose` | `nav2_msgs::action::NavigateToPose` | `nav2` |
+| `/spin` | `nav2_msgs::action::Spin` | `nav2` |
+| `/tf_nav` (`/tf` without the joint tree) | `map -> base_footprint`, for `TurnTo` | `pepper_navigation` |
 | `/face_detection/data` | `dec_interfaces::msg::FaceDetection` (topic) | `face_detection` |
 
 ## 🌳 BT Nodes Reference
@@ -133,6 +135,7 @@ All nodes registered in the factory:
 | `StopAnimateBehavior` | `std_srvs::srv::Trigger` (`/animate_behavior/stop`) | — |
 | `Gesture` | `dec_interfaces::action::Gesture` | `gesture_type`, `location_x/y/z` in |
 | `Navigate` | `nav2_msgs::action::NavigateToPose` (`/navigate_to_pose`) | `goal_x`, `goal_y`, `goal_theta` in |
+| `TurnTo` | `nav2_msgs::action::Spin` (`/spin`) | `heading`, or `target_x`, `target_y`; `within_deg` in |
 | `SetOvertAttention` | `std_srvs::srv::SetBool` (`/overt_attention/set_enabled`) | `enabled` in |
 | `SetBodyTurn` | `std_srvs::srv::SetBool` (`/overt_attention/set_base_turn_enabled`) | `enabled` in |
 | `SetSpeechListening` | `std_srvs::srv::SetBool` (`/speech_event/set_enabled`) | `enabled` in |
@@ -146,7 +149,7 @@ All nodes registered in the factory:
 | `SetBlackboardValue` | — (pure blackboard) | `key`, `value` in |
 | `RetrieveListOfExhibits` | — (knowledge base) | `exhibit_list` out: the tour's location IDs in visit order |
 | `IsListWithExhibit` | — (pure blackboard) | `exhibit_list` in; SUCCESS while it is non-empty |
-| `SelectExhibit` | — (knowledge base) | `exhibit_list` in; `exhibit_speech`, `exhibit_goal_x/y/theta`, `exhibit_location_x/y/z` out |
+| `SelectExhibit` | — (knowledge base) | `exhibit_list` in; `exhibit_speech`, `exhibit_closing_speech`, `exhibit_goal_x/y/theta`, `exhibit_location_x/y/z` out |
 | `PopExhibitFromList` | — (pure blackboard) | `exhibit_list` in; `remaining_count` out |
 | `LogEvent` | — | `message`, `level` in |
 

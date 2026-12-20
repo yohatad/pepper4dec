@@ -9,9 +9,9 @@ pose. These check the poses themselves on the occupancy grid Nav2 loads:
     stop short of it or fail to settle there);
   - Pepper can drive from the standby pose to every stop, through free cells
     wide enough for its footprint;
-  - every gesture target is in front of Pepper at its stop: the deictic
-    gesture fails for a target behind it, and the tour then describes the
-    exhibit without pointing.
+  - every gesture target is far enough from its stop for the direction to it
+    to hold at the spot Pepper really stops at. It may be behind Pepper: the
+    tours turn to point at it.
 
 A knowledge base is tied to its map in KB_MAPS. One whose map is not in the
 repository maps to None and is skipped; a new knowledge base must be added
@@ -44,10 +44,9 @@ MIN_CLEARANCE_M = 0.5
 # Pepper's footprint radius plus the costmaps' padding (nav2_params_*.yaml):
 # a cell closer than this to a wall is one the planner treats as a collision.
 ROBOT_RADIUS_M = 0.26
-# How far to the side of Pepper's heading a gesture target may be. The
-# gesture fails past 90 deg; the margin covers the heading Pepper actually
-# stops at (Nav2's yaw tolerance, localization error).
-MAX_POINTING_ANGLE_DEG = 80.0
+# Distance from a stop to its gesture target. Nav2 may stop some 0.2 m from the
+# goal: closer than this, the target could end up on Pepper's other side.
+MIN_TARGET_DISTANCE_M = 0.4
 # KnowledgeManager's standby pose when a knowledge base sets none.
 DEFAULT_STANDBY = {'x': 4.0, 'y': 6.8, 'theta': 90.0}
 
@@ -198,17 +197,15 @@ class TestTourOnMap:
             f'no route for a {2 * ROBOT_RADIUS_M:.2f} m wide robot from the standby pose to: '
             + ', '.join(cut_off))
 
-    def test_gesture_targets_are_in_front_of_pepper(self, setup):
+    def test_gesture_targets_are_not_on_top_of_their_stop(self, setup):
         kb, _ = setup
         problems = []
         for name, pose, target in tour(kb):
             if not target or (target['x'], target['y'], target['z']) == (0, 0, 0):
                 continue    # nothing to point at
-            bearing = math.degrees(math.atan2(target['y'] - pose['y'], target['x'] - pose['x']))
-            off = (bearing - pose['theta'] + 180.0) % 360.0 - 180.0
-            if abs(off) > MAX_POINTING_ANGLE_DEG:
+            distance = math.hypot(target['x'] - pose['x'], target['y'] - pose['y'])
+            if distance < MIN_TARGET_DISTANCE_M:
                 problems.append(
-                    f"{name}: target ({target['x']}, {target['y']}) is {off:+.0f} deg from "
-                    f"Pepper's heading {pose['theta']} deg (limit "
-                    f'+/-{MAX_POINTING_ANGLE_DEG:.0f})')
+                    f"{name}: target ({target['x']}, {target['y']}) is {distance:.2f} m from "
+                    f'the stop (< {MIN_TARGET_DISTANCE_M} m)')
         assert not problems, '\n'.join(problems)

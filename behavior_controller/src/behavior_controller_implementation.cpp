@@ -412,6 +412,102 @@ BT::NodeStatus Navigate::onFailure(BT::ActionNodeErrorCode error)
 }
 
 //=============================================================================
+// TurnTo
+// Action: nav2_msgs::action::Spin
+//
+// Goal fields:
+//   float32                     target_yaw      – relative, radians
+//   builtin_interfaces/Duration time_allowance
+//
+// Result fields:
+//   builtin_interfaces/Duration total_elapsed_time
+//
+// Feedback fields:
+//   float32 angular_distance_traveled
+//=============================================================================
+
+double turnNeeded(double heading, double bearing, double within)
+{
+  // Not worth a goal: less than the localization and Nav2's own precision.
+  constexpr double kSmallestTurn = 3.0 * M_PI / 180.0;
+  const double off = std::remainder(bearing - heading, 2.0 * M_PI);
+  const double turn = std::abs(off) - std::max(0.0, within);
+  return turn < kSmallestTurn ? 0.0 : std::copysign(turn, off);
+}
+
+BT::PortsList TurnTo::providedPorts()
+{
+  return {
+    BT::InputPort<std::string>("action_name", "/spin", "Action server name"),
+    BT::InputPort<double>("heading", "Heading to turn to, in the map (radians)"),
+    BT::InputPort<double>("target_x", "Turn towards this point instead: map x (metres)"),
+    BT::InputPort<double>("target_y", "Turn towards this point instead: map y (metres)"),
+    BT::InputPort<double>(
+      "within_deg", 0.0,
+      "Stop turning once the direction is this far to the side of Pepper's heading (degrees)"),
+  };
+}
+
+bool TurnTo::setGoal(Goal & goal)
+{
+  const auto logger = rclcpp::get_logger("behavior_controller");
+  no_turn_needed_ = false;
+
+  const auto heading = getInput<double>("heading");
+  const auto target_x = getInput<double>("target_x");
+  const auto target_y = getInput<double>("target_y");
+  if (!heading && !(target_x && target_y)) {
+    RCLCPP_ERROR(logger, "[TurnTo] Missing input port(s): heading, or target_x and target_y");
+    return false;
+  }
+
+  geometry_msgs::msg::Transform pose;
+  try {
+    pose = tf_buffer_->lookupTransform("map", "base_footprint", tf2::TimePointZero).transform;
+  } catch (const tf2::TransformException & e) {
+    RCLCPP_ERROR(logger, "[TurnTo] Robot pose unknown: %s", e.what());
+    return false;
+  }
+  const auto & q = pose.rotation;
+  const double yaw =
+    std::atan2(2.0 * (q.w * q.z + q.x * q.y), 1.0 - 2.0 * (q.y * q.y + q.z * q.z));
+  const double bearing = target_x && target_y ?
+    std::atan2(
+    target_y.value() - pose.translation.y, target_x.value() - pose.translation.x) :
+    heading.value();
+  const double within = getInput<double>("within_deg").value_or(0.0) * M_PI / 180.0;
+
+  const double turn = turnNeeded(yaw, bearing, within);
+  if (turn == 0.0) {
+    no_turn_needed_ = true;
+    return false;
+  }
+  goal.target_yaw = static_cast<float>(turn);
+  // Enough at half of Nav2's slowest rotation (0.15 rad/s, nav2_params_*.yaml).
+  goal.time_allowance = rclcpp::Duration::from_seconds(5.0 + std::abs(turn) / 0.075);
+
+  RCLCPP_INFO(logger, "[TurnTo] Turning %+.0f deg", turn * 180.0 / M_PI);
+  return true;
+}
+
+BT::NodeStatus TurnTo::onResultReceived(const WrappedResult & result)
+{
+  // RosActionNode sends aborted and cancelled goals to onFailure().
+  return result.code == rclcpp_action::ResultCode::SUCCEEDED ?
+         BT::NodeStatus::SUCCESS : BT::NodeStatus::FAILURE;
+}
+
+BT::NodeStatus TurnTo::onFailure(BT::ActionNodeErrorCode error)
+{
+  if (error == BT::ActionNodeErrorCode::INVALID_GOAL && no_turn_needed_) {
+    return BT::NodeStatus::SUCCESS;
+  }
+  RCLCPP_WARN(
+    rclcpp::get_logger("behavior_controller"), "[TurnTo] Did not turn: %s", toStr(error));
+  return BT::NodeStatus::FAILURE;
+}
+
+//=============================================================================
 // SpeechRecognitionNode
 // Action: dec_interfaces::action::SpeechRecognition
 //
@@ -1493,7 +1589,7 @@ BT::NodeStatus IsListWithExhibit::tick()
 //=============================================================================
 // SelectExhibit
 // SyncActionNode — reads the front location ID from exhibit_queue, looks up
-// its LocationInfo, and writes 7 blackboard keys for navigation and presentation.
+// its LocationInfo, and writes 8 blackboard keys for navigation and presentation.
 //=============================================================================
 
 BT::PortsList SelectExhibit::providedPorts()
@@ -1503,6 +1599,9 @@ BT::PortsList SelectExhibit::providedPorts()
       "exhibit_list", "{exhibit_queue}",
       "Queue of remaining location IDs"),
     BT::OutputPort<std::string>("exhibit_speech", "Gesture message (gesture_message_english)"),
+    BT::OutputPort<std::string>(
+      "exhibit_closing_speech",
+      "Said after pointing, facing the visitor (closing_message_english; empty when absent)"),
     BT::OutputPort<double>("exhibit_goal_x", "Navigation goal x (metres)"),
     BT::OutputPort<double>("exhibit_goal_y", "Navigation goal y (metres)"),
     BT::OutputPort<double>("exhibit_goal_theta", "Navigation goal heading (radians)"),
@@ -1526,6 +1625,7 @@ BT::NodeStatus SelectExhibit::tick()
   LocationInfo info = KnowledgeManager::instance().getLocationInfo(locationId);
 
   setOutput("exhibit_speech", info.gestureMessage);
+  setOutput("exhibit_closing_speech", info.closingMessage);
   setOutput("exhibit_goal_x", info.robotPose.x);
   setOutput("exhibit_goal_y", info.robotPose.y);
   // The knowledge base gives the heading in degrees; Navigate takes radians.
@@ -1908,6 +2008,28 @@ void registerNodes(BT::BehaviorTreeFactory & factory, const BT::RosNodeParams & 
   factory.registerNodeType<SpeechWithFeedbackNode>("SpeechWithFeedback", params);
   factory.registerNodeType<TTSNode>("TTS", params);
 
+  // TurnTo needs Pepper's pose: one TF listener for all of a tree's TurnTo
+  // nodes, started with the first, so trees without one do not listen.
+  struct Tf
+  {
+    std::shared_ptr<tf2_ros::Buffer> buffer;
+    std::unique_ptr<tf2_ros::TransformListener> listener;
+  };
+  factory.registerBuilder<TurnTo>(
+    "TurnTo",
+    [params, node_handle, tf = std::make_shared<Tf>()](
+      const std::string & name, const BT::NodeConfig & config) {
+      if (!tf->buffer) {
+        tf->buffer = std::make_shared<tf2_ros::Buffer>(node_handle->get_clock());
+        tf->listener =
+        std::make_unique<tf2_ros::TransformListener>(*tf->buffer, node_handle, true);
+      }
+      // The node keeps the listener alive with the buffer: the factory, and
+      // this builder with it, is gone once the tree is built.
+      return std::make_unique<TurnTo>(
+        name, config, params, std::shared_ptr<tf2_ros::Buffer>(tf, tf->buffer.get()));
+    });
+
   // Nodes that require the node handle at construction time
   factory.registerBuilder<CheckFaceDetected>(
     "CheckFaceDetected",
@@ -1990,7 +2112,7 @@ BT::Tree initializeTree(
     RCLCPP_INFO(
       logger,
       "[initializeTree] Registered nodes: AnimateBehavior, StopAnimateBehavior, "
-      "SetOvertAttention, SetBodyTurn, SetSpeechListening, Gesture, Navigate, "
+      "SetOvertAttention, SetBodyTurn, SetSpeechListening, Gesture, Navigate, TurnTo, "
       "SpeechRecognition, "
       "ConversationManager, SpeechWithFeedback, TTS, CheckFaceDetected, ListenForSpeech");
     RCLCPP_INFO(logger, "[initializeTree] Loading tree: %s", xmlPath.c_str());

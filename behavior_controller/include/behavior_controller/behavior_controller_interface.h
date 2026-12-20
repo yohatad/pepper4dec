@@ -17,6 +17,10 @@
 #include <behaviortree_cpp/bt_factory.h>
 #include <behaviortree_cpp/loggers/groot2_publisher.h>
 
+// TF (TurnTo)
+#include <tf2_ros/buffer.h>
+#include <tf2_ros/transform_listener.h>
+
 // YAML includes
 #include <yaml-cpp/yaml.h>
 
@@ -36,6 +40,7 @@
 #include <algorithm>
 #include <regex>
 #include <thread>
+#include <utility>
 #include <iomanip>
 
 // ROS includes
@@ -48,6 +53,7 @@
 
 #include "behavior_controller/behavior_controller_tree_monitor.h"
 #include <nav2_msgs/action/navigate_to_pose.hpp>
+#include <nav2_msgs/action/spin.hpp>
 #include <geometry_msgs/msg/pose_stamped.hpp>
 // BehaviorTree.ROS2 includes
 #include <behaviortree_ros2/bt_service_node.hpp>
@@ -95,7 +101,8 @@ struct RobotPose
  * @brief One exhibit entry from the environment knowledge base.
  *
  * Carries the description, the robot pose to navigate to, the point to gesture
- * at, and the sentence spoken when presenting the exhibit.
+ * at, what is said while pointing at it, and what is said after that, facing
+ * the visitor again (empty when the entry has no closing message).
  */
 struct LocationInfo
 {
@@ -103,6 +110,7 @@ struct LocationInfo
   RobotPose robotPose;
   Position3D gestureTarget;
   std::string gestureMessage;
+  std::string closingMessage;
 };
 
 /** @brief The ordered list of exhibit location IDs making up one tour. */
@@ -334,6 +342,45 @@ public:
   BT::NodeStatus onFeedback(const std::shared_ptr<const Feedback> feedback) override;
   BT::NodeStatus onResultReceived(const WrappedResult & result) override;
   BT::NodeStatus onFailure(BT::ActionNodeErrorCode error) override;
+};
+
+/**
+ * @brief How far to turn (radians, counter-clockwise positive) so that
+ *        @p bearing is at most @p within to the side of the heading, the short
+ *        way round: 0 when it already is, or when only a few degrees are missing.
+ */
+double turnNeeded(double heading, double bearing, double within);
+
+/**
+ * @class TurnTo
+ * @brief Turns Pepper on the spot: nav2_msgs::action::Spin  →  Nav2 /spin server
+ *
+ * Turns to the map heading "heading" (radians), or towards the map point
+ * (target_x, target_y) when those are given, and only until that direction is
+ * at most "within_deg" to one side. The turn starts from where Pepper stands
+ * now (TF map -> base_footprint), so a turn cut short does not add up with the
+ * next one. SUCCESS at once, without a goal, when no turn is needed.
+ */
+class TurnTo
+  : public BT::RosActionNode<nav2_msgs::action::Spin>
+{
+public:
+  TurnTo(
+    const std::string & name,
+    const BT::NodeConfig & config,
+    const BT::RosNodeParams & params,
+    std::shared_ptr<tf2_ros::Buffer> tf_buffer)
+  : BT::RosActionNode<nav2_msgs::action::Spin>(name, config, params),
+    tf_buffer_(std::move(tf_buffer)) {}
+
+  static BT::PortsList providedPorts();
+  bool setGoal(Goal & goal) override;
+  BT::NodeStatus onResultReceived(const WrappedResult & result) override;
+  BT::NodeStatus onFailure(BT::ActionNodeErrorCode error) override;
+
+private:
+  std::shared_ptr<tf2_ros::Buffer> tf_buffer_;
+  bool no_turn_needed_ = false;  ///< setGoal() sent no goal because none is needed
 };
 
 /**
@@ -704,9 +751,10 @@ public:
  * @class SelectExhibit
  * @brief Selects the exhibit at the front of exhibit_queue.
  *
- * Looks up the corresponding LocationInfo in KnowledgeManager and writes 7
+ * Looks up the corresponding LocationInfo in KnowledgeManager and writes 8
  * blackboard keys consumed by NavigateToLocation and PresentExhibit:
  *   {exhibit_speech}         ← LocationInfo.gestureMessage
+ *   {exhibit_closing_speech} ← LocationInfo.closingMessage
  *   {exhibit_goal_x/y/theta} ← LocationInfo.robotPose
  *   {exhibit_location_x/y/z} ← LocationInfo.gestureTarget
  * Does NOT pop the queue — that is deferred to PopExhibitFromList.
@@ -898,6 +946,7 @@ BT::Blackboard::Ptr createRootBlackboard();
  *   - robot_location_pose         (map: x, y numeric; theta in [0, 360])
  *   - gesture_target              (map: x, y, z numeric; z in [0, 3] m)
  *   - gesture_message_english     (string, may be empty)
+ *   - closing_message_english     (string, optional)
  *   - cultural_knowledge          (non-empty sequence of non-empty strings)
  *
  * Errors are logged via RCLCPP_ERROR and the function returns false on the

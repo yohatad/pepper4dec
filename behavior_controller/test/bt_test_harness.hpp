@@ -29,9 +29,11 @@
 
 #include <gtest/gtest.h>
 #include <behaviortree_cpp/loggers/abstract_logger.h>
+#include <tf2_ros/transform_broadcaster.h>
 
 #include <atomic>
 #include <chrono>
+#include <cmath>
 #include <functional>
 #include <memory>
 #include <mutex>
@@ -387,6 +389,42 @@ protected:
         }));
   }
 
+  /// Publishes Pepper's pose (TF map -> base_footprint) now and every 50 ms;
+  /// call again to move it. @p yaw in radians.
+  void setRobotPose(double x, double y, double yaw)
+  {
+    std::lock_guard<std::mutex> lock(pose_mutex_);
+    pose_.header.frame_id = "map";
+    pose_.child_frame_id = "base_footprint";
+    pose_.transform.translation.x = x;
+    pose_.transform.translation.y = y;
+    pose_.transform.rotation.z = std::sin(yaw / 2.0);
+    pose_.transform.rotation.w = std::cos(yaw / 2.0);
+    if (!broadcaster_) {
+      broadcaster_ = std::make_unique<tf2_ros::TransformBroadcaster>(stubs_);
+      pose_timer_ = stubs_->create_wall_timer(
+        std::chrono::milliseconds(50), [this]() {
+          std::lock_guard<std::mutex> timer_lock(pose_mutex_);
+          sendPose();
+        });
+    }
+    sendPose();
+  }
+
+  /// Pepper's heading (radians) as last set.
+  double robotYaw() const
+  {
+    std::lock_guard<std::mutex> lock(pose_mutex_);
+    return 2.0 * std::atan2(pose_.transform.rotation.z, pose_.transform.rotation.w);
+  }
+
+  /// Pepper's position as last set.
+  geometry_msgs::msg::Vector3 robotPosition() const
+  {
+    std::lock_guard<std::mutex> lock(pose_mutex_);
+    return pose_.transform.translation;
+  }
+
   /// Tree whose main BehaviorTree is @p body, a fragment of BT XML.
   BT::Tree treeFromText(const std::string & body)
   {
@@ -460,6 +498,18 @@ protected:
   BT::RosNodeParams params_;
 
 private:
+  void sendPose()
+  {
+    // From the steady clock: WSL steps the system clock back now and then, and
+    // TF keeps returning the older pose until the stamps have caught up.
+    pose_.header.stamp = rclcpp::Time(std::chrono::steady_clock::now().time_since_epoch().count());
+    broadcaster_->sendTransform(pose_);
+  }
+
+  mutable std::mutex pose_mutex_;
+  geometry_msgs::msg::TransformStamped pose_;
+  std::unique_ptr<tf2_ros::TransformBroadcaster> broadcaster_;
+  rclcpp::TimerBase::SharedPtr pose_timer_;
   std::unique_ptr<rclcpp::executors::MultiThreadedExecutor> executor_;
   std::thread spinner_;
   std::vector<std::shared_ptr<void>> keep_alive_;

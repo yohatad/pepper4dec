@@ -23,6 +23,7 @@
   <depend>std_srvs</depend>
   <depend>rclcpp_action</depend>
   <depend>ament_index_cpp</depend>
+  <depend>tf2_ros</depend>
 
   <!-- Imported by the launch files and Python nodes. -->
   <exec_depend>launch</exec_depend>
