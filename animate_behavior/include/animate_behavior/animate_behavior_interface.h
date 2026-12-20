@@ -44,11 +44,14 @@
 #include <rclcpp_action/rclcpp_action.hpp>
 #include <rclcpp_lifecycle/lifecycle_node.hpp>
 #include <geometry_msgs/msg/twist.hpp>
+#include <nav_msgs/msg/odometry.hpp>
 #include <naoqi_bridge_msgs/msg/joint_angles_with_speed.hpp>
 #include <naoqi_bridge_msgs/action/run_led.hpp>
 #include <sensor_msgs/msg/joint_state.hpp>
 #include <std_srvs/srv/trigger.hpp>
 #include <std_msgs/msg/color_rgba.hpp>
+
+#include "animate_behavior/animate_behavior_turn.h"
 
 /**
  * @brief Per-limb joint definition: names + soft-limits + home pose + per-joint
@@ -146,7 +149,9 @@ private:
   void animationUpdate();
 
   // ── Motion helpers ───────────────────────────────────────────────────────
-  void applyRotation();
+  void odometryCallback(const nav_msgs::msg::Odometry::SharedPtr msg);
+  void startRotation();
+  void publishRotation();
   void applyGesture();
   void randomGesture(const std::string & limb_name);
   void publishJoints();
@@ -181,7 +186,7 @@ private:
   std::unordered_map<std::string, JointDef> joints_;
 
   // Animation state
-  bool active_ = false;
+  std::atomic<bool> active_{false};
   std::string behavior_;
   double range_ = 0.2;
   std::vector<std::string> limbs_to_animate_;
@@ -191,8 +196,9 @@ private:
   std::shared_ptr<GoalHandleAnimateBehavior> current_goal_handle_;
   rclcpp::Time start_time_;
   double duration_ = 0.0;
-  double rotation_sign_ = 1.0;
-  rclcpp::TimerBase::SharedPtr rotation_stop_timer_;
+  std::mutex rotation_mutex_;
+  animate_behavior_motion::IdleTurn idle_turn_;
+  int stops_to_send_ = 0;
   std::unordered_map<std::string, double> current_positions_;
   std::unordered_map<std::string, double> target_positions_;
   bool joint_states_received_ = false;
@@ -209,6 +215,7 @@ private:
     joint_pub_;
   rclcpp_lifecycle::LifecyclePublisher<geometry_msgs::msg::Twist>::SharedPtr vel_pub_;
   rclcpp::Subscription<sensor_msgs::msg::JointState>::SharedPtr joint_sub_;
+  rclcpp::Subscription<nav_msgs::msg::Odometry>::SharedPtr odom_sub_;
   rclcpp::TimerBase::SharedPtr animation_timer_;
   rclcpp::TimerBase::SharedPtr feedback_timer_;
   rclcpp_action::Server<AnimateBehaviorAction>::SharedPtr action_server_;
@@ -216,6 +223,8 @@ private:
 
   rclcpp_action::Client<RunLed>::SharedPtr led_client_;
   std::atomic<bool> led_active_{false};
+  std::mutex led_send_mutex_;
+  std::mutex led_timers_mutex_;   // guards led_scheduled_timers_
   std::vector<rclcpp::TimerBase::SharedPtr> led_scheduled_timers_;
   rclcpp::PreShutdownCallbackHandle pre_shutdown_handle_;
 };

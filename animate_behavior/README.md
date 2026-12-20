@@ -64,6 +64,7 @@ ros2 run animate_behavior animate_behavior
 | Topic | Type | Description |
 |-------|------|-------------|
 | `/joint_states` | `sensor_msgs/JointState` | Current joint positions from robot (used for smooth interpolation) |
+| `/pepper_odom` | `nav_msgs/Odometry` | Measured heading for the base turns; without it the base does not turn |
 
 ### Published Topics
 
@@ -163,6 +164,10 @@ The node supports multiple animation modes for different interaction scenarios:
 \* Legs (hips and knee) only with `leg_animation_enabled: true`. The shipped
 configuration sets it `false`: those joints hold Pepper's posture, and
 animating them through long waits for visitors overheated them.
+
+The base turns 28° to the left of the heading it had at the first turn, and back,
+so it stays within 30° of it. After a stop it keeps that heading as home, unless
+something else (navigation, attention) has moved Pepper in between.
 
 > **Note:** The `home` behavior type provides an action-based stop mechanism, immediately returning all limbs to their neutral positions, and canceling any ongoing animation. The LED wave goes on while the node is active.
 

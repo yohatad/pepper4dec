@@ -28,10 +28,20 @@
 
 namespace
 {
+// The stop after a turn is repeated: the driver does not wait for NAOqi, where a
+// stop sent right after a turn command can be overtaken by it and have no effect.
+constexpr int kStopRepeats = 10;
+
 double nowSeconds()
 {
   return std::chrono::duration<double>(
     std::chrono::system_clock::now().time_since_epoch()).count();
+}
+
+double steadySeconds()
+{
+  return std::chrono::duration<double>(
+    std::chrono::steady_clock::now().time_since_epoch()).count();
 }
 
 double randomUniform(double lo, double hi)
@@ -155,8 +165,6 @@ AnimateBehaviorNode::CallbackReturn AnimateBehaviorNode::on_configure(
   gesture_count_ = 0;
   current_goal_handle_.reset();
   duration_ = 0.0;
-  rotation_sign_ = 1.0;
-  rotation_stop_timer_.reset();
   current_positions_.clear();
   target_positions_.clear();
   joint_states_received_ = false;
@@ -208,6 +216,10 @@ AnimateBehaviorNode::CallbackReturn AnimateBehaviorNode::on_activate(
     "/joint_states", 10,
     std::bind(&AnimateBehaviorNode::jointStatesCallback, this, std::placeholders::_1));
 
+  odom_sub_ = create_subscription<nav_msgs::msg::Odometry>(
+    "/pepper_odom", rclcpp::SensorDataQoS(),
+    std::bind(&AnimateBehaviorNode::odometryCallback, this, std::placeholders::_1));
+
   animation_timer_ = create_wall_timer(
     std::chrono::duration_cast<std::chrono::nanoseconds>(
       std::chrono::duration<double>(
@@ -254,6 +266,7 @@ AnimateBehaviorNode::CallbackReturn AnimateBehaviorNode::on_deactivate(
     feedback_timer_.reset();
   }
   joint_sub_.reset();
+  odom_sub_.reset();
 
   LifecycleNode::on_deactivate(state);
   RCLCPP_INFO(get_logger(), "deactivated");
@@ -386,7 +399,6 @@ void AnimateBehaviorNode::execute(const std::shared_ptr<GoalHandleAnimateBehavio
   gesture_count_ = 0;
   last_gesture_time_ = nowSeconds();
   last_rotation_ = nowSeconds();
-  rotation_sign_ = 1.0;
   gesture_interval_ = randomUniform(gesture_interval_min_, gesture_interval_max_);
 
   {
@@ -466,12 +478,19 @@ void AnimateBehaviorNode::stopServiceCallback(
 
 void AnimateBehaviorNode::stop()
 {
-  active_ = false;
-  if (rotation_stop_timer_) {
-    rotation_stop_timer_->cancel();
-    rotation_stop_timer_.reset();
+  bool was_turning = false;
+  {
+    std::lock_guard<std::mutex> lock(rotation_mutex_);
+    active_ = false;
+    was_turning = idle_turn_.turning() || stops_to_send_ > 0;
+    idle_turn_.stop();
+    stops_to_send_ = 0;
+    if (vel_pub_) {
+      vel_pub_->publish(geometry_msgs::msg::Twist());
+    }
   }
-  if (vel_pub_) {
+  for (int i = 0; was_turning && vel_pub_ && i < 3; ++i) {   // see kStopRepeats
+    std::this_thread::sleep_for(std::chrono::milliseconds(50));
     vel_pub_->publish(geometry_msgs::msg::Twist());
   }
   limbs_to_animate_.clear();
@@ -520,9 +539,11 @@ void AnimateBehaviorNode::animationUpdate()
 
   if (behavior_ == "All" || behavior_ == "body" || behavior_ == "rotation") {
     if (current_time - last_rotation_ >= rotation_interval_) {
-      applyRotation();
+      startRotation();
       last_rotation_ = current_time;
     }
+    // Sent on every tick: the driver stops the base 0.5 s after the last command.
+    publishRotation();
   }
 
   if (!limbs_to_animate_.empty()) {
@@ -539,29 +560,36 @@ void AnimateBehaviorNode::animationUpdate()
 
 // ── Motion helpers ───────────────────────────────────────────────────────────
 
-void AnimateBehaviorNode::applyRotation()
+void AnimateBehaviorNode::odometryCallback(const nav_msgs::msg::Odometry::SharedPtr msg)
 {
-  double speed = 0.3;                          // rad/s
-  double duration = (M_PI / 4.0) / speed;       // time to turn exactly 45 deg
+  const auto & pose = msg->pose.pose;
+  const double yaw = 2.0 * std::atan2(pose.orientation.z, pose.orientation.w);
+  std::lock_guard<std::mutex> lock(rotation_mutex_);
+  idle_turn_.odometry(pose.position.x, pose.position.y, yaw, steadySeconds());
+}
 
-  if (rotation_stop_timer_) {
-    rotation_stop_timer_->cancel();
-    rotation_stop_timer_.reset();
+void AnimateBehaviorNode::startRotation()
+{
+  std::lock_guard<std::mutex> lock(rotation_mutex_);
+  if (active_ && !idle_turn_.start(steadySeconds())) {
+    RCLCPP_WARN(get_logger(), "no /pepper_odom: not turning the base");
   }
+}
+
+void AnimateBehaviorNode::publishRotation()
+{
+  // The lock keeps a late turn command from following stop()'s zero.
+  std::lock_guard<std::mutex> lock(rotation_mutex_);
+  if (!active_ || (!idle_turn_.turning() && stops_to_send_ == 0)) {return;}
 
   geometry_msgs::msg::Twist twist;
-  twist.angular.z = speed * rotation_sign_;
-  rotation_sign_ *= -1.0;
+  if (idle_turn_.turning()) {
+    twist.angular.z = idle_turn_.step(steadySeconds());
+    stops_to_send_ = kStopRepeats;
+  } else {
+    --stops_to_send_;
+  }
   vel_pub_->publish(twist);
-
-  rotation_stop_timer_ = create_wall_timer(
-    std::chrono::duration_cast<std::chrono::nanoseconds>(std::chrono::duration<double>(duration)),
-    [this]() {
-      rotation_stop_timer_->cancel();
-      rotation_stop_timer_.reset();
-      vel_pub_->publish(geometry_msgs::msg::Twist());
-    },
-    callback_group_);
 }
 
 void AnimateBehaviorNode::applyGesture()
@@ -625,6 +653,9 @@ void AnimateBehaviorNode::sendRgbFade(
   goal.mode = RunLed::Goal::MODE_RGB_FADE;
   goal.color = makeColor(r, g, b);
   goal.duration = static_cast<float>(duration);
+  // Called from several executor threads at once. rclcpp_action makes the goal IDs without a
+  // lock, and a repeated ID aborts the action server.
+  std::lock_guard<std::mutex> lock(led_send_mutex_);
   led_client_->async_send_goal(goal);
 }
 
@@ -636,21 +667,28 @@ void AnimateBehaviorNode::leaveLedsOn()
 
 void AnimateBehaviorNode::scheduleLed(double delay_sec, std::function<void()> callback)
 {
-  auto box = std::make_shared<rclcpp::TimerBase::SharedPtr>();
-  *box = create_wall_timer(
-    std::chrono::duration_cast<std::chrono::nanoseconds>(std::chrono::duration<double>(delay_sec)),
-    [this, box, callback]() {
-      (*box)->cancel();
-      auto it = std::find(led_scheduled_timers_.begin(), led_scheduled_timers_.end(), *box);
-      if (it != led_scheduled_timers_.end()) {
-        led_scheduled_timers_.erase(it);
-      }
-      if (led_active_) {
-        callback();
-      }
-    },
-    callback_group_);
-  led_scheduled_timers_.push_back(*box);
+  // Timers fire on several executor threads, also while a wave is still being scheduled.
+  std::lock_guard<std::mutex> lock(led_timers_mutex_);
+  led_scheduled_timers_.push_back(
+    create_wall_timer(
+      std::chrono::duration_cast<std::chrono::nanoseconds>(
+        std::chrono::duration<double>(delay_sec)),
+      [this, callback](rclcpp::TimerBase & timer) {
+        timer.cancel();
+        {
+          std::lock_guard<std::mutex> lock(led_timers_mutex_);
+          auto it = std::find_if(
+            led_scheduled_timers_.begin(), led_scheduled_timers_.end(),
+            [&timer](const auto & scheduled) {return scheduled.get() == &timer;});
+          if (it != led_scheduled_timers_.end()) {
+            led_scheduled_timers_.erase(it);
+          }
+        }
+        if (led_active_) {
+          callback();
+        }
+      },
+      callback_group_));
 }
 
 void AnimateBehaviorNode::startLedAsync()
@@ -701,12 +739,13 @@ void AnimateBehaviorNode::cascadeWave()
 void AnimateBehaviorNode::stopLeds()
 {
   const bool was_active = led_active_.exchange(false);
-  for (auto & timer : led_scheduled_timers_) {
-    if (timer) {
+  {
+    std::lock_guard<std::mutex> lock(led_timers_mutex_);
+    for (auto & timer : led_scheduled_timers_) {
       timer->cancel();
     }
+    led_scheduled_timers_.clear();
   }
-  led_scheduled_timers_.clear();
   if (was_active) {
     leaveLedsOn();
   }
