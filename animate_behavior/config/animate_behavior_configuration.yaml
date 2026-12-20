@@ -10,7 +10,7 @@ animate_behavior:
     led_white_step: 0.06        # delay between layers rising white (sec)
     led_dark_step: 0.04         # delay between layers going dark (sec)
     led_fade_duration: 0.10     # fade duration per layer (sec)
-    led_white_hold: 2.0         # seconds to hold all-white
+    led_white_hold: 4.2         # seconds to hold all-white (4.2: a blink every 5 s)
     led_dark_pause: 0.2         # dark pause before next wave (sec)
 
     # Gesture Animation
