@@ -108,6 +108,70 @@ TEST(ShoulderAngles, ForwardInverseRoundTrip) {
   }
 }
 
+// (a) A map point is turned into Pepper's own forward/left, and its height
+// above the floor into a height from the torso.
+TEST(MapPointInTorsoFrame, TurnsWithTheRobotAndMeasuresHeightFromTheTorso) {
+  // Robot at (1, 2) facing +y: a point 1 m further along +y is straight ahead.
+  auto ahead = pk::mapPointInTorsoFrame(1.0, 2.0, M_PI / 2.0, 1.0, 3.0, 0.819);
+  EXPECT_NEAR(ahead[0], 1000.0, 1e-6);
+  EXPECT_NEAR(ahead[1], 0.0, 1e-6);
+  EXPECT_NEAR(ahead[2], 0.0, 1e-6);
+  // 1 m towards -x is on its left; the floor is a torso height down.
+  auto left = pk::mapPointInTorsoFrame(1.0, 2.0, M_PI / 2.0, 0.0, 2.0, 0.0);
+  EXPECT_NEAR(left[0], 0.0, 1e-6);
+  EXPECT_NEAR(left[1], 1000.0, 1e-6);
+  EXPECT_NEAR(left[2], -pk::TORSO_HEIGHT_MM, 1e-6);
+}
+
+// (b) The shoulder is 0.906 m above the floor: Pepper points down at an exhibit
+// 0.5 m high, up at one 1.3 m high (positive shoulder pitch is arm down).
+// Heights used to be taken from the torso, which raised the arm for both.
+TEST(MapPointInTorsoFrame, PointsDownAtALowExhibitAndUpAtAHighOne) {
+  auto pitchFor = [](double height) {
+      const auto p = pk::mapPointInTorsoFrame(0.0, 0.0, 0.0, 1.2, 0.3, height);
+      return pk::getPointingAngles(pk::LEFT_ARM, p[0], p[1], p[2])[0];
+    };
+  EXPECT_GT(pitchFor(0.5), 0.2);
+  EXPECT_LT(pitchFor(1.3), -0.2);
+}
+
+// (a) The hand, placed by pepper.urdf's own joint offsets, is on the line from
+// the shoulder to the point. The arm used to point some 20 degrees beside it.
+TEST(PointingAngles, TheHandIsOnTheLineToThePoint) {
+  struct Case { int arm; double x; double y; double z; };
+  const Case cases[] = {
+    {pk::LEFT_ARM, 400.0, 1080.0, -319.0}, {pk::RIGHT_ARM, 440.0, -1200.0, -319.0},
+    {pk::LEFT_ARM, 1500.0, 400.0, -319.0}, {pk::RIGHT_ARM, 1500.0, -400.0, 500.0},
+    {pk::LEFT_ARM, 800.0, 900.0, 87.0},
+  };
+  for (const auto & c : cases) {
+    const double side = c.arm == pk::LEFT_ARM ? 1.0 : -1.0;
+    const auto angles = pk::getPointingAngles(c.arm, c.x, c.y, c.z);
+    // Elbow at (181.2, 15), forearm 0.157079 rad up, hand 150 + 25 mm along it
+    const double hx = 181.2 + 175.0 * std::cos(0.157079);
+    const double hy = side * 15.0;
+    const double hz = 175.0 * std::sin(0.157079);
+    const double f = hx * std::cos(angles[1]) - hy * std::sin(angles[1]);
+    const double hand[] = {
+      f * std::cos(angles[0]) + hz * std::sin(angles[0]),
+      hx * std::sin(angles[1]) + hy * std::cos(angles[1]),
+      hz * std::cos(angles[0]) - f * std::sin(angles[0])};
+    const double point[] = {c.x + 57.0, c.y - side * 149.74, c.z - 86.82};
+    const double hand_length = std::hypot(hand[0], hand[1], hand[2]);
+    const double distance = std::hypot(point[0], point[1], point[2]);
+    for (int i = 0; i < 3; ++i) {
+      EXPECT_NEAR(hand[i] / hand_length, point[i] / distance, 1e-3)
+        << "point (" << c.x << ", " << c.y << ", " << c.z << "), axis " << i;
+    }
+  }
+}
+
+// (c) A point across the body: the arm stays at its innermost roll.
+TEST(PointingAngles, DoesNotCrossTheBody) {
+  EXPECT_NEAR(pk::getPointingAngles(pk::LEFT_ARM, 1000.0, 0.0, 0.0)[1], 0.0087, 1e-9);
+  EXPECT_NEAR(pk::getPointingAngles(pk::RIGHT_ARM, 1000.0, 0.0, 0.0)[1], -0.0087, 1e-9);
+}
+
 // (c) Clamp: a target that implies a negative shoulder roll on the LEFT arm
 // (here: the pose the arm would reach with roll = -0.3, which only the right
 // arm can do) must clamp the roll to the +0.0087 limit, not go negative.

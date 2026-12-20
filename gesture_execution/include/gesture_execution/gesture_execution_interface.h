@@ -60,11 +60,9 @@
 // ── Constants ─────────────────────────────────────────────────────────────────
 // Gesture durations: gesture_timing.h (gesture_duration is the total time).
 
-constexpr double UPPER_ARM_LENGTH = 150.0;
 constexpr double SHOULDER_OFFSET_X = -57.0;
 constexpr double SHOULDER_OFFSET_Y = 149.74;
 constexpr double SHOULDER_OFFSET_Z = 86.82;
-constexpr double TORSO_HEIGHT = 0.0;
 
 constexpr double MIN_RSHOULDER_PITCH = -2.0857;
 constexpr double MAX_RSHOULDER_PITCH = 2.0857;

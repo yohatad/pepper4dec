@@ -133,9 +133,9 @@ stack via `dec_launch`'s `dec_system.launch.py`, which drives these transitions 
 | `gesture_name` | string | Name of predefined gesture (for iconic gestures) |
 | `gesture_duration` | int64 | Total time of the gesture in ms (1000-12000); 0 = default (below) |
 | `bow_nod_angle` | int64 | Angle for bowing/nodding in degrees; for `nod`, the total swing; for `head_shake`, the first swing |
-| `location_x` | float64 | X coordinate for pointing (meters) |
-| `location_y` | float64 | Y coordinate for pointing (meters) |
-| `location_z` | float64 | Z coordinate for pointing (meters) |
+| `location_x` | float64 | X coordinate for pointing, in the map (meters) |
+| `location_y` | float64 | Y coordinate for pointing, in the map (meters) |
+| `location_z` | float64 | Height for pointing, above the floor (meters) |
 
 `gesture_duration` is the whole gesture, for every type (`include/gesture_execution/gesture_timing.h`):
 iconic gestures are scaled to it, keeping their rhythm, but never played faster than 2x their own

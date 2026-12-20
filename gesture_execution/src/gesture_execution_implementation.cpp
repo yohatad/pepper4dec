@@ -530,15 +530,13 @@ bool GestureExecutionNode::executeDeicticGesture(
       get_logger(),
       "Deictic: robot at (%.2f, %.2f) facing %.0f deg [%s], target (%.2f, %.2f, %.2f)",
       robot.x, robot.y, robot.theta * 180.0 / M_PI, source.c_str(), point_x, point_y, point_z);
-    double robot_x = robot.x * 1000.0;
-    double robot_y = robot.y * 1000.0;
-    double robot_theta = robot.theta;
-
-    double relative_x = (point_x * 1000.0) - robot_x;
-    double relative_y = (point_y * 1000.0) - robot_y;
-    double pointing_x = relative_x * std::cos(-robot_theta) - relative_y * std::sin(-robot_theta);
-    double pointing_y = relative_y * std::cos(-robot_theta) + relative_x * std::sin(-robot_theta);
-    double pointing_z = point_z * 1000.0;
+    // point_z is above the floor; the arm, the head and the markers all work
+    // from the torso.
+    const auto pointing = pepper_kinematics::mapPointInTorsoFrame(
+      robot.x, robot.y, robot.theta, point_x, point_y, point_z);
+    const double pointing_x = pointing[0];
+    const double pointing_y = pointing[1];
+    const double pointing_z = pointing[2];
 
     if (verbose_mode_) {
       RCLCPP_INFO(
@@ -556,19 +554,10 @@ bool GestureExecutionNode::executeDeicticGesture(
     double shoulder_x = SHOULDER_OFFSET_X;
     double shoulder_y =
       (pointing_arm == pepper_kinematics::LEFT_ARM) ? SHOULDER_OFFSET_Y : -SHOULDER_OFFSET_Y;
-    double shoulder_z = SHOULDER_OFFSET_Z + TORSO_HEIGHT;
+    double shoulder_z = SHOULDER_OFFSET_Z;
 
-    double distance = std::sqrt(
-      std::pow(pointing_x - shoulder_x, 2) + std::pow(pointing_y - shoulder_y, 2) +
-      std::pow(pointing_z - shoulder_z, 2));
-    double l_2 = distance - UPPER_ARM_LENGTH;
-
-    double elbow_x = ((UPPER_ARM_LENGTH * pointing_x) + (l_2 * shoulder_x)) / distance;
-    double elbow_y = ((UPPER_ARM_LENGTH * pointing_y) + (l_2 * shoulder_y)) / distance;
-    double elbow_z = ((UPPER_ARM_LENGTH * pointing_z) + (l_2 * shoulder_z)) / distance;
-    elbow_z -= TORSO_HEIGHT;
-
-    auto angles = pepper_kinematics::getArmShoulderAngles(pointing_arm, elbow_x, elbow_y, elbow_z);
+    auto angles = pepper_kinematics::getPointingAngles(
+      pointing_arm, pointing_x, pointing_y, pointing_z);
     double shoulder_pitch = angles[0];
     double shoulder_roll = angles[1];
 
@@ -689,7 +678,7 @@ std::array<double, 2> GestureExecutionNode::calculateHeadAnglesToTarget(
 {
   double distance_xy = std::sqrt(target_x * target_x + target_y * target_y);
   double head_yaw = std::atan2(target_y, target_x);
-  const double HEAD_HEIGHT = 300.0;
+  const double HEAD_HEIGHT = 300.0;   // mm above the torso frame
   double head_pitch = -std::atan2(target_z - HEAD_HEIGHT, distance_xy);
   head_yaw = std::max(HEAD_YAW_MIN, std::min(head_yaw, HEAD_YAW_MAX));
   head_pitch = std::max(HEAD_PITCH_MIN, std::min(head_pitch, HEAD_PITCH_MAX));
