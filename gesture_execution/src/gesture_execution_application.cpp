@@ -27,6 +27,7 @@
  * Parameters (config/gesture_execution_configuration.yaml, under
  * gesture_action_server/ros__parameters):
  *   verbose_mode (bool, default: false)
+ *   deictic_hold_s (double, default: 3.0)
  *   Gesture and topic data always load from fixed paths (data/gesture.yaml,
  *   data/pepper_topics.yaml) — not configurable via parameters.
  *

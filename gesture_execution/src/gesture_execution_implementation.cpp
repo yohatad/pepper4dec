@@ -130,6 +130,7 @@ GestureExecutionNode::GestureExecutionNode()
   // Declared here so the values are available to `ros2 param` and to
   // --params-file / launch overrides before the first configure transition.
   declare_parameter<bool>("verbose_mode", false);
+  declare_parameter<double>("deictic_hold_s", 3.0);
 }
 
 // ─────────────────────────────────────────────────────────────────────────────
@@ -625,8 +626,11 @@ bool GestureExecutionNode::executePointingMotion(
   double pointing_z)
 {
   try {
-    // Out and back in the total gesture_duration (0 = the default).
+    // Out, hold and back in the total gesture_duration (0 = the default). The
+    // hold is read for every gesture, so it can be changed while running.
     double duration_sec = gesture_timing::motionDurationS(duration_ms);
+    const double move_sec = gesture_timing::deicticMoveS(
+      duration_sec, get_parameter("deictic_hold_s").as_double());
     auto head_angles = calculateHeadAnglesToTarget(pointing_x, pointing_y, pointing_z);
     double head_pitch = head_angles[0];
     double head_yaw = head_angles[1];
@@ -664,15 +668,14 @@ bool GestureExecutionNode::executePointingMotion(
         a.insert(a.end(), c.begin(), c.end());
         return a;
       };
-    std::vector<double> home_waypoint = concatRow(home_position, head_home, hand_home_position);
     std::vector<double> point_waypoint = concatRow(
       pointing_angles, head_pointing,
       hand_open_position);
     std::vector<double> return_waypoint = concatRow(home_position, head_home, hand_home_position);
 
     moveJointsBezier(
-      joint_names, {home_waypoint, point_waypoint, return_waypoint},
-      duration_sec, true);
+      joint_names, {point_waypoint, point_waypoint, return_waypoint},
+      std::vector<double>{move_sec, duration_sec - move_sec, duration_sec}, true);
     std::this_thread::sleep_for(std::chrono::duration<double>(duration_sec));
     return true;
   } catch (const std::exception & e) {
@@ -877,6 +880,18 @@ void GestureExecutionNode::moveJointsBezier(
   const std::vector<std::vector<double>> & waypoints,
   double total_duration, bool use_bezier)
 {
+  std::vector<double> times(waypoints.size());
+  for (size_t i = 0; i < times.size(); ++i) {
+    times[i] = total_duration * static_cast<double>(i + 1) / static_cast<double>(times.size());
+  }
+  moveJointsBezier(joint_names, waypoints, times, use_bezier);
+}
+
+void GestureExecutionNode::moveJointsBezier(
+  const std::vector<std::string> & joint_names,
+  const std::vector<std::vector<double>> & waypoints,
+  const std::vector<double> & times, bool use_bezier)
+{
   size_t num_joints = joint_names.size();
   size_t num_waypoints = waypoints.size();
   for (const auto & wp : waypoints) {
@@ -886,10 +901,9 @@ void GestureExecutionNode::moveJointsBezier(
     }
   }
 
-  std::vector<double> times_list(num_waypoints);
-  for (size_t i = 0; i < num_waypoints; ++i) {
-    times_list[i] = total_duration * static_cast<double>(i + 1) /
-      static_cast<double>(num_waypoints);
+  if (times.size() != num_waypoints) {
+    RCLCPP_ERROR(get_logger(), "%zu times for %zu waypoints", times.size(), num_waypoints);
+    return;
   }
 
   std::vector<float> msg_joint_angles;
@@ -897,7 +911,7 @@ void GestureExecutionNode::moveJointsBezier(
   for (size_t joint_idx = 0; joint_idx < num_joints; ++joint_idx) {
     for (size_t wp_idx = 0; wp_idx < num_waypoints; ++wp_idx) {
       msg_joint_angles.push_back(static_cast<float>(waypoints[wp_idx][joint_idx]));
-      msg_times.push_back(static_cast<float>(times_list[wp_idx]));
+      msg_times.push_back(static_cast<float>(times[wp_idx]));
     }
   }
 

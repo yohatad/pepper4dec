@@ -260,6 +260,12 @@ private:
     const std::vector<std::vector<double>> & waypoints,
     double total_duration, bool use_bezier = true);
 
+  // The same with each waypoint's own time (s from the start, increasing).
+  void moveJointsBezier(
+    const std::vector<std::string> & joint_names,
+    const std::vector<std::vector<double>> & waypoints,
+    const std::vector<double> & times, bool use_bezier = true);
+
   void publishDeicticVisualization(
     double target_x, double target_y, double target_z,
     double shoulder_x, double shoulder_y, double shoulder_z, int arm);
