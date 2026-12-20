@@ -154,7 +154,7 @@ controller_server:
         enabled: true
         cost_power: 1
         cost_weight: 3.0
-        threshold_to_consider: 0.5
+        threshold_to_consider: 0.15  # m; turn to the goal heading only once on the spot (cannot reverse)
       PathAlignCritic:
         enabled: true
         cost_power: 1
@@ -515,8 +515,9 @@ collision_monitor:
     PolygonSlow:
       # Longer ahead, tighter at the sides than a 0.80 m circle, which slowed
       # the robot in 83% of corridor scans.
+      # Sides 0.38, was 0.45: fewer slowdowns in doorways and between tables.
       type: "polygon"
-      points: [0.90, 0.30, 0.90, -0.30, 0.55, -0.45, -0.35, -0.45, -0.35, 0.45, 0.55, 0.45]
+      points: [0.90, 0.30, 0.90, -0.30, 0.55, -0.38, -0.35, -0.38, -0.35, 0.38, 0.55, 0.38]
       action_type: "slowdown"
       slowdown_ratio: 0.3
       max_points: 10

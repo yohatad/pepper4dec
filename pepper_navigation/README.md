@@ -254,7 +254,7 @@ behavior_server  ──┘                          ^                           
 The chain is the same in all five profiles.
 
 `collision_monitor` slows to 30 % inside a wedge reaching 0.90 m ahead
-(0.45 m to the sides) and stops inside one reaching 0.40 m ahead (0.31 m to
+(0.38 m to the sides) and stops inside one reaching 0.40 m ahead (0.31 m to
 the sides) when more than 10 points fall in a zone, independently of the
 costmaps and the planner. It reads `/points_safety`, the L2 cloud after
 `points_safety_filter` (C++ `cloud_range_filter`) has removed the lidar's own
