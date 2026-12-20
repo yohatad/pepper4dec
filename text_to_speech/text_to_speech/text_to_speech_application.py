@@ -126,6 +126,7 @@ within the DEC project.
 
 import os
 import queue
+import signal
 import threading
 import time
 
@@ -188,6 +189,9 @@ class TextToSpeechNode(LifecycleNode):
         """
         super().__init__("text_to_speech")
         self.node_name = self.get_name()
+        self._playback_thread = None
+        self._no_goal = threading.Event()   # set while no TTS goal is waiting
+        self._no_goal.set()
 
         # Parameters — declared once here so they survive repeated
         # configure/cleanup cycles; on_configure re-reads current values on
@@ -471,6 +475,14 @@ class TextToSpeechNode(LifecycleNode):
 
     def execute_tts_action(self, goal_handle):
         """Speak the text in the TTS action goal and return when done."""
+        self._no_goal.clear()
+        try:
+            return self.speak_goal(goal_handle)
+        finally:
+            self._no_goal.set()
+
+    def speak_goal(self, goal_handle):
+        """Queue the goal's text and wait until it is spoken, or the node stops."""
         text = (goal_handle.request.text or "").strip()
         result = TTS.Result()
 
@@ -506,9 +518,17 @@ class TextToSpeechNode(LifecycleNode):
         # description runs over a minute) was still being spoken, and the
         # behaviour tree moved on. Allow twice the estimated speaking time.
         expected_s = estimate_duration(text, self.chars_per_second, self.speech_padding_s)
-        if not done_event.wait(timeout=max(60.0, 2.0 * expected_s + 10.0)):
-            self.get_logger().warning(
-                f"{self.node_name}: speech took over twice its expected {expected_s:.0f} s")
+        limit = time.monotonic() + max(60.0, 2.0 * expected_s + 10.0)
+        while not done_event.wait(timeout=0.05):
+            if self.shutdown:
+                result.success = False
+                result.message = "Stopped: text_to_speech is shutting down"
+                goal_handle.abort()
+                return result
+            if time.monotonic() > limit:
+                self.get_logger().warning(
+                    f"{self.node_name}: speech took over twice its expected {expected_s:.0f} s")
+                break
 
         result.success = True
         result.message = "OK"
@@ -1100,30 +1120,36 @@ class TextToSpeechNode(LifecycleNode):
     # ── Cleanup ───────────────────────────────────────────────────────────────────
 
     def cleanup(self):
-        """Stop playback, drain the queue, and join the playback thread."""
+        """Stop the speech, end a waiting goal and join the playback thread (2 s at most)."""
+        if self._playback_thread is None:   # never activated, or already stopped
+            return
         try:
             self.get_logger().info(f"{self.node_name}: shutting down…")
         except Exception:
             rclpy.logging.get_logger("text_to_speech").info("shutting down…")
         self.shutdown = True
 
-        # Signal any in-progress playback loop to stop
-        with self.state_lock:
-            self.stop_requested = True
-
-        # Stop local audio player if active
-        if self.engine == "kokoro_local" and self.audio_player is not None:
-            self.audio_player.stop()
-
-        # Cancel in-flight play_audio action goal
-        if self.engine == "kokoro_pepper" and self.play_goal_handle is not None:
-            self.play_goal_handle.cancel_goal_async()
-
         # Unblock the playback thread (None is the exit sentinel)
         self.sentence_queue.put(None)
 
-        # Wait up to 2 s for the playback thread to exit cleanly
-        self._playback_thread.join(timeout=2.0)
+        # Asked again until it has stopped: a sentence still being synthesised
+        # clears an earlier request when its playback starts.
+        deadline = time.monotonic() + 2.0
+        cancelled = None
+        while self._playback_thread.is_alive() and time.monotonic() < deadline:
+            with self.state_lock:
+                self.stop_requested = True
+            if self.audio_player is not None:
+                self.audio_player.stop()
+            # A file playing on the robot
+            play_goal_handle = self.play_goal_handle
+            if play_goal_handle is not None and play_goal_handle is not cancelled:
+                cancelled = play_goal_handle
+                play_goal_handle.cancel_goal_async()
+            self.play_done_event.set()
+            self._playback_thread.join(timeout=0.05)
+        self._playback_thread = None
+        self._no_goal.wait(timeout=1.0)
 
 
 # ---------------------------------------------------------------------------
@@ -1160,13 +1186,27 @@ def main(args=None):
     except (KeyboardInterrupt, ExternalShutdownException):
         pass
     finally:
+        # Closing takes a moment; a second Ctrl+C must not break it off.
+        signal.signal(signal.SIGINT, signal.SIG_IGN)
         if executor is not None:
+            # Stop speaking while callbacks still run: the speech being played
+            # and the goal waiting for it both use the node. Pepper used to
+            # talk on for the rest of the sentence, then fail on a node that
+            # was gone.
+            stopping = threading.Thread(target=node.cleanup)
+            stopping.start()
+            while stopping.is_alive():
+                executor.spin_once(timeout_sec=0.05)
+            # Let the callbacks just handed to the threads finish, the ended
+            # goal's result among them: shutdown() only waits for started ones.
+            time.sleep(0.2)
             # Stop the executor's threads before the node goes: destroying it
             # under a running callback crashed the process.
             executor.shutdown()
         if node is not None:
             node.destroy_node()
         rclpy.try_shutdown()
+        signal.signal(signal.SIGINT, signal.SIG_DFL)
 
 
 if __name__ == "__main__":
