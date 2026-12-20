@@ -417,12 +417,20 @@ void GestureExecutionNode::execute(const std::shared_ptr<GoalHandleGesture> goal
   result->actual_duration_seconds = static_cast<float>(nowSeconds() - start_time);
   result->message = success ? "completed" : (error_message.empty() ? "failed" : error_message);
 
-  if (success) {
-    RCLCPP_INFO(get_logger(), "Gesture completed in %.2fs", result->actual_duration_seconds);
-    goal_handle->succeed(result);
-  } else {
-    RCLCPP_ERROR(get_logger(), "Gesture execution failed");
-    goal_handle->abort(result);
+  // A gesture outlives a Ctrl-C given during it. The action server is invalid by
+  // then and throws on a result, which nobody is left to receive.
+  try {
+    if (success) {
+      RCLCPP_INFO(get_logger(), "Gesture completed in %.2fs", result->actual_duration_seconds);
+      goal_handle->succeed(result);
+    } else {
+      RCLCPP_ERROR(get_logger(), "Gesture execution failed");
+      goal_handle->abort(result);
+    }
+  } catch (const std::exception & e) {
+    if (rclcpp::ok()) {
+      RCLCPP_ERROR(get_logger(), "Could not report the gesture's result: %s", e.what());
+    }
   }
   executing_ = false;
 }
