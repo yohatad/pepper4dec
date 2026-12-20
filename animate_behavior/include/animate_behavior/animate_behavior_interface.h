@@ -30,6 +30,7 @@
 
 #include <dec_interfaces/action/animate_behavior.hpp>
 
+#include <atomic>
 #include <string>
 #include <vector>
 #include <unordered_map>
@@ -100,6 +101,7 @@ public:
   using RunLed = naoqi_bridge_msgs::action::RunLed;
 
   AnimateBehaviorNode();
+  ~AnimateBehaviorNode() override;
 
   /** @brief Read parameters and create the publishers, action server,
    *         stop service, and LED action client. */
@@ -152,7 +154,7 @@ private:
   // ── LED helpers ──────────────────────────────────────────────────────────
   static std_msgs::msg::ColorRGBA makeColor(double r, double g, double b);
   void sendRgbFade(double r, double g, double b, double duration, const std::string & target);
-  void sendOff(const std::string & target);
+  void leaveLedsOn();
   void scheduleLed(double delay_sec, std::function<void()> callback);
   void startLedAsync();
   void cascadeWave();
@@ -213,6 +215,7 @@ private:
   rclcpp::Service<std_srvs::srv::Trigger>::SharedPtr stop_service_;
 
   rclcpp_action::Client<RunLed>::SharedPtr led_client_;
-  bool led_active_ = false;
+  std::atomic<bool> led_active_{false};
   std::vector<rclcpp::TimerBase::SharedPtr> led_scheduled_timers_;
+  rclcpp::PreShutdownCallbackHandle pre_shutdown_handle_;
 };

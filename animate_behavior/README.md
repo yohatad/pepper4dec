@@ -164,7 +164,7 @@ The node supports multiple animation modes for different interaction scenarios:
 configuration sets it `false`: those joints hold Pepper's posture, and
 animating them through long waits for visitors overheated them.
 
-> **Note:** The `home` behavior type provides an action-based stop mechanism, immediately returning all limbs to their neutral positions, canceling any ongoing animation, and turning off all face LEDs.
+> **Note:** The `home` behavior type provides an action-based stop mechanism, immediately returning all limbs to their neutral positions, and canceling any ongoing animation. The LED wave goes on while the node is active.
 
 ## 🦾 Joint Movement Ranges
 
@@ -178,7 +178,8 @@ amplitude on top of its factor.
 With `led_enabled`, a cascade wave runs on the face LEDs alongside the body
 animation: the rings around each eye light white from the outside in, hold
 for `led_white_hold`, fade out from the inside out, then pause. The other
-`led_*` parameters set the timing. The LEDs turn off when animation stops. If
+`led_*` parameters set the timing. The wave runs while the node is active; when it is
+deactivated or stopped with Ctrl-C, the eyes are left on (white). If
 `/naoqi_driver/run_led` is not available within 5 s of startup, the LEDs are
 disabled and body animation continues.
 

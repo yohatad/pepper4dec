@@ -80,6 +80,20 @@ AnimateBehaviorNode::AnimateBehaviorNode()
   // base rotation only). Those joints hold Pepper's posture, and animating
   // them through long waits overheated them (KneePitch 88 C, warning 720).
   declare_parameter("leg_animation_enabled", true);
+
+  // Ctrl-C ends the node without a deactivation; this runs while goals can still be sent.
+  pre_shutdown_handle_ = get_node_base_interface()->get_context()->add_pre_shutdown_callback(
+    [this]() {
+      if (led_active_.exchange(false)) {
+        leaveLedsOn();
+        std::this_thread::sleep_for(std::chrono::milliseconds(100));  // let the goal go out
+      }
+    });
+}
+
+AnimateBehaviorNode::~AnimateBehaviorNode()
+{
+  get_node_base_interface()->get_context()->remove_pre_shutdown_callback(pre_shutdown_handle_);
 }
 
 // ─────────────────────────────────────────────────────────────────────────────
@@ -614,12 +628,10 @@ void AnimateBehaviorNode::sendRgbFade(
   led_client_->async_send_goal(goal);
 }
 
-void AnimateBehaviorNode::sendOff(const std::string & target)
+void AnimateBehaviorNode::leaveLedsOn()
 {
-  RunLed::Goal goal;
-  goal.target = target;
-  goal.mode = RunLed::Goal::MODE_OFF;
-  led_client_->async_send_goal(goal);
+  // One goal for the whole face, longer than the wave's own fades so that it ends last.
+  sendRgbFade(1.0, 1.0, 1.0, led_fade_duration_ + 0.3, "FaceLeds");
 }
 
 void AnimateBehaviorNode::scheduleLed(double delay_sec, std::function<void()> callback)
@@ -688,16 +700,14 @@ void AnimateBehaviorNode::cascadeWave()
 
 void AnimateBehaviorNode::stopLeds()
 {
-  led_active_ = false;
+  const bool was_active = led_active_.exchange(false);
   for (auto & timer : led_scheduled_timers_) {
     if (timer) {
       timer->cancel();
     }
   }
   led_scheduled_timers_.clear();
-  for (const auto & names : kCascadeLayers) {
-    for (const auto & name : names) {
-      sendOff(name);
-    }
+  if (was_active) {
+    leaveLedsOn();
   }
 }
