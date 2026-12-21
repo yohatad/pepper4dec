@@ -12,6 +12,7 @@
   <depend>std_msgs</depend>
   <depend>geometry_msgs</depend>
   <depend>sensor_msgs</depend>
+  <depend>std_srvs</depend>
   <depend>dec_interfaces</depend>
   <depend>dec_common</depend>
   <depend>message_filters</depend>

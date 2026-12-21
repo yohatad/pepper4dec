@@ -12,6 +12,7 @@ The **Person Detection and Tracking** package is a ROS2 package designed to dete
 - **ROS2 Native**: Built for ROS2 Humble
 - **YOLO-based Detection**: Uses state-of-the-art YOLO models for person detection
 - **ByteTrack Tracking**: Multi-person tracking with ByteTrack algorithm
+- **Re-identification**: a person keeps their ID after leaving the view or being hidden, recognised by appearance (OSNet)
 - **Real-time Processing**: Processes synchronized RGB-D camera streams
 - **Configurable**: Configuration via YAML file
 - **Multi-camera Support**: RealSense and Pepper camera support
@@ -36,6 +37,46 @@ source install/setup.bash
 
 Download the required ONNX model files to the `models/` directory:
 - `person_detection_yolov11m.onnx` - YOLO11m detection model (or other YOLO variant)
+- `person_reid_osnet_x1_0_msmt17.onnx` - OSNet re-identification model (optional: without it, IDs are ByteTrack's track IDs)
+
+### Re-identification on another machine (lab laptop, Jetson)
+
+Re-identification needs one extra model file and a rebuild; the rest (ONNX
+Runtime GPU, CUDA) is what person detection already uses. On each machine:
+
+1. **Code and dependencies.** Check out the branch with re-identification and
+   install the new ROS dependency, `std_srvs` (usually already there with ROS
+   desktop):
+   ```bash
+   cd ~/ros2_ws
+   rosdep install --from-paths src/pepper4dec/person_detection --ignore-src -r -y
+   ```
+2. **The model**, `person_detection/models/person_reid_osnet_x1_0_msmt17.onnx`
+   (8.7 MB, SHA-256 `1eafb2c26cb9504cb168003e8e9a2ed73c730abc18975ebfc7b008718f7c541a`).
+   `scripts/fetch_models.sh` does not download it yet. Either copy it from a
+   machine that has it:
+   ```bash
+   scp person_detection/models/person_reid_osnet_x1_0_msmt17.onnx \
+     <user>@<machine>:~/ros2_ws/src/pepper4dec/person_detection/models/
+   ```
+   or build it from the original checkpoint with
+   `scripts/export_reid_model.sh` (a few minutes, about 1 GB of downloads into
+   a temporary directory, internet and Ubuntu's `python3-venv` needed). An export made with other library
+   versions can have a different SHA-256 and still be correct: the script
+   checks its output against PyTorch.
+3. **Rebuild:**
+   ```bash
+   colcon build --packages-select person_detection
+   ```
+4. **Check.** The node logs, when it configures,
+   `re-identification on (person_reid_osnet_x1_0_msmt17.onnx, GPU)`. Without
+   the model it logs `re-identification unavailable (model file not found: ...)`
+   and publishes track IDs, as before. The model tests run only when the file
+   is there:
+   ```bash
+   colcon test --packages-select person_detection --ctest-args -R reid
+   colcon test-result --verbose
+   ```
 
 ## 🔧 Configuration
 
@@ -50,6 +91,9 @@ the rest (the ByteTrack tracker, the image timeout) with comments:
 | `confidence_threshold` | Detection confidence threshold | `0.6` |
 | `target_classes` | Classes to detect (or `all`) | `[person]` |
 | `verbose_mode` | Real-time visualization in OpenCV windows, and detailed logging | `false` |
+| `reid_enabled` | Keep a person's ID across lost tracks (needs the OSNet model) | `true` |
+| `reid_similarity_threshold` | Cosine similarity to count as the same person | `0.80` |
+| `reid_max_lost_sec` | Forget a person unseen this long (s) | `120.0` |
 
 ## 🚀 Running
 
@@ -102,13 +146,19 @@ according to the `camera` parameter (see the table under *Running the Node*).
 | `/person_detection/debug` | `sensor_msgs/Image` | Debug RGB image with detection overlays |
 | `/person_detection/depth_debug` | `sensor_msgs/Image` | Debug colorized depth image |
 
+### Services
+
+| Service | Type | Description |
+|---------|------|-------------|
+| `/person_detection/forget_identities` | `std_srvs/Trigger` | Forget every remembered person (e.g. at the end of a tour); only with re-identification on |
+
 ## 📨 Message Structure
 
 ### `/person_detection/data` (`dec_interfaces/msg/PersonDetection`)
 
 | Field | Type | Description |
 |-------|------|-------------|
-| `person_label_id[]` | string[] | Array of unique tracking IDs |
+| `person_label_id[]` | string[] | Person IDs: with re-identification, the same person keeps one ID across lost tracks; otherwise ByteTrack track IDs |
 | `class_names[]` | string[] | Array of class names (always `person`) |
 | `class_ids[]` | int32[] | Array of COCO class IDs (always `0`) |
 | `confidences[]` | float32[] | Array of detection confidence scores |
@@ -127,12 +177,17 @@ person_detection/
 ├── launch/
 │   └── person_detection.launch.py
 ├── models/
-│   └── person_detection_yolov11m.onnx              # YOLOv11m detector weights
+│   ├── person_detection_yolov11m.onnx              # YOLOv11m detector weights
+│   └── person_reid_osnet_x1_0_msmt17.onnx          # OSNet re-identification weights
 ├── include/person_detection/
-│   └── person_detection_interface.h                # node/class declarations
+│   ├── person_detection_interface.h                # node/class declarations
+│   ├── identity_gallery.h                          # track -> person identity
+│   └── reid_embedder.h                             # OSNet appearance embeddings
 ├── src/
 │   ├── person_detection_application.cpp            # node entry point (main)
-│   └── person_detection_implementation.cpp         # YOLO inference + ByteTrack
+│   ├── person_detection_implementation.cpp         # YOLO inference + ByteTrack
+│   ├── identity_gallery.cpp
+│   └── reid_embedder.cpp
 ├── CMakeLists.txt
 ├── package.xml
 └── README.md
@@ -151,6 +206,31 @@ The person detection system consists of two main components:
 
 Tracking uses the shared ByteTrack tracker from `dec_common`; the
 [`dec_common` README](../dec_common/README.md#bytetrack-tracker) explains the algorithm.
+
+### Re-identification
+
+ByteTrack matches people only by box position, and drops a track after
+`track_buffer` frames (about 1-3 s): a person who leaves the view (Pepper drives
+to the next exhibit, turns, or someone walks in front) comes back with a new
+track. Re-identification sits on top of the tracker, which is unchanged:
+
+1. A new track, and every known person about once a second, gets an
+   appearance embedding: OSNet turns the person's crop into a 512-value
+   vector that depends mostly on clothing and build. Crops smaller than
+   `reid_min_box_height` or largely covered by another person are skipped.
+2. A new track whose embedding matches a person seen in the last
+   `reid_max_lost_sec` (cosine similarity at least
+   `reid_similarity_threshold`, and clearly better than any other person,
+   `reid_margin`) takes that person's ID. Someone already in view can never be
+   matched, so two people never share an ID.
+3. A track that first appears without a usable crop gets a provisional ID,
+   which may still join the right person at its first embedding.
+
+Similar clothes (uniforms, school groups) can be confused, and lighting
+changes between rooms lower the similarity. Embeddings stay in memory only:
+they are never published or stored, and are forgotten after
+`reid_max_lost_sec` unseen, when the node deactivates, and on
+`/person_detection/forget_identities`.
 
 ## 🧪 Testing
 

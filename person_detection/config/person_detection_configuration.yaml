@@ -36,3 +36,21 @@ person_detection:
 
     # Expected frame rate of the video stream (fps)
     frame_rate: 30
+
+    # Re-identification: a person keeps their ID when ByteTrack gives them a
+    # new track (out of view, occluded), by comparing appearance embeddings
+    # (OSNet, models/person_reid_osnet_x1_0_msmt17.onnx). Embeddings stay in
+    # memory: forgotten after reid_max_lost_sec unseen, on deactivation, and
+    # on /person_detection/forget_identities. Off, or without the model, the
+    # published ID is the track ID.
+    reid_enabled: true
+    reid_model: "person_reid_osnet_x1_0_msmt17.onnx"
+    # Cosine similarity to count as the same person. On the CSSR4Africa bags a
+    # returning person's best match was 0.90 typically, two different people up to
+    # 0.83: 0.80 recognised 91% of returns and accepted 3% of others (2026-12-21).
+    reid_similarity_threshold: 0.80
+    reid_margin: 0.10                 # best match must beat the second by this much
+    reid_max_lost_sec: 120.0          # forget a person unseen this long (s)
+    reid_store_interval_sec: 1.0      # at most one stored view per person per second
+    reid_min_box_height: 96           # px; smaller crops are not embedded
+    reid_max_overlap: 0.30            # skip crops more than this covered by another box

@@ -17,6 +17,7 @@ find_package(rclcpp_lifecycle REQUIRED)
 find_package(std_msgs REQUIRED)
 find_package(geometry_msgs REQUIRED)
 find_package(sensor_msgs REQUIRED)
+find_package(std_srvs REQUIRED)
 find_package(dec_interfaces REQUIRED)
 find_package(dec_common REQUIRED)
 find_package(message_filters REQUIRED)
@@ -30,6 +31,8 @@ dec_find_onnxruntime()  # dec_common: onnxruntime_vendor, or ONNXRUNTIME_ROOT fo
 # Library
 add_library(${PROJECT_NAME}_lib
   src/person_detection_implementation.cpp
+  src/identity_gallery.cpp
+  src/reid_embedder.cpp
 )
 target_include_directories(${PROJECT_NAME}_lib PUBLIC
   $<BUILD_INTERFACE:${CMAKE_CURRENT_SOURCE_DIR}/include>
@@ -43,6 +46,7 @@ ament_target_dependencies(${PROJECT_NAME}_lib
   std_msgs
   geometry_msgs
   sensor_msgs
+  std_srvs
   dec_interfaces
   dec_common
   message_filters
@@ -96,6 +100,15 @@ if(BUILD_TESTING)
   find_package(ament_cmake_gtest REQUIRED)
   ament_add_gtest(test_class_indices test/test_class_indices.cpp)
   target_link_libraries(test_class_indices ${PROJECT_NAME}_lib)
+
+  # Re-identification: identity logic with hand-made embeddings, and the
+  # embedder's preprocessing (its model checks skip when the model is absent).
+  ament_add_gtest(test_identity_gallery test/test_identity_gallery.cpp)
+  target_link_libraries(test_identity_gallery ${PROJECT_NAME}_lib)
+  ament_add_gtest(test_reid_embedder test/test_reid_embedder.cpp)
+  target_link_libraries(test_reid_embedder ${PROJECT_NAME}_lib)
+  target_compile_definitions(test_reid_embedder PRIVATE
+    REID_MODEL_PATH="${CMAKE_CURRENT_SOURCE_DIR}/models/person_reid_osnet_x1_0_msmt17.onnx")
 
   # Integration level: the whole node against the CSSR4Africa RealSense bags
   # at camera rate (scripts/fetch_test_bags.sh). Skips itself when the ONNX
