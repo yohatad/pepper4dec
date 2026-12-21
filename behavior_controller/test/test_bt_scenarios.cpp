@@ -813,6 +813,37 @@ TEST_F(ScenarioTest, TourWithIdleAnimationAnimates) {
   EXPECT_FALSE(events("animate").empty());
 }
 
+// The idle animation (which also turns the base) is only for waiting: for a
+// visitor, and in the cooldown after the goodbye. It is stopped before Pepper
+// first speaks and not started again until Pepper has said its last word, so
+// the TTS node's co-speech gestures move Pepper while it talks.
+TEST_P(TourTest, NoIdleAnimationWhilePepperTalks) {
+  const Tour & tour = GetParam();
+  ASSERT_NO_FATAL_FAILURE(loadKnowledgeBase(tour.environment_kb));
+  if (!KnowledgeManager::instance().isIdleAnimationEnabled()) {
+    GTEST_SKIP() << tour.environment_kb << " has no idle animation";
+  }
+  startWorld("yes please");
+  auto tree = treeFromFile(dataPath(tour.xml), tourBlackboard());
+  ASSERT_EQ(tickUntilDone(tree, milliseconds(120000)), NodeStatus::SUCCESS) << eventLog();
+
+  const Events all = events();
+  const auto is_say = [](const std::string & e) {return e.rfind("say", 0) == 0;};
+  const auto first_say = std::find_if(all.begin(), all.end(), is_say);
+  const auto last_say = std::find_if(all.rbegin(), all.rend(), is_say).base();
+  ASSERT_NE(first_say, all.end()) << eventLog();
+
+  // Waiting for the visitor: animated, then stopped before the first word.
+  const auto animate_before = std::find(
+    std::make_reverse_iterator(first_say), all.rend(), "animate").base();
+  ASSERT_NE(animate_before, all.begin()) << "no animation while waiting\n" << eventLog();
+  EXPECT_NE(std::find(animate_before, first_say, "stop animation"), first_say)
+    << "animation not stopped before Pepper spoke\n" << eventLog();
+  // From the first word to the last: no animation.
+  EXPECT_EQ(std::find(first_say, last_say, "animate"), last_say)
+    << "animation started while Pepper talks\n" << eventLog();
+}
+
 // The node re-ticks the tree once a tour ends, so the next visitor gets a new
 // tour on the same blackboard. A visitor who declined must not leave the next
 // one, who accepts, with the short goodbye. The second tour also halts
