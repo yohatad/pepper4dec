@@ -16,12 +16,22 @@ age_gender_detection:
     # Topics
     face_topic: "/face_detection/data"
     person_topic: "/person_detection/data"
+    # face_detection.launch.py age_gender:=true sets these two from
+    # face_detection's camera and use_compressed.
     image_topic: "/camera/color/image_raw_custom"
+    use_compressed: false
     output_topic: "/face_detection/age_gender_results"
 
     # Timing / gating
     max_cache_age_sec: 2.0             # max allowed gap between image and bbox timestamps
     min_estimate_interval_sec: 0.5     # rate limit between estimates for the same person
-    re_estimate_interval_sec: 30.0     # re-estimate a person after this many seconds
+    # A person is estimated at every chance (min_estimate_interval_sec
+    # apart) until 5 estimates are in, then every re_estimate_interval_sec.
+    re_estimate_interval_sec: 30.0
     person_class_name: "person"
     max_depth_m: 4.0                   # only trigger estimation within this depth
+
+    # One CSV line per estimate (raw and smoothed, numbers only, no images)
+    # in age_gender_<start time>.csv here, to check the estimates against
+    # what visitors report. "" turns the log off.
+    estimate_log_directory: "~/.ros/age_gender"

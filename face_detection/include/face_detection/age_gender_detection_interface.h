@@ -7,8 +7,10 @@
  * the latest camera frame, and whenever a tracked person exhibits mutual
  * gaze within a configurable depth range, queues that person's track ID for
  * inference. A single worker thread runs MiVOLO on the cached face+body
- * crop, applies temporal smoothing across repeated estimates, and publishes
- * the resulting per-person profile as a JSON string.
+ * crop, smooths each person's estimates (median age, mean gender
+ * probability), publishes the result as dec_interfaces/AgeGender and, unless
+ * turned off, logs every estimate to a CSV file, so the estimates can be
+ * checked against what visitors report.
  *
  * The node's complete ROS2 interface (subscribers, publishers,
  * services, actions, parameters, and lifecycle transitions) is
@@ -33,6 +35,7 @@
 #include <chrono>
 #include <condition_variable>
 #include <deque>
+#include <fstream>
 #include <memory>
 #include <mutex>
 #include <optional>
@@ -41,14 +44,14 @@
 #include <string>
 #include <thread>
 #include <unordered_map>
-#include <utility>
 #include <vector>
 
 #include <rclcpp/rclcpp.hpp>
 #include <rclcpp_lifecycle/lifecycle_node.hpp>
+#include <sensor_msgs/msg/compressed_image.hpp>
 #include <sensor_msgs/msg/image.hpp>
-#include <std_msgs/msg/string.hpp>
 #include <geometry_msgs/msg/point.hpp>
+#include <dec_interfaces/msg/age_gender.hpp>
 #include <dec_interfaces/msg/face_detection.hpp>
 #include <dec_interfaces/msg/person_detection.hpp>
 #include <opencv2/opencv.hpp>
@@ -66,12 +69,16 @@ struct AgeGenderDetectionConfig
   std::string face_topic = "/face_detection/data";
   std::string person_topic = "/person_detection/data";
   std::string image_topic = "/camera/color/image_raw_custom";
+  // Subscribe to image_topic + "/compressed" (sensor_msgs/CompressedImage).
+  bool use_compressed = false;
   std::string output_topic = "/face_detection/age_gender_results";
   double max_cache_age_sec = 2.0;
   double min_estimate_interval_sec = 0.5;
   double re_estimate_interval_sec = 30.0;
   std::string person_class_name = "person";
   double max_depth_m = 4.0;
+  // Directory of the estimate log (see EstimateLog); empty turns it off.
+  std::string estimate_log_directory = "~/.ros/age_gender";
 };
 
 // Declares and reads this node's ROS2 parameters (see param_loader.h),
@@ -104,8 +111,7 @@ public:
   struct Estimate
   {
     double age = 0.0;
-    std::string gender;
-    double gender_confidence = 0.0;
+    double male_probability = 0.5;   // softmax of the two gender logits
   };
 
   MiVOLOONNX(const std::string & model_path, bool use_cuda);
@@ -162,8 +168,9 @@ struct AgeGenderBoundingBox
 };
 
 /**
- * @brief Stores age/gender estimates with temporal smoothing (median age,
- *        confidence- weighted majority gender vote over the last 5 estimates).
+ * @brief Stores age/gender estimates with temporal smoothing over the last 5
+ *        estimates: the median age, and the mean probability that the person
+ *        is male, from which gender and gender_confidence follow.
  */
 struct AgeGenderPersonProfile
 {
@@ -172,7 +179,7 @@ struct AgeGenderPersonProfile
   std::string label_id;
 
   std::deque<double> age_history;
-  std::deque<std::pair<std::string, double>> gender_history;
+  std::deque<double> male_probability_history;
 
   std::optional<double> age;
   std::optional<std::string> gender;
@@ -182,10 +189,50 @@ struct AgeGenderPersonProfile
   int estimation_count = 0;
   bool has_valid_estimate = false;
 
-  std::optional<AgeGenderBoundingBox> last_person_bbox;
+  /// male_probability is clamped to [0, 1]. A mean of exactly 0.5 gives
+  /// "female", as before.
+  void addEstimate(double age_val, double male_probability);
 
-  void addEstimate(double age_val, const std::string & gender_val, double gender_conf);
-  std::string toJson() const;
+  /// The smoothed profile as a message; the caller sets the header.
+  dec_interfaces::msg::AgeGender toMessage() const;
+
+  /// Whether to estimate again: always until the window holds
+  /// kHistoryMaxLen estimates (the node spaces them min_estimate_interval_sec
+  /// apart), so behavior_controller has several within seconds of eye
+  /// contact; after that every re_estimate_interval_sec.
+  bool wantsEstimate(
+    std::chrono::steady_clock::time_point now, double re_estimate_interval_sec) const;
+};
+
+/**
+ * @brief Estimate log: one CSV line per age/gender estimate.
+ *
+ * Records the raw estimate next to the smoothed profile, so the estimates can
+ * be compared with what visitors report. Numbers only: no images, no names.
+ */
+class EstimateLog
+{
+public:
+  static constexpr const char * kHeader =
+    "time,person_label_id,depth_m,age,male_probability,"
+    "smoothed_age,smoothed_gender,gender_confidence,estimation_count";
+
+  /// Create directory (a leading ~ is the home directory) and open
+  /// age_gender_<stamp>.csv in it, stamp being e.g. 20261221_203000.
+  /// False, with the reason in error, if that fails.
+  bool open(const std::string & directory, const std::string & stamp, std::string & error);
+
+  bool isOpen() const {return file_.is_open();}
+  const std::string & path() const {return path_;}
+
+  /// Append one estimate; flushed at once, so a crash loses nothing.
+  void write(
+    const std::string & time, const std::string & label_id, double depth_m,
+    const MiVOLOONNX::Estimate & raw, const AgeGenderPersonProfile & smoothed);
+
+private:
+  std::ofstream file_;
+  std::string path_;
 };
 
 //=============================================================================
@@ -198,7 +245,7 @@ struct AgeGenderPersonProfile
  *
  * Caches recent face/person detections and camera frames, queues a track ID
  * for inference whenever that person shows mutual gaze within range, and
- * publishes the smoothed per-person profile as JSON.
+ * publishes the smoothed per-person profile as dec_interfaces/AgeGender.
  */
 class AgeGenderDetectionNode : public rclcpp_lifecycle::LifecycleNode
 {
@@ -229,6 +276,8 @@ public:
 
 private:
   void imageCallback(const sensor_msgs::msg::Image::ConstSharedPtr & msg);
+  void compressedImageCallback(const sensor_msgs::msg::CompressedImage::ConstSharedPtr & msg);
+  void storeImage(const cv::Mat & image);
   void personCallback(const dec_interfaces::msg::PersonDetection::ConstSharedPtr & msg);
   void faceCallback(const dec_interfaces::msg::FaceDetection::ConstSharedPtr & msg);
 
@@ -239,13 +288,9 @@ private:
   void estimationWorker();
   void estimateForPerson(const std::string & label_id);
 
-  bool shouldReEstimate(
-    const AgeGenderPersonProfile & profile,
-    std::chrono::steady_clock::time_point now) const;
   std::optional<cv::Mat> extractCrop(
     const cv::Mat & image,
     const AgeGenderBoundingBox & bbox) const;
-  void publishResult(const std::string & json_result);
 
   AgeGenderDetectionConfig config_;
   std::unique_ptr<MiVOLOONNX> mivolo_;
@@ -275,7 +320,10 @@ private:
   rclcpp::Subscription<dec_interfaces::msg::PersonDetection>::SharedPtr person_sub_;
   rclcpp::Subscription<dec_interfaces::msg::FaceDetection>::SharedPtr face_sub_;
   rclcpp::Subscription<sensor_msgs::msg::Image>::SharedPtr image_sub_;
-  rclcpp_lifecycle::LifecyclePublisher<std_msgs::msg::String>::SharedPtr result_pub_;
+  rclcpp::Subscription<sensor_msgs::msg::CompressedImage>::SharedPtr compressed_image_sub_;
+  rclcpp_lifecycle::LifecyclePublisher<dec_interfaces::msg::AgeGender>::SharedPtr result_pub_;
+
+  EstimateLog estimate_log_;   // only written from the worker thread
 
   rclcpp::TimerBase::SharedPtr cleanup_timer_;
   rclcpp::TimerBase::SharedPtr debug_timer_;
