@@ -14,6 +14,9 @@
 # ── Goal ──────────────────────────────────────────────────────────────────────
 # Text to synthesise and speak. May contain multiple sentences.
 string text
+# Volume relative to the configured one: 0 (unset) or 1 is the configured
+# volume, 0.5 half of it. Values are capped at 1.
+float32 volume_scale
 
 ---
 

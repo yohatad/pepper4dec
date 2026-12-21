@@ -219,6 +219,7 @@ TEST(Serialization, TTS)
   using A = dec_interfaces::action::TTS;
   A::Goal goal;
   goal.text = kText;
+  goal.volume_scale = 0.8f;
   EXPECT_EQ(roundTrip(goal), goal);
 
   A::Result result;

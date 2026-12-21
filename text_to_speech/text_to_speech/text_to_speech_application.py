@@ -154,6 +154,7 @@ from .text_to_speech_implementation import (
     collect_and_resample,
     estimate_duration,
     iter_robot_chunks,
+    naoqi_volume_tag,
     prepare_stream_audio,
     resample_chunks,
     ROBOT_RATE,
@@ -163,6 +164,7 @@ from .text_to_speech_implementation import (
     synthesize_kokoro,
     stream_elevenlabs,
     stream_elevenlabs_timed,
+    volume_scale,
 )
 
 SOFTWARE_VERSION = "v1.0"
@@ -305,6 +307,8 @@ class TextToSpeechNode(LifecycleNode):
         # Co-speech gestures
         self.gestures = None
         self._current_sentence = None
+        # Volume factor of the sentence being played (its goal's volume_scale).
+        self._volume_scale = 1.0
         self._gesture_cb_group = MutuallyExclusiveCallbackGroup()
         if not self.configure_gestures():
             return TransitionCallbackReturn.FAILURE
@@ -508,7 +512,9 @@ class TextToSpeechNode(LifecycleNode):
         # duration). Measured: ElevenLabs' first audio takes ~1 s whatever
         # the length; Kokoro makes 32 s of speech in 0.3 s on the GPU, 7 s on
         # CPU only (long texts can be prepared early by the behaviour tree).
-        self.sentence_queue.put(text)
+        # A goal's sentence travels with its volume factor; the stream
+        # topic's sentences are plain strings, at the configured volume.
+        self.sentence_queue.put((text, volume_scale(goal_handle.request.volume_scale)))
         self.sentence_queue.put(sentinel)
 
         feedback_msg.status = "speaking"
@@ -542,7 +548,8 @@ class TextToSpeechNode(LifecycleNode):
         Drain the sentence queue sequentially.
 
         Queue items are either:
-          str       — sentence to speak
+          str       — sentence to speak at the configured volume
+          tuple     — (sentence, volume factor), from a /text_to_speech goal
           callable  — sentinel signalling that a /text_to_speech action goal is done
         """
         while not self.shutdown:
@@ -562,13 +569,17 @@ class TextToSpeechNode(LifecycleNode):
                 self.finish_speech_if_idle()
                 continue
 
-            self.speak_sentence(item)
+            sentence, self._volume_scale = item if isinstance(item, tuple) else (item, 1.0)
+            try:
+                self.speak_sentence(sentence)
+            finally:
+                self._volume_scale = 1.0
             self.finish_speech_if_idle()
 
     def speech_pending(self) -> bool:
         """True if a sentence (not just an action's done-marker) is still queued."""
         with self.sentence_queue.mutex:
-            return any(isinstance(item, str) for item in self.sentence_queue.queue)
+            return any(isinstance(item, (str, tuple)) for item in self.sentence_queue.queue)
 
     def finish_speech_if_idle(self):
         """Mark speech over once no sentence is left to play.
@@ -643,7 +654,7 @@ class TextToSpeechNode(LifecycleNode):
                 f"{self.node_name}: [naoqi_ros] {self.naoqi_speech_action} not available")
             return
         goal = SpeechWithFeedback.Goal()
-        goal.say = sentence
+        goal.say = naoqi_volume_tag(self._volume_scale) + sentence
         goal.body_language_mode = "disabled"
 
         accepted = threading.Event()
@@ -708,7 +719,7 @@ class TextToSpeechNode(LifecycleNode):
                 f"{self.node_name}: [kokoro_local] playing {duration_s:.2f}s"
             )
             self.playback_started()
-            completed = self.audio_player.play(audio)
+            completed = self.audio_player.play(audio * self._volume_scale)
             if not completed:
                 self.get_logger().info(
                     f"{self.node_name}: [kokoro_local] playback interrupted"
@@ -776,8 +787,9 @@ class TextToSpeechNode(LifecycleNode):
                 speed=self.elevenlabs_speed,
             )
             self.playback_started()
+            scale = self._volume_scale
             completed = self.audio_player.play_chunks(
-                resample_chunks(gen, api_rate, self.sample_rate)
+                chunk * scale for chunk in resample_chunks(gen, api_rate, self.sample_rate)
             )
             if not completed:
                 self.get_logger().info(
@@ -865,7 +877,7 @@ class TextToSpeechNode(LifecycleNode):
         recognition, once the last audio has been heard (speaker_lag_s) and
         its echo has died away (echo_tail_s).
         """
-        volume = float(self.stream_volume)
+        volume = float(self.stream_volume) * self._volume_scale
         delay = self.gesture_start_delay_s
         self.set_mic_enabled(False)
         first_started = False
@@ -942,7 +954,7 @@ class TextToSpeechNode(LifecycleNode):
 
         goal = PlayAudio.Goal()
         goal.file_id = file_id
-        goal.volume = 0.85
+        goal.volume = 0.85 * self._volume_scale
         goal.pan = 0.0
         goal.loop = False
 
@@ -961,7 +973,7 @@ class TextToSpeechNode(LifecycleNode):
 
     def play_via_stream(self, wav_bytes: bytes):
         """Play audio via send_audio_buffer service (low-latency streaming)."""
-        volume = float(self.stream_volume)
+        volume = float(self.stream_volume) * self._volume_scale
         self.set_mic_enabled(False)
         try:
             self.playback_started()

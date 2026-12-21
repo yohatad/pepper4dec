@@ -53,6 +53,7 @@ class Node:
         self.events = []
         self.node_name = 'text_to_speech'
         self.stream_volume = 1.0
+        self._volume_scale = 1.0
         self.state_lock = threading.Lock()
         self.stop_requested = False
         self.gesture_start_delay_s = 0.4

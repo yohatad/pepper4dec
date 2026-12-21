@@ -26,6 +26,7 @@ class FakeNode:
     def __init__(self, send_ok=True):
         self.events = []
         self.stream_volume = 1.0
+        self._volume_scale = 1.0
         self.state_lock = threading.Lock()
         self.stop_requested = False
         self.send_ok = send_ok

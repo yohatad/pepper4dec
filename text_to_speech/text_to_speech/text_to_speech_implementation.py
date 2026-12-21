@@ -49,6 +49,30 @@ def strip_naoqi_tags(text: str) -> str:
     return re.sub(r"\s{2,}", " ", NAOQI_TAG.sub(" ", text)).strip()
 
 
+def volume_scale(requested: float) -> float:
+    """
+    Return a TTS goal's volume_scale as a factor for the configured volume.
+
+    0 (unset) and anything not above 0 mean the configured volume (1.0);
+    values above 1 are capped at 1: the scale only makes Pepper quieter.
+    """
+    if not requested or requested <= 0.0 or requested != requested:   # NaN
+        return 1.0
+    return min(float(requested), 1.0)
+
+
+def naoqi_volume_tag(scale: float) -> str:
+    r"""
+    Return the NAOqi inline tag that speaks the text at *scale* of the volume.
+
+    Empty at full volume, so the text NAOqi gets is unchanged then.
+    ALTextToSpeech's \vol= tag takes a percentage.
+    """
+    if scale >= 1.0:
+        return ""
+    return f"\\vol={max(0, min(100, round(100.0 * scale)))}\\ "
+
+
 def split_into_sentences(text: str) -> list:
     """Split *text* into individual sentences at .!? boundaries."""
     parts = SENTENCE_BOUNDARY.split(text.strip())

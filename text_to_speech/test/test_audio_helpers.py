@@ -281,3 +281,29 @@ def test_strip_naoqi_tags(text, expected):
 
 def test_strip_naoqi_tags_leaves_ordinary_backslashes_alone():
     assert tts.strip_naoqi_tags("C:\\temp is a path") == "C:\\temp is a path"
+
+
+# ─────────────────────────────────────────────────────────────────────────────
+# volume_scale / naoqi_volume_tag: a goal's volume, e.g. an older visitor's
+# ─────────────────────────────────────────────────────────────────────────────
+
+@pytest.mark.parametrize("requested,expected", [
+    (0.0, 1.0),            # unset: the configured volume
+    (-0.5, 1.0),
+    (float("nan"), 1.0),
+    (0.8, 0.8),
+    (1.0, 1.0),
+    (2.5, 1.0),            # only ever quieter
+])
+def test_volume_scale(requested, expected):
+    assert tts.volume_scale(requested) == pytest.approx(expected)
+
+
+def test_naoqi_volume_tag_only_when_quieter():
+    assert tts.naoqi_volume_tag(1.0) == ""
+    assert tts.naoqi_volume_tag(0.8) == "\\vol=80\\ "
+
+
+def test_naoqi_volume_tag_is_stripped_for_other_engines():
+    text = tts.naoqi_volume_tag(0.8) + "Hello there."
+    assert tts.strip_naoqi_tags(text) == "Hello there."
