@@ -112,9 +112,9 @@ Localization-only deployments get their `map → base_footprint` pose (`/localiz
 
 #### **Face Detection System**
 - **Algorithms**: SixDRepNet for head pose estimation, MiVOLO for age/gender estimation
-- **Features**: Multi-face detection, mutual gaze evaluation; age/gender estimation is triggered for tracked persons exhibiting mutual gaze within range, with temporal smoothing across repeated estimates
+- **Features**: Multi-face detection, mutual gaze evaluation; optional age/gender estimation (`age_gender:=true`; behavior_controller then adapts its wording and volume to the visitor's age group, and says "sir"/"madam" only with `gendered_address: true`) for tracked persons exhibiting mutual gaze within range, smoothed across repeated estimates
 - **Input**: RGB-D streams from RealSense or Pepper cameras
-- **Output**: `/face_detection/data` (face centroids, dimensions, gaze status) from the `face_detection` node; `/face_detection/age_gender_results` (per-person age/gender JSON) from the separate `age_gender_detection` node
+- **Output**: `/face_detection/data` (face centroids, dimensions, gaze status) from the `face_detection` node; `/face_detection/age_gender_results` (`dec_interfaces/AgeGender`) from the separate `age_gender_detection` node
 - **Performance**: Real-time processing with GPU acceleration support
 
 #### **Behavior Controller**
