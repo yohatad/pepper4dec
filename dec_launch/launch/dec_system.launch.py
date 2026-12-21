@@ -65,7 +65,8 @@ Usage:
     pepper_nav2_odom.launch.py and behavior_controller's
     testAreaKnowledgeBase.yaml):
         ros2 launch dec_launch dec_system.launch.py nav_profile:=odom attention_realsense:=false \
-            scenario:=dec_Tour environment_knowledge_base:=testAreaKnowledgeBase.yaml
+            scenario:=dec_Tour environment_knowledge_base:=testAreaKnowledgeBase.yaml \
+            start_x:=0.62 start_y:=0.02 start_yaw_deg:=0.5
 
 Design notes:
     The absolute `map -> base_footprint` pose (`/localization/pose`, consumed

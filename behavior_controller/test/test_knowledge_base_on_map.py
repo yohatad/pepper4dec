@@ -33,7 +33,7 @@ DATA = os.path.join(HERE, '..', 'data')
 # map is not in the repository.
 KB_MAPS = {
     'labEnvironmentKnowledgeBase.yaml': 'pepper_map_20261126_aligned_fixed.yaml',
-    'testAreaKnowledgeBase.yaml': 'pepper_map_lc.yaml',
+    'testAreaKnowledgeBase.yaml': 'pepper_map_20261126_aligned_fixed.yaml',
     'decEnvironmentKnowledgeBase.yaml': None,
     'decEnvironmentKnowledgeBase_short.yaml': None,
 }

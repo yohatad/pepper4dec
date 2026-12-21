@@ -1,68 +1,107 @@
-# Environment Knowledge Base: a 3-stop TEST tour in a cleared 3 m x 3 m area
-# of pepper_map_lc (centre (2.1, -0.6), next to the map origin), for running
-# lab_tour/dec_Tour with the wheel-odometry navigation profile
-# (dec_system nav_profile:=odom) before the lidar and the RealSense are back.
+# Environment Knowledge Base: the lab tour as a wheel-odometry TEST, without the
+# lidar and the RealSense (dec_system nav_profile:=odom).
 #
-# Pepper starts, and waits between visitors, on the map origin facing +x
-# (east), which is also the odom profile's default start pose: put it on that
-# marked spot before launching, and call /start_pose_localization/reset if it
-# is put back there later.
+# The stops, targets and texts are labEnvironmentKnowledgeBase.yaml's, on the
+# same map (pepper_map_20261126_aligned_fixed, the odom profile's default):
+# change a place there and here. What differs: no idle animation, and a short
+# tour.
 #
-# Poses: x, y in metres in the map; theta in degrees (0 = +x/east,
-# 90 = north). Gesture targets: what Pepper points at (x, y, z in metres).
-tour_specification: [1, 2, 3]
+# Pepper sees no obstacles in this mode and its position is never corrected.
+# Put it on the standby pose below, launch with start_x:=0.62 start_y:=0.02
+# start_yaw_deg:=0.5, and call /start_pose_localization/reset when it is put
+# back there. Clear the way and stay next to it.
+#
+# Only the stop farthest from any furniture (4, the other Pepper, 2.2 m away).
+# If Pepper comes back to within about 10 cm of the start spot, add the Roomba,
+# [1, 2, 4, 5], then the whole tour, [1, 2, 3, 4, 5].
+tour_specification: [1, 4, 5]
 
+# Where the tour starts and Pepper waits between visitors: the first stop.
 standby_pose:
-  x: 0.0
-  y: 0.0
-  theta: 0.0
+  x: 0.62
+  y: 0.02
+  theta: 0.5
 
 # No idle animation in this test: the tour's AnimateBehavior and
 # StopAnimateBehavior are skipped (long waits with it overheated the legs,
 # and the base rotation is unexpected while testing).
 idle_animation: false
 
+# Replace the culture knowledge base's phrases of the same name. The first
+# stop introduces the place, so the welcome stays short where it does.
 utility_phrases:
   english:
-    welcome_speech: "Hello, and welcome!"
-    query_tour_speech: "Would you like a short tour of this room?"
+    welcome_speech: "Hello! Welcome to the Robotics and AI Lab! I'm Pepper, your friendly robot tour guide."
+    query_tour_speech: "Would you like me to guide you through the Robotics and AI Lab?"
 
 locations:
   1:
-    robot_location_description: "Test stop 1, facing the north wall"
+    robot_location_description: "Pepper's starting location"
     robot_location_pose:
-      x: 1.4
-      y: 0.0
-      theta: 90.0
+      x: 0.62
+      y: 0.02
+      theta: 0.5
     gesture_target:
-      x: 1.4
-      y: 1.1
-      z: 1.0
-    gesture_message_english: "This is our first stop. Over here is the north wall of the room."
-    cultural_knowledge: ["DeicticShape"]
+      x: 0.0
+      y: 0.0
+      z: 0.0
+    gesture_message_english: "Welcome to the Robotics and AI Lab at Carnegie Mellon University Africa. I will give you a short tour. I hope you enjoy it"
+    cultural_knowledge: ["SymbolicShapeRespect", "BowExtentRespect"]
 
   2:
-    robot_location_description: "Test stop 2, facing the large object to the east"
+    # The Roomba is almost straight behind Pepper.
+    robot_location_description: "Roomba"
     robot_location_pose:
-      x: 2.8
-      y: -0.6
-      theta: 0.0
+      x: 4.28
+      y: 0.48
+      theta: 287.1
     gesture_target:
-      x: 4.2
-      y: -1.6
-      z: 0.8
-    gesture_message_english: "Our second stop. Look at the large object over there, on my right."
+      x: 4.21
+      y: 1.54
+      z: 0.5
+    gesture_message_english: "This is the Roomba."
+    closing_message_english: "We use it for teaching mobile robotics"
     cultural_knowledge: ["DeicticShape"]
 
   3:
-    robot_location_description: "Test stop 3, facing the small object to the west"
+    # The Lynxmotion is behind Pepper's right side.
+    robot_location_description: "Lynxmotion"
     robot_location_pose:
-      x: 2.0
-      y: -1.5
-      theta: 180.0
+      x: 1.78
+      y: -3.55
+      theta: 77.5
     gesture_target:
-      x: 0.5
-      y: -1.0
+      x: 2.03
+      y: -4.78
       z: 0.5
-    gesture_message_english: "And this is our last stop. There is a small object just over there. Thank you for taking the tour with me."
+    gesture_message_english: "This is the Lynxmotion robot."
+    closing_message_english: "We use it for teaching robot manipulation"
     cultural_knowledge: ["DeicticShape"]
+
+  4:
+    # The other Pepper is on Pepper's left.
+    robot_location_description: "The (other) Pepper robot"
+    robot_location_pose:
+      x: 1.71
+      y: -1.85
+      theta: 47.0
+    gesture_target:
+      x: 0.54
+      y: -0.94
+      z: 0.5
+    gesture_message_english: "This is the Pepper humanoid robot."
+    closing_message_english: "We use it for research in social robotics and human-robot interaction"
+    cultural_knowledge: ["DeicticShape"]
+
+  5:
+    robot_location_description: "Pepper's starting location"
+    robot_location_pose:
+      x: 0.62
+      y: 0.02
+      theta: 0.5
+    gesture_target:
+      x: 0.0
+      y: 0.0
+      z: 0.0
+    gesture_message_english: "I hope you enjoyed the tour. This is the end of the tour, but I hope to see you again soon!"
+    cultural_knowledge: ["IconicShape"]
