@@ -232,7 +232,8 @@ local_costmap:
       stvl_layer:
         plugin: "spatio_temporal_voxel_layer/SpatioTemporalVoxelLayer"
         enabled: true
-        voxel_decay: 4.0              # s, linear: out-of-view marks last this long
+        voxel_decay: 1.5              # s, linear: out-of-view marks last this long;
+                                      # short, so people beside Pepper leave no wall
         decay_model: 0                # 0 linear, 1 exponential, -1 persistent
         voxel_size: 0.05
         # false, as before: never-seen cells stay free, not NO_INFORMATION.
@@ -363,7 +364,8 @@ global_costmap:
       stvl_layer:
         plugin: "spatio_temporal_voxel_layer/SpatioTemporalVoxelLayer"
         enabled: true
-        voxel_decay: 5.0              # s, linear: a mark not re-seen is gone after this
+        voxel_decay: 1.5              # s, linear: a mark not re-seen is gone after this;
+                                      # 5 s let a walking person leave a ~5 m wall (no path)
         decay_model: 0                # 0 linear, 1 exponential, -1 persistent
         voxel_size: 0.05              # = resolution
         # false: cells it has no reading for add nothing, so the static map shows.
