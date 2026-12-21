@@ -40,10 +40,13 @@
 #include <rclcpp_lifecycle/lifecycle_node.hpp>
 #include <sensor_msgs/msg/image.hpp>
 #include <sensor_msgs/msg/compressed_image.hpp>
+#include <std_srvs/srv/trigger.hpp>
 #include <geometry_msgs/msg/point.hpp>
 #include <opencv2/opencv.hpp>
 #include "dec_common/byte_tracker.h"
 #include "dec_common/camera_lifecycle_node.h"
+#include "person_detection/identity_gallery.h"
+#include "person_detection/reid_embedder.h"
 
 // The 80 COCO class names, in model-output order.
 extern const std::array<std::string, 80> COCO_CLASSES;
@@ -65,6 +68,18 @@ struct PersonDetectionConfig
 
   // Class names (or numeric indices, as strings) to track; {"all"} tracks everything.
   std::vector<std::string> target_classes = {"person"};
+
+  // Re-identification: keep a person's ID when ByteTrack gives them a new
+  // track (out of view, occluded). Off, or without the model, the published
+  // ID is the track ID, as before.
+  bool reid_enabled = true;
+  std::string reid_model = "person_reid_osnet_x1_0_msmt17.onnx";
+  double reid_similarity_threshold = 0.80;
+  double reid_margin = 0.10;
+  double reid_max_lost_sec = 120.0;
+  double reid_store_interval_sec = 1.0;
+  int reid_min_box_height = 96;      // px: smaller crops say too little
+  double reid_max_overlap = 0.30;    // of a box's area covered by another box
 };
 
 // Declares and reads this node's ROS2 parameters (see dec_common/param_loader.h),
@@ -141,6 +156,14 @@ protected:
     const std::vector<float> & scores,
     const std::vector<int> & class_ids) = 0;
 
+  /// Replace each track ID in @p tracked by the person's identity (see
+  /// IdentityGallery), computing appearance embeddings where needed.
+  void applyIdentities(const cv::Mat & frame, byte_tracker::Detections & tracked);
+  void setUpReid();
+  void forgetIdentities(
+    const std::shared_ptr<std_srvs::srv::Trigger::Request>,
+    std::shared_ptr<std_srvs::srv::Trigger::Response> response);
+
   std::vector<TrackingDatum> prepareTrackingData(const byte_tracker::Detections & tracked);
   void publishPersonDetection(const std::vector<TrackingDatum> & tracking_data);
   cv::Mat drawTrackedObjects(
@@ -156,6 +179,10 @@ protected:
   std::unordered_map<int, cv::Scalar> object_colors_;
 
   rclcpp::TimerBase::SharedPtr status_timer_;
+
+  person_detection::ReidEmbedder embedder_;
+  std::unique_ptr<person_detection::IdentityGallery> gallery_;
+  rclcpp::Service<std_srvs::srv::Trigger>::SharedPtr forget_service_;
 };
 
 //=============================================================================
