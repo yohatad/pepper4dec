@@ -16,7 +16,8 @@ Launch files included:
     realsense_camera.launch.py — the shared camera feed.
     person_detection.launch.py — tracked persons.
     face_detection.launch.py with launch_camera:=false — faces and mutual
-        gaze, reusing the camera started above rather than its own.
+        gaze, reusing the camera started above rather than its own; with
+        age_gender:=true also age/gender estimates.
 
 Launch arguments:
     params_file (default: <share>/config/overt_attention_configuration.yaml)
@@ -27,6 +28,8 @@ Launch arguments:
         Start the RealSense driver. Set false when the detectors use Pepper's
         own front camera (camera: pepper in their configuration), started with
         dec_launch naoqi_driver.launch.py use_camera:=true.
+    age_gender (default: "false")
+        Passed to face_detection.launch.py: also start age_gender_detection.
 
 Configuration:
     config/overt_attention_configuration.yaml — a shared wildcard block plus
@@ -81,6 +84,12 @@ def generate_launch_description():
         ),
 
         DeclareLaunchArgument(
+            'age_gender',
+            default_value='false',
+            description='Also start age_gender_detection (face_detection.launch.py)'
+        ),
+
+        DeclareLaunchArgument(
             'launch_realsense',
             default_value='true',
             description='Start the RealSense driver. false when the detectors use '
@@ -114,7 +123,8 @@ def generate_launch_description():
                     'launch', 'face_detection.launch.py'
                 )
             ),
-            launch_arguments={'launch_camera': 'false'}.items()
+            launch_arguments={'launch_camera': 'false',
+                              'age_gender': LaunchConfiguration('age_gender')}.items()
         ),
 
         # Saliency node

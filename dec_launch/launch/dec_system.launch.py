@@ -22,10 +22,11 @@ Launch files included:
 Nodes started:
     nav2_lifecycle_manager/lifecycle_manager (node: lifecycle_manager_dec_system)
         Drives configure -> activate for person_detection, face_detection,
-        overt_attention, animate_behavior, gesture_action_server,
-        speech_recognition, text_to_speech, conversation_manager, and
-        behavior_controller. bond_timeout is 0.0 because these nodes do not
-        implement the bond protocol nav2's own C++ lifecycle nodes use, and
+        age_gender_detection (only with age_gender:=true), overt_attention,
+        animate_behavior, gesture_action_server, speech_recognition,
+        text_to_speech, conversation_manager, and behavior_controller.
+        bond_timeout is 0.0 because these nodes do not implement the bond
+        protocol nav2's own C++ lifecycle nodes use, and
         the localization nodes are plain rclcpp nodes, so they are
         deliberately absent from the managed list.
 
@@ -41,6 +42,11 @@ Launch arguments:
     attention_realsense (default: "true")
         Start the RealSense for person/face detection and overt attention.
         false when they use Pepper's own front camera instead.
+    age_gender (default: "false")
+        Also start age_gender_detection (on face_detection's camera topic).
+        Its estimates are logged to ~/.ros/age_gender/, and behavior_controller
+        adapts its speech to them (its GetVisitorProfile node); without them
+        Pepper's speech is neutral.
     behavior_controller_prefix (default: "")
         Run behavior_controller under a debugger, e.g.
         "gdb -batch -ex run -ex bt --args" to get the stack of a crash.
@@ -145,6 +151,51 @@ def _nav_stack(context, *args, **kwargs):
     ]
 
 
+# The DEC lifecycle nodes, in the order the manager brings them up.
+MANAGED_NODES = [
+    'person_detection',
+    'face_detection',
+    'overt_attention',
+    'animate_behavior',
+    'gesture_action_server',
+    'speech_recognition',
+    'text_to_speech',
+    'conversation_manager',
+    'behavior_controller',
+]
+
+
+def _managed_nodes(age_gender):
+    """MANAGED_NODES, with age_gender_detection after face_detection if it runs."""
+    nodes = list(MANAGED_NODES)
+    if age_gender:
+        nodes.insert(nodes.index('face_detection') + 1, 'age_gender_detection')
+    return nodes
+
+
+def _lifecycle_manager(context, *args, **kwargs):
+    """
+    Sequence configure -> activate for the DEC lifecycle nodes.
+
+    bond_timeout is disabled because these nodes don't implement the bond
+    protocol used by nav2's C++ lifecycle nodes. The localization nodes are
+    plain rclcpp nodes, not lifecycle ones, so they are absent from the list.
+    """
+    age_gender = LaunchConfiguration('age_gender').perform(context).lower() in (
+        'true', '1', 'yes', 'on')
+    return [Node(
+        package='nav2_lifecycle_manager',
+        executable='lifecycle_manager',
+        name='lifecycle_manager_dec_system',
+        output='screen',
+        parameters=[{
+            'autostart': True,
+            'bond_timeout': 0.0,
+            'node_names': _managed_nodes(age_gender),
+        }],
+    )]
+
+
 def generate_launch_description():
     return LaunchDescription([
         DeclareLaunchArgument(
@@ -178,6 +229,11 @@ def generate_launch_description():
                         "use_camera:=true)"
         ),
         DeclareLaunchArgument(
+            'age_gender', default_value='false',
+            description='Also start age_gender_detection; behavior_controller '
+                        'adapts its speech to the estimates'
+        ),
+        DeclareLaunchArgument(
             'behavior_controller_prefix', default_value='',
             description='Run behavior_controller under a debugger, e.g. '
                         '"gdb -batch -ex run -ex bt --args"'
@@ -200,7 +256,8 @@ def generate_launch_description():
         # Perception: shared camera + person/face detection + overt attention
         _include('overt_attention', 'attention_system.launch.py',
                  launch_arguments={
-                     'launch_realsense': LaunchConfiguration('attention_realsense')}.items()),
+                     'launch_realsense': LaunchConfiguration('attention_realsense'),
+                     'age_gender': LaunchConfiguration('age_gender')}.items()),
 
         # Localization, only when no nav profile is nesting it already.
         # Owns map -> odom and publishes /localization/pose.
@@ -237,30 +294,7 @@ def generate_launch_description():
                      'environment_knowledge_base':
                          LaunchConfiguration('environment_knowledge_base')}.items()),
 
-        # Sequence configure -> activate for the custom lifecycle nodes above,
-        # in dependency order. bond_timeout is disabled because these nodes
-        # don't implement the bond protocol used by nav2's C++ lifecycle nodes.
-        # the localization nodes are plain rclcpp nodes, not lifecycle ones,
-        # so they are deliberately absent from this list.
-        Node(
-            package='nav2_lifecycle_manager',
-            executable='lifecycle_manager',
-            name='lifecycle_manager_dec_system',
-            output='screen',
-            parameters=[{
-                'autostart': True,
-                'bond_timeout': 0.0,
-                'node_names': [
-                    'person_detection',
-                    'face_detection',
-                    'overt_attention',
-                    'animate_behavior',
-                    'gesture_action_server',
-                    'speech_recognition',
-                    'text_to_speech',
-                    'conversation_manager',
-                    'behavior_controller',
-                ],
-            }],
-        ),
+        # Sequence configure -> activate for the lifecycle nodes above, in
+        # dependency order.
+        OpaqueFunction(function=_lifecycle_manager),
     ])

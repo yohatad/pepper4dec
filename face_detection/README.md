@@ -37,6 +37,7 @@ source install/setup.bash
 Place the required ONNX model files in `models/`:
 - `face_detection_goldYOLO.onnx` - face detector weights
 - `face_detection_sixdrepnet360.onnx` - head-pose estimator weights
+- `face_detection_mivolo_agegender.onnx` - age/gender estimator weights (only for `age_gender:=true`)
 
 ## 🔧 Configuration
 
@@ -53,7 +54,7 @@ the rest (timeouts, depth source) with comments:
 | `require_person_detection` | Run only with person detections; `false` = independently | `true` |
 | `verbose_mode` | Visualization and detailed logging | `false` |
 
-The `age_gender_detection` node reads `config/age_gender_detection_configuration.yaml`; its `verbose_mode` (default `false`) logs each new person, inference run and result.
+The `age_gender_detection` node reads `config/age_gender_detection_configuration.yaml` (see [Age and gender estimation](#age-and-gender-estimation)).
 
 ## 🚀 Running
 
@@ -66,7 +67,46 @@ ros2 launch face_detection face_detection.launch.py
 
 # Using ROS2 bag data (disable camera launch)
 ros2 launch face_detection face_detection.launch.py launch_camera:=false
+
+# With age and gender estimation (off by default)
+ros2 launch face_detection face_detection.launch.py age_gender:=true
 ```
+
+The full system takes the same option: `ros2 launch dec_launch dec_system.launch.py age_gender:=true`
+starts the node and adds it to the lifecycle manager's list.
+
+## Age and gender estimation
+
+`age_gender_detection` estimates the age and gender of a person who looks at Pepper (mutual gaze,
+within `max_depth_m`) with MiVOLO, from the face and body crops. It runs only with `age_gender:=true`,
+and reads the camera face_detection reads: the launch file sets its `image_topic` and
+`use_compressed` from face_detection's `camera` and `use_compressed`.
+
+The estimates are published and logged. behavior_controller uses them only through its
+`GetVisitorProfile` node (wording for children and older visitors, optionally a quieter voice for
+older ones, and "sir"/"madam" only with `gendered_address: true`; see its README). The log lets
+them be compared with what visitors report:
+
+- **`/face_detection/age_gender_results`** (`dec_interfaces/AgeGender`), after each estimate:
+  the person's ID (person_detection's), the median age and the more likely gender with its mean
+  probability over the person's last 5 estimates (`gender_confidence`, 0.5 = cannot tell), and the
+  number of estimates so far.
+- **`~/.ros/age_gender/age_gender_<start time>.csv`**, one line per estimate: time, person ID, depth,
+  this estimate's age and probability of male, and the smoothed age, gender and confidence. Numbers
+  only, no images. `estimate_log_directory: ""` turns it off.
+
+A person looking at Pepper is estimated every `min_estimate_interval_sec` (0.5 s) until 5 estimates
+are in, so behavior_controller has several within seconds, then every `re_estimate_interval_sec`
+(30 s). On the
+CSSR4Africa recordings the model's probability of male tops out at about 0.997, so confident
+estimates all show that value.
+
+| Parameter | Description | Value |
+|-----------|-------------|-------|
+| `max_depth_m` | Estimate only people closer than this (m) | `4.0` |
+| `re_estimate_interval_sec` | Time between estimates of a person once 5 are in (s) | `30.0` |
+| `estimate_log_directory` | Where the CSV goes; `""` = no log | `~/.ros/age_gender` |
+| `verbose_mode` | Log each new person, inference run and result | `false` |
 
 `ros2 run face_detection face_detection` runs the node without the launch
 file. Either way it starts unconfigured: run
@@ -157,7 +197,7 @@ colcon test --packages-select face_detection
 colcon test-result --verbose
 ```
 
-Runs unit tests for the age/gender smoothing (median age, confidence-weighted gender vote over a sliding window), and `test_cssr4africa_bags_launch.py`: the real node (RGB-only, without person_detection) is played the five CSSR4Africa face bags at the recorded 15 fps and must answer at least 80% of the frames and report faces, multiple faces and mutual gaze where the recordings show them. Fetch the bags first with `scripts/fetch_test_bags.sh` (from the repository root); the test skips without them or the models. At camera rate it needs the GPU ONNX Runtime (see the top-level README, Installation step 5).
+Runs unit tests for the age/gender smoothing (median age, mean gender probability over a sliding window), the estimate log, the `age_gender` launch option, and `test_cssr4africa_bags_launch.py`: the real node (RGB-only, without person_detection) is played the five CSSR4Africa face bags at the recorded 15 fps and must answer at least 80% of the frames and report faces, multiple faces and mutual gaze where the recordings show them. Fetch the bags first with `scripts/fetch_test_bags.sh` (from the repository root); the test skips without them or the models. At camera rate it needs the GPU ONNX Runtime (see the top-level README, Installation step 5).
 
 ## 💡 Support
 
