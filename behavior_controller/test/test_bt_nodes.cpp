@@ -32,8 +32,10 @@
 #include <chrono>
 #include <cmath>
 #include <cstdlib>
+#include <fstream>
 #include <memory>
 #include <string>
+#include <unordered_map>
 #include <utility>
 #include <vector>
 
@@ -78,6 +80,205 @@ void loadFixtureKnowledgeBase()
   ASSERT_TRUE(
     ConfigManager::instance().loadFromFile(std::string(kFixtureDir) + "/config_good.yaml"));
   ASSERT_TRUE(KnowledgeManager::instance().loadFromPackage(kFixtureDir));
+}
+
+
+//=============================================================================
+// Visitor adaptation: GetVisitorProfile, and TTS's {title} and volume
+//=============================================================================
+
+using AgeGender = dec_interfaces::msg::AgeGender;
+
+AgeGender estimate(
+  const std::string & id, float age, const std::string & gender, float confidence,
+  uint32_t count)
+{
+  AgeGender msg;
+  msg.person_label_id = id;
+  msg.age = age;
+  msg.gender = gender;
+  msg.gender_confidence = confidence;
+  msg.estimation_count = count;
+  return msg;
+}
+
+VisitorAdaptation titlesOn()
+{
+  VisitorAdaptation rules;
+  rules.genderedAddress = true;
+  return rules;
+}
+
+TEST(VisitorProfile, NoEstimateIsNeutral) {
+  const auto profile = behavior_controller::visitorProfile(
+    std::nullopt, titlesOn(), "sir", "madam");
+  EXPECT_EQ(profile.ageGroup, "");
+  EXPECT_EQ(profile.title, "");
+  EXPECT_DOUBLE_EQ(profile.volumeScale, 1.0);
+}
+
+// The bands the user chose: child under 13, older from 60.
+TEST(VisitorProfile, AgeGroupsAtTheirBounds) {
+  const VisitorAdaptation rules;
+  auto group = [&rules](float age) {
+      return behavior_controller::visitorProfile(
+        estimate("1", age, "male", 0.5f, 1), rules, "sir", "madam").ageGroup;
+    };
+  EXPECT_EQ(group(12.9f), "child");
+  EXPECT_EQ(group(13.0f), "adult");
+  EXPECT_EQ(group(59.9f), "adult");
+  EXPECT_EQ(group(60.0f), "older");
+}
+
+// Off by default (1.0); an older_volume_scale below 1 applies to older
+// visitors only.
+TEST(VisitorProfile, OlderVisitorIsSpokenToMoreQuietly) {
+  EXPECT_DOUBLE_EQ(
+    behavior_controller::visitorProfile(
+      estimate("1", 70.0f, "female", 0.6f, 1), VisitorAdaptation{}, "sir", "madam").volumeScale,
+    1.0);
+  VisitorAdaptation rules;
+  rules.olderVolumeScale = 0.8;
+  EXPECT_DOUBLE_EQ(
+    behavior_controller::visitorProfile(
+      estimate("1", 70.0f, "female", 0.6f, 1), rules, "sir", "madam").volumeScale,
+    rules.olderVolumeScale);
+  EXPECT_DOUBLE_EQ(
+    behavior_controller::visitorProfile(
+      estimate("1", 30.0f, "female", 0.6f, 1), rules, "sir", "madam").volumeScale, 1.0);
+}
+
+TEST(VisitorProfile, TitleOnlyWhenOnSureAndRepeated) {
+  auto title = [](const VisitorAdaptation & rules, const AgeGender & e) {
+      return behavior_controller::visitorProfile(e, rules, "sir", "madam").title;
+    };
+  EXPECT_EQ(title(titlesOn(), estimate("1", 30.0f, "male", 0.995f, 3)), "sir");
+  EXPECT_EQ(title(titlesOn(), estimate("1", 70.0f, "female", 0.99f, 5)), "madam");
+  // Off by default.
+  EXPECT_EQ(title(VisitorAdaptation{}, estimate("1", 30.0f, "male", 0.995f, 3)), "");
+  // Not sure enough, or not estimated often enough.
+  EXPECT_EQ(title(titlesOn(), estimate("1", 30.0f, "male", 0.98f, 5)), "");
+  EXPECT_EQ(title(titlesOn(), estimate("1", 30.0f, "male", 0.997f, 2)), "");
+  // Never for a child.
+  EXPECT_EQ(title(titlesOn(), estimate("1", 9.0f, "male", 0.997f, 5)), "");
+}
+
+TEST(FillTitle, InsertsOrLeavesOutTheTitle) {
+  using behavior_controller::fillTitle;
+  EXPECT_EQ(fillTitle("Hello {title}!", "madam"), "Hello madam!");
+  EXPECT_EQ(fillTitle("Hello {title}!", ""), "Hello!");
+  EXPECT_EQ(fillTitle("Hello {title}, and welcome!", ""), "Hello, and welcome!");
+  EXPECT_EQ(fillTitle("Thank you, {title}.", ""), "Thank you.");
+  EXPECT_EQ(fillTitle("Goodbye {title}", ""), "Goodbye");
+  EXPECT_EQ(fillTitle("{title} {title}", "sir"), "sir sir");
+  EXPECT_EQ(fillTitle("No placeholder here", "sir"), "No placeholder here");
+}
+
+TEST(PhraseForAgeGroup, UsesTheVariantWhenThereIsOne) {
+  const std::unordered_map<std::string, std::string> phrases{
+    {"welcome_speech", "Hello!"}, {"welcome_speech_child", "Hi there!"},
+    {"follow_me_speech", "Please follow me"}};
+  using behavior_controller::phraseForAgeGroup;
+  EXPECT_EQ(phraseForAgeGroup(phrases, "welcome_speech", "child"), "Hi there!");
+  EXPECT_EQ(phraseForAgeGroup(phrases, "welcome_speech", "older"), "Hello!");
+  EXPECT_EQ(phraseForAgeGroup(phrases, "welcome_speech", ""), "Hello!");
+  EXPECT_EQ(phraseForAgeGroup(phrases, "follow_me_speech", "child"), "Please follow me");
+}
+
+/// Points ConfigManager at a configuration with gendered_address @p on.
+void setGenderedAddress(bool on, double older_volume_scale = 1.0)
+{
+  const std::string config = ::testing::TempDir() + "behavior_controller_titles.yaml";
+  std::ofstream(config) << "gendered_address: " << (on ? "true" : "false") << "\n"
+                        << "older_volume_scale: " << older_volume_scale << "\n";
+  ASSERT_TRUE(ConfigManager::instance().loadFromFile(config));
+}
+
+// Nothing publishes estimates (age_gender:=false): no waiting, neutral
+// speech at the configured volume.
+TEST_F(BtRosTest, WithoutEstimatesPepperSpeaksNeutrally) {
+  auto tts = serveAction<TTS>(
+    "/text_to_speech", [](const TTS::Goal &) {return withMessage<TTS>(true, "spoken");});
+  auto tree = treeFromText(
+    R"(<Sequence>
+         <GetVisitorProfile timeout="5.0"/>
+         <TTS text="Hello {title}!"/>
+       </Sequence>)");
+  const auto start = std::chrono::steady_clock::now();
+  ASSERT_EQ(tickUntilDone(tree), NodeStatus::SUCCESS);
+  EXPECT_LT(std::chrono::steady_clock::now() - start, std::chrono::seconds(4));
+  ASSERT_EQ(tts->goals().size(), 1u);
+  EXPECT_EQ(tts->goals()[0].text, "Hello!");
+  EXPECT_FLOAT_EQ(tts->goals()[0].volume_scale, 1.0f);
+  EXPECT_EQ(tree.rootBlackboard()->get<std::string>("visitor_age_group"), "");
+}
+
+// The visitor is the face holding Pepper's gaze; an older woman, estimated
+// surely three times, with titles on and older_volume_scale 0.8: "madam",
+// and quieter.
+TEST_F(BtRosTest, EstimatedVisitorGetsTitleAndVolume) {
+  setGenderedAddress(true, 0.8);
+  auto tts = serveAction<TTS>(
+    "/text_to_speech", [](const TTS::Goal &) {return withMessage<TTS>(true, "spoken");});
+  // face_1 holds the gaze; face_0, nearer in the list, does not.
+  publishEvery<FaceDetection>(
+    "/face_detection/data", milliseconds(50), []() {return bt_test::faces({false, true});});
+  publishEvery<AgeGender>(
+    "/face_detection/age_gender_results", milliseconds(50), [n = 0]() mutable {
+      ++n;
+      return n % 2 ? estimate("face_0", 30.0f, "male", 0.997f, 5) :
+      estimate("face_1", 71.0f, "female", 0.995f, 3);
+    });
+  auto tree = treeFromText(
+    R"(<Sequence>
+         <GetVisitorProfile timeout="5.0"/>
+         <TTS text="Hello {title}!"/>
+       </Sequence>)");
+  ASSERT_EQ(tickUntilDone(tree), NodeStatus::SUCCESS);
+  setGenderedAddress(false);
+  ASSERT_EQ(tts->goals().size(), 1u);
+  EXPECT_EQ(tts->goals()[0].text, "Hello madam!");
+  EXPECT_FLOAT_EQ(tts->goals()[0].volume_scale, 0.8f);
+  EXPECT_EQ(tree.rootBlackboard()->get<std::string>("visitor_age_group"), "older");
+}
+
+// Titles off (the default): the same visitor is addressed neutrally.
+TEST_F(BtRosTest, TitlesOffKeepsTheAddressNeutral) {
+  auto tts = serveAction<TTS>(
+    "/text_to_speech", [](const TTS::Goal &) {return withMessage<TTS>(true, "spoken");});
+  publishEvery<FaceDetection>(
+    "/face_detection/data", milliseconds(50), []() {return bt_test::faces({true});});
+  publishEvery<AgeGender>(
+    "/face_detection/age_gender_results", milliseconds(50), []() {
+      return estimate("face_0", 35.0f, "male", 0.997f, 5);
+    });
+  auto tree = treeFromText(
+    R"(<Sequence>
+         <GetVisitorProfile timeout="5.0"/>
+         <TTS text="Goodbye {title}"/>
+       </Sequence>)");
+  ASSERT_EQ(tickUntilDone(tree), NodeStatus::SUCCESS);
+  ASSERT_EQ(tts->goals().size(), 1u);
+  EXPECT_EQ(tts->goals()[0].text, "Goodbye");
+  EXPECT_FLOAT_EQ(tts->goals()[0].volume_scale, 1.0f);
+  EXPECT_EQ(tree.rootBlackboard()->get<std::string>("visitor_age_group"), "adult");
+}
+
+// An estimator that never reaches the visitor: GetVisitorProfile gives up at
+// its timeout and the tour goes on, neutrally.
+TEST_F(BtRosTest, GetVisitorProfileGivesUpAtItsTimeout) {
+  publishEvery<FaceDetection>(
+    "/face_detection/data", milliseconds(50), []() {return bt_test::faces({true});});
+  publishEvery<AgeGender>(
+    "/face_detection/age_gender_results", milliseconds(50), []() {
+      return estimate("someone_else", 35.0f, "male", 0.997f, 5);
+    });
+  auto tree = treeFromText(R"(<GetVisitorProfile timeout="0.5"/>)");
+  const auto start = std::chrono::steady_clock::now();
+  ASSERT_EQ(tickUntilDone(tree), NodeStatus::SUCCESS);
+  EXPECT_GE(std::chrono::steady_clock::now() - start, milliseconds(450));
+  EXPECT_EQ(tree.rootBlackboard()->get<std::string>("visitor_title"), "");
+  EXPECT_EQ(tree.rootBlackboard()->get<std::string>("visitor_age_group"), "");
 }
 
 }  // namespace

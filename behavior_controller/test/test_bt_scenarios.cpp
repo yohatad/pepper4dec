@@ -196,10 +196,12 @@ const char * const kTourPhraseKeys[] = {
   "exhibit_unreachable_speech", "tour_failed_speech", "maybe_another_time_speech",
   "brief_goodbye_speech"};
 
-/// "say <phrase>" for the culture knowledge base phrase @p id.
+/// "say <phrase>" for the culture knowledge base phrase @p id, as said to a
+/// visitor without an age/gender estimate: no title, no age variant.
 std::string say(const std::string & id)
 {
-  return "say " + KnowledgeManager::instance().getUtilityPhrase(id);
+  return "say " + behavior_controller::fillTitle(
+    KnowledgeManager::instance().getUtilityPhrase(id), "");
 }
 
 /// "say" the tour question: the environment knowledge base's query_tour_speech.

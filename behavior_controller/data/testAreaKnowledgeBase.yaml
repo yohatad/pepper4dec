@@ -31,8 +31,12 @@ idle_animation: false
 # stop introduces the place, so the welcome stays short where it does.
 utility_phrases:
   english:
-    welcome_speech: "Hello! Welcome to the Robotics and AI Lab! I'm Pepper, your friendly robot tour guide."
+    welcome_speech: "Hello {title}! Welcome to the Robotics and AI Lab! I'm Pepper, your friendly robot tour guide."
+    welcome_speech_child: "Hi there! Welcome to the Robotics and AI Lab! I'm Pepper, a robot."
+    welcome_speech_older: "Hello {title}, you are most welcome to the Robotics and AI Lab! I'm Pepper, your robot tour guide."
     query_tour_speech: "Would you like me to guide you through the Robotics and AI Lab?"
+    query_tour_speech_child: "Would you like me to show you the robots in our lab?"
+    query_tour_speech_older: "May I guide you through the Robotics and AI Lab?"
 
 locations:
   1:

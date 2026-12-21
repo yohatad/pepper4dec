@@ -94,6 +94,11 @@
       <Action ID="StopAnimateBehavior" _skipIf="!idle_animation"/>
       <Action ID="Gesture" gesture_type="iconic" gesture_name="welcome" gesture_duration="0"/>
 
+      <!-- The visitor's estimated age group, title and volume, for this and
+           every later phrase (configuration: gendered_address, age groups).
+           Waits at most 2 s, not at all with age_gender:=false. -->
+      <Action ID="GetVisitorProfile" timeout="2.0"/>
+
       <!-- Welcome speech -->
       <Action ID="TTS" text="{welcome_speech}"/>
 
@@ -103,6 +108,9 @@
         <Action ID="IsMutualGazeDiscovered" timeout="10.0"/>
         <Action ID="LogEvent" level="warn" message="Mutual gaze not established, continuing"/>
       </Fallback>
+
+      <!-- Again, now that eye contact gave the estimator more frames -->
+      <Action ID="GetVisitorProfile" timeout="2.0"/>
 
       <!-- Query for tour -->
       <Action ID="TTS" text="{query_tour_speech}"/>
@@ -383,6 +391,8 @@
 
     <Action ID="TTS">
       <input_port name="text" default="">Text to speak (text_to_speech: any engine, with co-speech gestures)</input_port>
+      <input_port name="title" default="{visitor_title}">Said where the text has {title}; empty leaves it out</input_port>
+      <input_port name="volume_scale" default="{visitor_volume_scale}">Volume relative to the configured one</input_port>
       <output_port name="status">Feedback: queuing | speaking</output_port>
       <output_port name="message">Result message from the TTS server</output_port>
     </Action>
@@ -454,6 +464,10 @@
     <Action ID="IsMutualGazeDiscovered">
       <input_port name="timeout"      default="10.0">Overall timeout in seconds</input_port>
       <input_port name="min_duration" default="0.5">Seconds of continuous gaze required to succeed</input_port>
+    </Action>
+
+    <Action ID="GetVisitorProfile">
+      <input_port name="timeout" default="2.0">Seconds to wait for the visitor's estimate; sets {visitor_age_group}, {visitor_title}, {visitor_volume_scale} and the phrases' age variants</input_port>
     </Action>
 
     <Action ID="IsVisitorResponseYes">

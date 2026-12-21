@@ -50,6 +50,17 @@ bool ConfigManager::loadFromFile(const std::string & configPath)
       "labEnvironmentKnowledgeBase.yaml");
     verbose = config["verbose_mode"].as<bool>(false);
     visitorCooldown = config["visitor_cooldown"].as<double>(15.0);
+    VisitorAdaptation defaults;
+    visitorAdaptation.genderedAddress =
+      config["gendered_address"].as<bool>(defaults.genderedAddress);
+    visitorAdaptation.titleMinConfidence =
+      config["title_min_confidence"].as<double>(defaults.titleMinConfidence);
+    visitorAdaptation.titleMinEstimates =
+      config["title_min_estimates"].as<int>(defaults.titleMinEstimates);
+    visitorAdaptation.childMaxAge = config["child_max_age"].as<double>(defaults.childMaxAge);
+    visitorAdaptation.olderMinAge = config["older_min_age"].as<double>(defaults.olderMinAge);
+    visitorAdaptation.olderVolumeScale =
+      config["older_volume_scale"].as<double>(defaults.olderVolumeScale);
 
     if (verbose) {
       RCLCPP_INFO(
@@ -72,6 +83,13 @@ void ConfigManager::loadFromParameters(rclcpp_lifecycle::LifecycleNode & node)
   environmentKnowledgeBasePath = node.get_parameter("environment_knowledge_base").as_string();
   verbose = node.get_parameter("verbose_mode").as_bool();
   visitorCooldown = node.get_parameter("visitor_cooldown").as_double();
+  visitorAdaptation.genderedAddress = node.get_parameter("gendered_address").as_bool();
+  visitorAdaptation.titleMinConfidence = node.get_parameter("title_min_confidence").as_double();
+  visitorAdaptation.titleMinEstimates =
+    static_cast<int>(node.get_parameter("title_min_estimates").as_int());
+  visitorAdaptation.childMaxAge = node.get_parameter("child_max_age").as_double();
+  visitorAdaptation.olderMinAge = node.get_parameter("older_min_age").as_double();
+  visitorAdaptation.olderVolumeScale = node.get_parameter("older_volume_scale").as_double();
 }
 
 std::string ConfigManager::getScenarioSpecification()           const
@@ -99,7 +117,18 @@ double ConfigManager::getVisitorCooldown()                      const
 void KnowledgeManager::readUtilityPhrases(const YAML::Node & knowledgeBase)
 {
   if (knowledgeBase["utility_phrases"] && knowledgeBase["utility_phrases"]["english"]) {
-    for (const auto & phraseNode : knowledgeBase["utility_phrases"]["english"]) {
+    const auto & phrases = knowledgeBase["utility_phrases"]["english"];
+    // An environment's welcome replaces the culture's default; a child
+    // variant of the default would then greet children with the wrong text.
+    for (const auto & phraseNode : phrases) {
+      const std::string id = phraseNode.first.as<std::string>();
+      for (const char * group : {"_child", "_adult", "_older"}) {
+        if (!phrases[id + group]) {
+          utilityPhrases.erase(id + group);
+        }
+      }
+    }
+    for (const auto & phraseNode : phrases) {
       utilityPhrases[phraseNode.first.as<std::string>()] = phraseNode.second.as<std::string>();
     }
   }

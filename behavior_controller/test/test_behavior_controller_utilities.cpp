@@ -20,6 +20,7 @@
 
 #include <gtest/gtest.h>
 
+#include <filesystem>
 #include <fstream>
 
 #include <string>
@@ -242,6 +243,67 @@ TEST(Singletons, EnvironmentPhrasesReplaceTheCultureDefaults) {
   EXPECT_NE(
     km.getUtilityPhrase("query_tour_speech").find("Digital Experience Center"),
     std::string::npos);
-  EXPECT_EQ(km.getUtilityPhrase("welcome_speech"), "Hello, and welcome!");
+  EXPECT_EQ(km.getUtilityPhrase("welcome_speech"), "Hello {title}, and welcome!");
   EXPECT_EQ(km.getUtilityPhrase("follow_me_speech"), culture_default);  // not overridden
+}
+
+// A phrase an environment replaces loses the culture's age variants of it:
+// they would greet a child with the culture's text, not the place's.
+TEST(KnowledgeManager, ReplacedPhraseDropsItsVariants) {
+  const std::string package = ::testing::TempDir() + "behavior_controller_variants";
+  std::filesystem::create_directories(package + "/data");
+  std::ofstream(package + "/data/culture.yaml") <<
+    "utility_phrases:\n"
+    "  english:\n"
+    "    welcome_speech: \"Hello!\"\n"
+    "    welcome_speech_child: \"Hi!\"\n"
+    "    follow_me_speech: \"Please follow me\"\n"
+    "    follow_me_speech_child: \"Come with me!\"\n";
+  {
+    std::ifstream fixture(std::string(kFixtureDir) + "/data/testEnvKB.yaml");
+    std::ofstream env(package + "/data/env.yaml");
+    env << fixture.rdbuf() << "\nutility_phrases:\n  english:\n"
+      "    welcome_speech: \"Welcome to the test lab!\"\n";
+  }
+  const std::string config = ::testing::TempDir() + "behavior_controller_variants.yaml";
+  std::ofstream(config) <<
+    "culture_knowledge_base: \"culture.yaml\"\n"
+    "environment_knowledge_base: \"env.yaml\"\n";
+  ASSERT_TRUE(ConfigManager::instance().loadFromFile(config));
+  auto & km = KnowledgeManager::instance();
+  ASSERT_TRUE(km.loadFromPackage(package));
+
+  const auto & phrases = km.getUtilityPhrases();
+  EXPECT_EQ(phrases.at("welcome_speech"), "Welcome to the test lab!");
+  EXPECT_EQ(phrases.count("welcome_speech_child"), 0u);
+  EXPECT_EQ(phrases.at("follow_me_speech_child"), "Come with me!");
+  std::filesystem::remove_all(package);
+}
+
+TEST(ConfigManager, VisitorAdaptationDefaultsAndOverrides) {
+  const std::string config = ::testing::TempDir() + "behavior_controller_adaptation.yaml";
+  std::ofstream(config) << "verbose_mode: false\n";
+  ASSERT_TRUE(ConfigManager::instance().loadFromFile(config));
+  const VisitorAdaptation defaults;
+  const auto & loaded = ConfigManager::instance().getVisitorAdaptation();
+  EXPECT_FALSE(loaded.genderedAddress);
+  EXPECT_DOUBLE_EQ(loaded.titleMinConfidence, 0.99);
+  EXPECT_EQ(loaded.titleMinEstimates, 3);
+  EXPECT_DOUBLE_EQ(loaded.childMaxAge, 13.0);
+  EXPECT_DOUBLE_EQ(loaded.olderMinAge, 60.0);
+  EXPECT_DOUBLE_EQ(loaded.olderVolumeScale, defaults.olderVolumeScale);
+
+  std::ofstream(config) <<
+    "gendered_address: true\ntitle_min_confidence: 0.95\ntitle_min_estimates: 2\n"
+    "child_max_age: 18.0\nolder_min_age: 65.0\nolder_volume_scale: 0.7\n";
+  ASSERT_TRUE(ConfigManager::instance().loadFromFile(config));
+  const auto & set = ConfigManager::instance().getVisitorAdaptation();
+  EXPECT_TRUE(set.genderedAddress);
+  EXPECT_DOUBLE_EQ(set.titleMinConfidence, 0.95);
+  EXPECT_EQ(set.titleMinEstimates, 2);
+  EXPECT_DOUBLE_EQ(set.childMaxAge, 18.0);
+  EXPECT_DOUBLE_EQ(set.olderMinAge, 65.0);
+  EXPECT_DOUBLE_EQ(set.olderVolumeScale, 0.7);
+  std::ofstream(config) << "verbose_mode: false\n";
+  ASSERT_TRUE(ConfigManager::instance().loadFromFile(config));
 }

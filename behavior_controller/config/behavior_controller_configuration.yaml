@@ -29,6 +29,32 @@ behavior_controller:
     visitor_cooldown: 15.0
 
     # =========================================================================
+    # Visitor Adaptation (age and gender, from face_detection's
+    # age_gender_detection: dec_system.launch.py age_gender:=true)
+    # =========================================================================
+    # The estimates are not calibrated against what visitors report. Without
+    # them (age_gender:=false), or when unsure, Pepper's speech is neutral and
+    # for adults.
+
+    # Say "sir" or "madam" (the culture knowledge base's title_male and
+    # title_female) where a phrase has {title}. Only for a visitor estimated
+    # at least title_min_estimates times at a mean probability of at least
+    # title_min_confidence, and never for a child.
+    gendered_address: false
+    title_min_confidence: 0.99
+    title_min_estimates: 3
+
+    # Age groups, in years: child below child_max_age, older from
+    # older_min_age, adult between. A phrase P with a variant P_child or
+    # P_older in the knowledge base is said in that variant.
+    child_max_age: 13.0
+    older_min_age: 60.0
+
+    # Speech volume for an older visitor, relative to the configured volume
+    # (at most 1.0). 1.0: the same as for everyone else.
+    older_volume_scale: 1.0
+
+    # =========================================================================
     # Knowledge Base Settings
     # =========================================================================
     # Filenames are resolved relative to the package's data/ directory.

@@ -17,6 +17,8 @@
  * within the DEC project.
  */
 
+#include <limits>
+
 #include "behavior_controller/behavior_controller_interface.h"
 
 #include <behaviortree_ros2/bt_service_node.hpp>
@@ -807,6 +809,12 @@ BT::PortsList TTSNode::providedPorts()
   return {
     BT::InputPort<std::string>("action_name", "/text_to_speech", "TTS action server name"),
     BT::InputPort<std::string>("text", "", "Text to synthesise and speak"),
+    BT::InputPort<std::string>(
+      "title", "{visitor_title}",
+      "Said where the text has {title}; empty leaves it out (GetVisitorProfile)"),
+    BT::InputPort<double>(
+      "volume_scale", "{visitor_volume_scale}",
+      "Volume relative to the configured one, 0 < scale <= 1 (GetVisitorProfile)"),
     BT::OutputPort<std::string>("status", "Feedback: queuing | speaking"),
     BT::OutputPort<std::string>("message", "Result message from TTS server"),
   };
@@ -823,12 +831,16 @@ bool TTSNode::setGoal(Goal & goal)
     return false;
   }
 
-  goal.text = text.value();
+  // Without a GetVisitorProfile (or its blackboard entries): no title, the
+  // configured volume.
+  goal.text = behavior_controller::fillTitle(
+    text.value(), getInput<std::string>("title").value_or(""));
+  goal.volume_scale = static_cast<float>(getInput<double>("volume_scale").value_or(1.0));
 
   if (ConfigManager::instance().isVerbose()) {
     RCLCPP_INFO(
       rclcpp::get_logger("behavior_controller"),
-      "[TTSNode] Goal → text=\"%s\"", goal.text.c_str());
+      "[TTSNode] Goal → text=\"%s\" volume_scale=%.2f", goal.text.c_str(), goal.volume_scale);
   }
   return true;
 }
@@ -1373,6 +1385,145 @@ void IsMutualGazeDiscovered::onHalted()
 }
 
 //=============================================================================
+// GetVisitorProfile
+// Topics: /face_detection/data (dec_interfaces::msg::FaceDetection)
+//         /face_detection/age_gender_results (dec_interfaces::msg::AgeGender)
+//
+// Sets {visitor_age_group}, {visitor_title} and {visitor_volume_scale} and
+// the utility phrases' age variants on the root blackboard. Always SUCCESS.
+//=============================================================================
+
+namespace
+{
+const char kAgeGenderTopic[] = "/face_detection/age_gender_results";
+}  // namespace
+
+GetVisitorProfile::GetVisitorProfile(
+  const std::string & name,
+  const BT::NodeConfig & config,
+  std::shared_ptr<rclcpp::Node> node)
+: BT::StatefulActionNode(name, config), node_(node)
+{
+  faceSub_ = node_->create_subscription<dec_interfaces::msg::FaceDetection>(
+    "/face_detection/data", 10,
+    [this](const dec_interfaces::msg::FaceDetection::SharedPtr msg) {
+      std::lock_guard<std::mutex> lock(mutex_);
+      latestFaces_ = msg;
+    });
+  estimateSub_ = node_->create_subscription<dec_interfaces::msg::AgeGender>(
+    kAgeGenderTopic, 10,
+    [this](const dec_interfaces::msg::AgeGender::SharedPtr msg) {
+      std::lock_guard<std::mutex> lock(mutex_);
+      estimates_[msg->person_label_id] = *msg;
+    });
+}
+
+BT::PortsList GetVisitorProfile::providedPorts()
+{
+  return {
+    BT::InputPort<double>(
+      "timeout", 2.0, "Seconds to wait for the visitor's estimate before going on without"),
+  };
+}
+
+BT::NodeStatus GetVisitorProfile::onStart()
+{
+  const double timeout = getInput<double>("timeout").value_or(2.0);
+  deadline_ = node_->now() + rclcpp::Duration::from_seconds(timeout);
+  // Nothing estimates (age_gender:=false): no waiting.
+  if (node_->count_publishers(kAgeGenderTopic) == 0) {
+    return finish();
+  }
+  return onRunning();
+}
+
+BT::NodeStatus GetVisitorProfile::onRunning()
+{
+  const auto & rules = ConfigManager::instance().getVisitorAdaptation();
+  const uint32_t needed = rules.genderedAddress ?
+    static_cast<uint32_t>(std::max(1, rules.titleMinEstimates)) : 1u;
+  const auto estimate = visitorEstimate();
+  if ((estimate && estimate->estimation_count >= needed) || node_->now() > deadline_) {
+    return finish();
+  }
+  return BT::NodeStatus::RUNNING;
+}
+
+std::optional<dec_interfaces::msg::AgeGender> GetVisitorProfile::visitorEstimate()
+{
+  std::lock_guard<std::mutex> lock(mutex_);
+  if (!latestFaces_) {
+    return std::nullopt;
+  }
+  const auto & faces = *latestFaces_;
+  // Nearest by depth; without depth (Pepper's camera) the widest face box.
+  auto distance = [&faces](size_t i) {
+      const double depth = i < faces.centroids.size() ? faces.centroids[i].z : 0.0;
+      if (depth > 0.0) {
+        return depth;
+      }
+      const double width = i < faces.width.size() ? faces.width[i] : 0.0;
+      return width > 0.0 ? 1000.0 / width : std::numeric_limits<double>::max();
+    };
+  std::optional<size_t> best;
+  bool bestGaze = false;
+  for (size_t i = 0; i < faces.face_label_id.size(); ++i) {
+    const bool gaze = i < faces.mutual_gaze.size() && faces.mutual_gaze[i];
+    if (!best || (gaze && !bestGaze) || (gaze == bestGaze && distance(i) < distance(*best))) {
+      best = i;
+      bestGaze = gaze;
+    }
+  }
+  if (!best) {
+    return std::nullopt;
+  }
+  auto it = estimates_.find(faces.face_label_id[*best]);
+  if (it == estimates_.end()) {
+    return std::nullopt;
+  }
+  return it->second;
+}
+
+BT::NodeStatus GetVisitorProfile::finish()
+{
+  const auto estimate = visitorEstimate();
+  std::unordered_map<std::string, std::string> phrases;
+  try {
+    phrases = KnowledgeManager::instance().getUtilityPhrases();
+  } catch (const std::exception &) {
+    // No knowledge base (unit tests): no titles, no variants.
+  }
+  // The culture knowledge base's titles; English ones if it has none.
+  auto phrase = [&phrases](const std::string & id, const std::string & fallback) {
+      auto it = phrases.find(id);
+      return it != phrases.end() && !it->second.empty() ? it->second : fallback;
+    };
+  const auto profile = behavior_controller::visitorProfile(
+    estimate, ConfigManager::instance().getVisitorAdaptation(), phrase("title_male", "sir"),
+    phrase("title_female", "madam"));
+
+  auto root = config().blackboard->rootBlackboard();
+  root->set<std::string>("visitor_age_group", profile.ageGroup);
+  root->set<std::string>("visitor_title", profile.title);
+  root->set<double>("visitor_volume_scale", profile.volumeScale);
+  for (const auto & [id, text] : phrases) {
+    const bool variant = std::regex_search(id, std::regex("_(child|adult|older)$"));
+    if (!variant) {
+      root->set<std::string>(
+        id, behavior_controller::phraseForAgeGroup(phrases, id, profile.ageGroup));
+    }
+  }
+
+  RCLCPP_INFO(
+    rclcpp::get_logger("behavior_controller"),
+    "[GetVisitorProfile] %s: age group '%s', title '%s', volume %.2f",
+    estimate ? ("person " + estimate->person_label_id + ", " +
+    std::to_string(estimate->estimation_count) + " estimate(s)").c_str() : "no estimate",
+    profile.ageGroup.c_str(), profile.title.c_str(), profile.volumeScale);
+  return BT::NodeStatus::SUCCESS;
+}
+
+//=============================================================================
 // GetVisitorResponse
 // Topic: /speech_event/text  (std_msgs::msg::String)
 //
@@ -1894,6 +2045,76 @@ std::string plainVisitorAnswer(const std::string & utterance)
   }
   return yes ? "yes" : "no";
 }
+
+VisitorProfile visitorProfile(
+  const std::optional<dec_interfaces::msg::AgeGender> & estimate,
+  const VisitorAdaptation & rules, const std::string & titleMale,
+  const std::string & titleFemale)
+{
+  VisitorProfile profile;
+  if (!estimate || estimate->estimation_count == 0) {
+    return profile;
+  }
+  if (estimate->age < rules.childMaxAge) {
+    profile.ageGroup = "child";
+  } else if (estimate->age >= rules.olderMinAge) {
+    profile.ageGroup = "older";
+  } else {
+    profile.ageGroup = "adult";
+  }
+  if (profile.ageGroup == "older") {
+    profile.volumeScale = rules.olderVolumeScale;
+  }
+  const bool sure = estimate->estimation_count >=
+    static_cast<uint32_t>(std::max(1, rules.titleMinEstimates)) &&
+    estimate->gender_confidence >= rules.titleMinConfidence;
+  if (rules.genderedAddress && profile.ageGroup != "child" && sure) {
+    if (estimate->gender == "male") {
+      profile.title = titleMale;
+    } else if (estimate->gender == "female") {
+      profile.title = titleFemale;
+    }
+  }
+  return profile;
+}
+
+std::string fillTitle(const std::string & text, const std::string & title)
+{
+  static const std::string kPlaceholder = "{title}";
+  std::string out = text;
+  for (size_t at = out.find(kPlaceholder); at != std::string::npos;
+    at = out.find(kPlaceholder, at))
+  {
+    if (!title.empty()) {
+      out.replace(at, kPlaceholder.size(), title);
+      at += title.size();
+      continue;
+    }
+    size_t start = at;
+    if (start >= 2 && out.compare(start - 2, 2, ", ") == 0) {
+      start -= 2;
+    } else if (start >= 1 && out[start - 1] == ' ') {
+      start -= 1;
+    }
+    out.erase(start, at + kPlaceholder.size() - start);
+    at = start;
+  }
+  return out;
+}
+
+std::string phraseForAgeGroup(
+  const std::unordered_map<std::string, std::string> & phrases, const std::string & phraseId,
+  const std::string & ageGroup)
+{
+  if (!ageGroup.empty()) {
+    auto variant = phrases.find(phraseId + "_" + ageGroup);
+    if (variant != phrases.end()) {
+      return variant->second;
+    }
+  }
+  auto it = phrases.find(phraseId);
+  return it != phrases.end() ? it->second : std::string();
+}
 }  // namespace behavior_controller
 
 bool IsVisitorResponseYes::setGoal(Goal & goal)
@@ -2055,6 +2276,12 @@ void registerNodes(BT::BehaviorTreeFactory & factory, const BT::RosNodeParams & 
       return std::make_unique<IsMutualGazeDiscovered>(name, config, node_handle);
     });
 
+  factory.registerBuilder<GetVisitorProfile>(
+    "GetVisitorProfile",
+    [node_handle](const std::string & name, const BT::NodeConfig & config) {
+      return std::make_unique<GetVisitorProfile>(name, config, node_handle);
+    });
+
   factory.registerBuilder<GetVisitorResponse>(
     "GetVisitorResponse",
     [node_handle](const std::string & name, const BT::NodeConfig & config) {
@@ -2080,6 +2307,10 @@ BT::Blackboard::Ptr createRootBlackboard()
   const double cooldown = std::max(0.0, ConfigManager::instance().getVisitorCooldown());
   blackboard->set<unsigned>(
     "visitor_cooldown_msec", static_cast<unsigned>(std::lround(cooldown * 1000.0)));
+  // No visitor yet: neutral speech at the configured volume (GetVisitorProfile).
+  blackboard->set<std::string>("visitor_age_group", "");
+  blackboard->set<std::string>("visitor_title", "");
+  blackboard->set<double>("visitor_volume_scale", 1.0);
   return blackboard;
 }
 

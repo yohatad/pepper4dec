@@ -83,7 +83,11 @@ utility_phrases:
     maybe_another_time_speech: "Maybe another time"
     # Defaults: an environment knowledge base's own utility_phrases replace
     # these (its welcome and tour question name the place).
-    welcome_speech: "Hello! I'm Pepper, your friendly robot tour guide."
+    # {title} is the visitor's title, or nothing (behavior_controller's
+    # gendered_address; GetVisitorProfile). A phrase P can have variants
+    # P_child and P_older, said to a visitor estimated in that age group;
+    # a knowledge base that replaces P drops the variants read before it.
+    welcome_speech: "Hello {title}! I'm Pepper, your friendly robot tour guide."
     query_tour_speech: "Would you like me to give you a tour?"
     # When the answer to the tour question was neither yes nor no
     repeat_question_speech: "Sorry, I did not catch that. Would you like a tour? Please say yes or no."
@@ -93,4 +97,7 @@ utility_phrases:
     # When the tour cannot go on at all
     tour_failed_speech: "Sorry, I cannot continue the tour right now."
     # After a declined or failed tour (a completed tour says goodbye at its last stop)
-    brief_goodbye_speech: "Goodbye"
+    brief_goodbye_speech: "Goodbye {title}"
+    # The titles {title} becomes, only with gendered_address on
+    title_male: "sir"
+    title_female: "madam"

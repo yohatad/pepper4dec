@@ -55,6 +55,30 @@ Managed via `config/behavior_controller_configuration.yaml`:
 | `visitor_cooldown` | Seconds the tours wait after a goodbye before looking for the next visitor (0: at once) | `15.0` |
 | `verbose_mode` | Print per-tick action goals, feedback, and results | `true` |
 | `tree_monitor_enabled` | Publish the tree and its node statuses for the live viewer (`bt_viewer`) | `true` |
+| `gendered_address` | Say "sir"/"madam" where a phrase has `{title}` (see below) | `false` |
+| `title_min_confidence`, `title_min_estimates` | How sure, and how often estimated, a visitor must be for a title | `0.99`, `3` |
+| `child_max_age`, `older_min_age` | Age groups in years: child below, older from | `13.0`, `60.0` |
+| `older_volume_scale` | Speech volume for an older visitor, relative to the configured one (at most 1.0) | `1.0` |
+
+### Adapting to the visitor's age and gender
+
+With `age_gender:=true` (dec_system.launch.py), face_detection estimates the age and gender of a
+visitor who looks at Pepper. The tours' `GetVisitorProfile` node, before the welcome and again
+before the tour question, waits up to 2 s for the visitor's estimate and then sets:
+
+- the **age group** (`child`, `adult`, `older`; empty without an estimate): every utility phrase
+  `P` that has a variant `P_child` or `P_older` in the knowledge base is said in that variant
+  (the welcome and the tour question have them);
+- the **volume**: `older_volume_scale` for an older visitor (1.0 by default, so unchanged), the
+  configured volume otherwise;
+- the **title**: where a phrase has `{title}`, the culture knowledge base's `title_male` or
+  `title_female` ("sir", "madam"), only with `gendered_address: true`, for an adult or older
+  visitor estimated at least `title_min_estimates` times at a mean probability of at least
+  `title_min_confidence`. Otherwise `{title}` is left out ("Hello {title}!" is said "Hello!").
+
+The estimates have not been checked against what visitors report (face_detection logs them to
+`~/.ros/age_gender/` for that). Without them (`age_gender:=false`, the default) Pepper's speech is
+neutral, for adults, at the configured volume.
 
 ## 🚀 Running
 

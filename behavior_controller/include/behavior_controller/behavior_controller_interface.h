@@ -62,6 +62,7 @@
 #include <behaviortree_ros2/plugins.hpp>
 // Custom message/service/action includes from dec_interfaces package
 // Messages
+#include "dec_interfaces/msg/age_gender.hpp"
 #include "dec_interfaces/msg/face_detection.hpp"
 // naoqi_bridge_msgs actions
 #include "naoqi_bridge_msgs/action/speech_with_feedback.hpp"
@@ -125,6 +126,30 @@ struct TourSpec
 //=============================================================================
 
 /**
+ * @brief How Pepper adapts its speech to a visitor's estimated age and gender
+ *        (face_detection's age_gender_detection; see GetVisitorProfile).
+ *
+ * The estimates are not calibrated against what visitors report, so a title
+ * ("sir", "madam") is used only when gendered_address is on and the estimate
+ * is both confident and repeated; otherwise Pepper's wording is neutral.
+ */
+struct VisitorAdaptation
+{
+  /// Say "sir" / "madam" (the culture knowledge base's title_male/female).
+  bool genderedAddress = false;
+  /// Mean probability of the gender over the person's last estimates.
+  double titleMinConfidence = 0.99;
+  /// Estimates of the person needed before a title is used.
+  int titleMinEstimates = 3;
+  /// Younger than this (years): child.
+  double childMaxAge = 13.0;
+  /// This age (years) or older: older.
+  double olderMinAge = 60.0;
+  /// Speech volume for an older visitor, relative to the configured one.
+  double olderVolumeScale = 1.0;
+};
+
+/**
  * @class ConfigManager
  * @brief Configuration Manager
  */
@@ -148,6 +173,8 @@ public:
   std::string getEnvironmentKnowledgeBasePath() const;
   /// Seconds a tour waits after its goodbye before looking for the next visitor.
   double getVisitorCooldown() const;
+  /// Age and gender adaptation of Pepper's speech.
+  const VisitorAdaptation & getVisitorAdaptation() const {return visitorAdaptation;}
 
 private:
   ConfigManager() = default;
@@ -156,6 +183,7 @@ private:
   std::string cultureKnowledgeBasePath = "cultureKnowledgeBase.yaml";
   std::string environmentKnowledgeBasePath = "labEnvironmentKnowledgeBase.yaml";
   double visitorCooldown = 15.0;
+  VisitorAdaptation visitorAdaptation;
 
   // Non-copyable
   ConfigManager(const ConfigManager &) = delete;
@@ -190,6 +218,8 @@ public:
 private:
   KnowledgeManager() = default;
   /// Adds a knowledge base's utility_phrases, replacing phrases already read.
+  /// A replaced phrase loses the age variants (_child, _older) read with it:
+  /// they belong to the text that is gone.
   void readUtilityPhrases(const YAML::Node & knowledgeBase);
 
   std::unordered_map<std::string, std::string> utilityPhrases;
@@ -676,6 +706,50 @@ private:
 };
 
 /**
+ * @class GetVisitorProfile
+ * @brief Adapts Pepper's speech to the visitor's estimated age and gender.
+ *
+ * The visitor is the nearest face with mutual gaze on /face_detection/data
+ * (else the nearest face); its estimate comes from
+ * /face_detection/age_gender_results. Waits up to "timeout" seconds for an
+ * estimate (one, or titleMinEstimates when gendered_address is on), and not
+ * at all when nothing publishes estimates (age_gender:=false). Then, on the
+ * root blackboard:
+ *   {visitor_age_group}    "child", "adult", "older", or "" (no estimate)
+ *   {visitor_title}        "sir"/"madam" (title_male/title_female), else ""
+ *   {visitor_volume_scale} olderVolumeScale for an older visitor, else 1.0
+ * and every utility phrase P with a variant P_<age group> is set to that
+ * variant, every other one back to its own text. TTS reads the title and
+ * volume itself. Always SUCCESS: a tour goes on with neutral speech.
+ */
+class GetVisitorProfile : public BT::StatefulActionNode
+{
+public:
+  GetVisitorProfile(
+    const std::string & name,
+    const BT::NodeConfig & config,
+    std::shared_ptr<rclcpp::Node> node);
+
+  static BT::PortsList providedPorts();
+  BT::NodeStatus onStart() override;
+  BT::NodeStatus onRunning() override;
+  void onHalted() override {}
+
+private:
+  /// The visitor's latest estimate, if any.
+  std::optional<dec_interfaces::msg::AgeGender> visitorEstimate();
+  BT::NodeStatus finish();
+
+  std::shared_ptr<rclcpp::Node> node_;
+  rclcpp::Subscription<dec_interfaces::msg::FaceDetection>::SharedPtr faceSub_;
+  rclcpp::Subscription<dec_interfaces::msg::AgeGender>::SharedPtr estimateSub_;
+  dec_interfaces::msg::FaceDetection::SharedPtr latestFaces_;
+  std::unordered_map<std::string, dec_interfaces::msg::AgeGender> estimates_;
+  rclcpp::Time deadline_;
+  std::mutex mutex_;
+};
+
+/**
  * @class GetVisitorResponse
  * @brief Blocks (RUNNING) until a new transcription arrives on /speech_event/text.
  *
@@ -854,6 +928,42 @@ std::string classifyVisitorAnswer(const std::string & intent, const std::string 
  * sentence that starts with one and holds no negative.
  */
 std::string plainVisitorAnswer(const std::string & utterance);
+
+/// What GetVisitorProfile sets for one visitor.
+struct VisitorProfile
+{
+  std::string ageGroup;      ///< "child", "adult", "older", or "" (unknown)
+  std::string title;         ///< "" (neutral) or the title to say
+  double volumeScale = 1.0;
+};
+
+/**
+ * @brief The profile for a visitor's estimate (none: unknown, neutral).
+ *
+ * A title only for an adult or older visitor, when genderedAddress is on and
+ * the estimate has at least titleMinEstimates estimates at a mean
+ * probability of at least titleMinConfidence. @p titleMale / @p titleFemale
+ * are the culture knowledge base's words.
+ */
+VisitorProfile visitorProfile(
+  const std::optional<dec_interfaces::msg::AgeGender> & estimate,
+  const VisitorAdaptation & rules, const std::string & titleMale,
+  const std::string & titleFemale);
+
+/**
+ * @brief @p text with "{title}" replaced by @p title. Without a title the
+ * placeholder goes, with the space or ", " before it: "Hello {title}!"
+ * becomes "Hello!", "Thank you, {title}." becomes "Thank you."
+ */
+std::string fillTitle(const std::string & text, const std::string & title);
+
+/**
+ * @brief The text of utility phrase @p phraseId for @p ageGroup: its variant
+ * "<phraseId>_<ageGroup>" when @p phrases has one, else its own text.
+ */
+std::string phraseForAgeGroup(
+  const std::unordered_map<std::string, std::string> & phrases, const std::string & phraseId,
+  const std::string & ageGroup);
 }  // namespace behavior_controller
 
 /**
@@ -929,8 +1039,9 @@ void registerNodes(BT::BehaviorTreeFactory & factory, const BT::RosNodeParams & 
  * @brief Root blackboard for a scenario tree.
  *
  * Holds every utility phrase of the culture knowledge base under its phrase
- * ID, so the XML can say one as {welcome_speech}. initializeTree() builds
- * its tree on it.
+ * ID, so the XML can say one as {welcome_speech}, and GetVisitorProfile's
+ * {visitor_age_group}, {visitor_title} ("") and {visitor_volume_scale} (1.0).
+ * initializeTree() builds its tree on it.
  *
  * @throws std::runtime_error if the knowledge base is not loaded
  */

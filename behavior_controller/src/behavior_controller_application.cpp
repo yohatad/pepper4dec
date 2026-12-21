@@ -19,7 +19,10 @@
  * Subscribers (via stateful BT condition nodes):
  *   /face_detection/data (dec_interfaces/msg/FaceDetection)
  *       Latest detected faces — used by CheckFaceDetected, IsVisitorDiscovered,
- *       and IsMutualGazeDiscovered.
+ *       IsMutualGazeDiscovered and GetVisitorProfile.
+ *   /face_detection/age_gender_results (dec_interfaces/msg/AgeGender)
+ *       Age and gender estimates — used by GetVisitorProfile, when
+ *       face_detection runs with age_gender:=true.
  *   /speech_event/text (std_msgs/msg/String)
  *       Latest speech transcription — used by ListenForSpeech and GetVisitorResponse.
  *   /tf (remapped to /tf_nav by the launch file), /tf_static
@@ -59,6 +62,15 @@
  *   culture_knowledge_base (string, default: "cultureKnowledgeBase.yaml")
  *   environment_knowledge_base (string, default: "labEnvironmentKnowledgeBase.yaml")
  *   verbose_mode (bool, default: false)
+ *   visitor_cooldown (double, default: 15.0)
+ *   gendered_address (bool, default: false): say "sir"/"madam" when the
+ *       estimate allows; false keeps Pepper's address neutral
+ *   title_min_confidence (double, default: 0.99), title_min_estimates
+ *       (int, default: 3): how sure and how often estimated, for a title
+ *   child_max_age (double, default: 13.0), older_min_age (double,
+ *       default: 60.0): the age groups' bounds, in years
+ *   older_volume_scale (double, default: 1.0): speech volume for an older
+ *       visitor, relative to the configured one (at most 1.0)
  *   tree_monitor_enabled (bool, default: true): publish the tree and its node
  *       statuses (/behavior_controller/tree, /behavior_controller/tree_status,
  *       std_msgs/String JSON) for the live viewer, bt_viewer.py
@@ -115,6 +127,13 @@ BehaviorControllerNode::BehaviorControllerNode()
   declare_parameter<std::string>("environment_knowledge_base", "labEnvironmentKnowledgeBase.yaml");
   declare_parameter<bool>("verbose_mode", false);
   declare_parameter<double>("visitor_cooldown", 15.0);
+  const VisitorAdaptation adaptation;
+  declare_parameter<bool>("gendered_address", adaptation.genderedAddress);
+  declare_parameter<double>("title_min_confidence", adaptation.titleMinConfidence);
+  declare_parameter<int>("title_min_estimates", adaptation.titleMinEstimates);
+  declare_parameter<double>("child_max_age", adaptation.childMaxAge);
+  declare_parameter<double>("older_min_age", adaptation.olderMinAge);
+  declare_parameter<double>("older_volume_scale", adaptation.olderVolumeScale);
   declare_parameter<bool>("tree_monitor_enabled", true);
 
   // Create the companion BT node immediately so main() can add it to the

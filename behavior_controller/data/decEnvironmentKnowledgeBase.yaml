@@ -5,8 +5,12 @@ tour_specification: [1, 2, 3, 4, 5, 6, 7, 8, 9]
 # stop introduces the place, so the welcome stays short where it does.
 utility_phrases:
   english:
-    welcome_speech: "Hello, and welcome!"
+    welcome_speech: "Hello {title}, and welcome!"
+    welcome_speech_child: "Hi there, and welcome! I'm Pepper, a robot."
+    welcome_speech_older: "Hello {title}, you are most welcome!"
     query_tour_speech: "Would you like me to guide you through the Digital Experience Center?"
+    query_tour_speech_child: "Would you like to come with me and see the Digital Experience Center?"
+    query_tour_speech_older: "May I guide you through the Digital Experience Center?"
 
 locations:
   1:
