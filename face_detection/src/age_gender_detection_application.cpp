@@ -6,17 +6,23 @@
  * in age_gender_detection_implementation.cpp.
  *
  * Subscribers:
- *   <image_topic> (sensor_msgs/msg/Image)
- *     Raw color camera frames, cached for crop extraction.
+ *   <image_topic> (sensor_msgs/msg/Image), or with use_compressed
+ *   <image_topic>/compressed (sensor_msgs/msg/CompressedImage)
+ *     Color camera frames, cached for crop extraction.
  *   <face_topic> (dec_interfaces/msg/FaceDetection)
  *     Per-frame face tracking results, incl. the mutual_gaze flag.
  *   <person_topic> (dec_interfaces/msg/PersonDetection)
  *     Tracked person detections, used for the body crop.
  *
  * Publishers:
- *   <output_topic> (std_msgs/msg/String)
- *     Per-person JSON profile: label_id, age, gender, gender_confidence,
- *     estimation_count, person_bbox.
+ *   <output_topic> (dec_interfaces/msg/AgeGender)
+ *     One person's smoothed estimate after each new estimate: median age,
+ *     gender with the mean probability of it, estimation count.
+ *
+ * Files:
+ *   <estimate_log_directory>/age_gender_<start time>.csv
+ *     Estimate log, one line per estimate (raw and smoothed); numbers
+ *     only.
  *
  * Parameters (config/age_gender_detection_configuration.yaml, under
  * age_gender_detection/ros__parameters):
@@ -27,15 +33,17 @@
  *   face_topic (string, default: "/face_detection/data")
  *   person_topic (string, default: "/person_detection/data")
  *   image_topic (string, default: "/camera/color/image_raw_custom")
+ *   use_compressed (bool, default: false)
  *   output_topic (string, default: "/face_detection/age_gender_results")
  *   max_cache_age_sec (double, default: 2.0)
  *   min_estimate_interval_sec (double, default: 0.5)
  *   re_estimate_interval_sec (double, default: 30.0)
  *   person_class_name (string, default: "person")
  *   max_depth_m (double, default: 4.0)
+ *   estimate_log_directory (string, default: "~/.ros/age_gender"; "" = off)
  *
  * Lifecycle:
- *   configure  -> load the MiVOLO ONNX model, reset caches
+ *   configure  -> load the MiVOLO ONNX model, reset caches, open the estimate log
  *   activate   -> create the publisher and subscriptions, start the estimation
  *                 worker thread, start the cleanup/debug timers
  *   deactivate -> destroy subscriptions, stop and join the worker thread
