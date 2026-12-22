@@ -15,10 +15,13 @@ gestures:
         - [1.7410, -0.09664, 1.6981, 0.09664, -0.05679]
       LHand: [[0.67], [1.0], [0.67]]   # palms open
       RHand: [[0.67], [1.0], [0.67]]
+      # A slight bow (CSSR4Africa D1.2 2-9, 2-16, 2-17): 10 degrees, the
+      # culture knowledge base's bow_extent_greeting, as the bow gesture
+      # does it.
       Leg:
-        - [-0.1, 0.0, 0.0]            # Home position: HipPitch, HipRoll, KneePitch
-        - [-0.5, 0.0, 0]              # Hip pitch down a bit (~11.5 degrees forward)
-        - [-0.1, 0.0, 0.0]            # Back to home
+        - [0.0, 0.0, 0.0]             # Home position: HipPitch, HipRoll, KneePitch
+        - [-0.175, 0.0, 0.0]          # Hip pitch 10 degrees forward
+        - [0.0, 0.0, 0.0]             # Back to home
     times:
       LArm: [1.0, 2.5, 5.0]
       RArm: [1.0, 2.5, 5.0]

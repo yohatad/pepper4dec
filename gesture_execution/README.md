@@ -145,6 +145,11 @@ nod and head_shake go out and back within it. A deictic gesture points for `deic
 when the gesture is too short for it. `0` means the default: an iconic gesture's own timing (`wave`
 8.2 s, `welcome` 5.0 s, `shake` 11.0 s), 2 s for deictic, bow, nod and head_shake.
 
+A deictic gesture points with the arm on the target's side, the hand open and the palm up
+(CSSR4Africa D1.2 2-6, `deictic_shape` PALM_UPWARDS). `welcome` raises both hands with a slight
+bow, 10 degrees (`bow_extent_greeting`). behavior_controller's tours turn Pepper so that the
+exhibit is on its right, as D1.2 2-8 asks for the right hand.
+
 ### Result
 
 | Field | Type | Description |

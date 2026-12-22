@@ -629,14 +629,20 @@ bool GestureExecutionNode::executePointingMotion(
     std::vector<double> home_position;
     std::string hand_joint_name;
 
+    // Palm up (CSSR4Africa D1.2 2-7, deictic_shape PALM_UPWARDS): with the
+    // elbow straight, elbow and wrist yaw add up about the arm's axis. From
+    // pepper.urdf, with the palms facing the thighs at rest, these turn
+    // either palm within about 15 degrees of straight up for a level arm, 35
+    // for a raised one (a right wrist of -1.0, as it was, left the right palm
+    // facing inwards and down).
     if (arm == pepper_kinematics::RIGHT_ARM) {
       arm_joint_names = {"RShoulderPitch", "RShoulderRoll", "RElbowYaw", "RElbowRoll", "RWristYaw"};
-      pointing_angles = {shoulder_pitch, shoulder_roll, 2.0857, 0.0, -1.0};
+      pointing_angles = {shoulder_pitch, shoulder_roll, 2.0857, 0.0, 1.0};
       home_position = home_positions_.r_arm;
       hand_joint_name = "RHand";
     } else {
       arm_joint_names = {"LShoulderPitch", "LShoulderRoll", "LElbowYaw", "LElbowRoll", "LWristYaw"};
-      pointing_angles = {shoulder_pitch, shoulder_roll, -1.5620, -0.0, -1.0};
+      pointing_angles = {shoulder_pitch, shoulder_roll, -1.5620, -0.0, -1.5};
       home_position = home_positions_.l_arm;
       hand_joint_name = "LHand";
     }
