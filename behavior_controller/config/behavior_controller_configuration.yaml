@@ -77,6 +77,21 @@ behavior_controller:
     tour_log_directory: "~/.ros/tours"
 
     # =========================================================================
+    # Cultural Norms (CSSR4Africa D1.2)
+    # =========================================================================
+    # One switch per norm the tours follow, so a study can compare adapted
+    # with non-adapted behaviour. false gives what a robot without the norm
+    # would do. Sizes come from the culture knowledge base (bow_extent_*,
+    # nod_extent_*, pause_duration).
+    norm_greeting_bow: true            # greet with raised hands and a slight bow; false: a wave
+    norm_gratitude_bow: true           # bow to thank (goodbye, a visitor's thanks); false: a wave
+    norm_respect_bow: true             # bow at a stop tagged BowExtentRespect
+    norm_nod: true                     # nod to a yes to the tour, and while preparing an answer
+    norm_kinyarwanda_phrases: true     # "Muraho" when greeting, "Murakoze" when thanking
+    norm_visitor_greets_first: true    # listen pause_duration s before greeting
+    norm_right_hand_pointing: true     # point with the right hand only; false: the nearer hand
+
+    # =========================================================================
     # Knowledge Base Settings
     # =========================================================================
     # Filenames are resolved relative to the package's data/ directory.

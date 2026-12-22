@@ -163,7 +163,8 @@ std::string describeSpin(double radians)
 }
 
 /// The turn the tours make to point at @p info's exhibit from its stop: until
-/// it is 70 degrees to one side (0: none, or nothing to point at).
+/// it is on the right, 10 to 70 degrees, for the right hand (0: none, or
+/// nothing to point at).
 double turnToPoint(const LocationInfo & info)
 {
   const auto & target = info.gestureTarget;
@@ -173,7 +174,7 @@ double turnToPoint(const LocationInfo & info)
   }
   return turnNeeded(
     pose.theta * M_PI / 180.0, std::atan2(target.y - pose.y, target.x - pose.x),
-    70.0 * M_PI / 180.0);
+    70.0 * M_PI / 180.0, true);
 }
 
 /// The iconic gestures gesture_execution can play: the keys of its
@@ -228,7 +229,8 @@ const char * const kTourPhraseKeys[] = {
   "brief_goodbye_speech", "wait_for_visitor_speech", "wait_given_up_speech",
   "still_there_speech", "drive_speech", "recovery_speech", "blocked_speech", "arrival_speech",
   "after_exhibit_speech", "anything_else_speech", "ask_question_speech", "no_answer_speech",
-  "skip_speech", "tour_stopped_speech", "time_up_speech"};
+  "skip_speech", "tour_stopped_speech", "time_up_speech", "kinyarwanda_greeting_speech",
+  "kinyarwanda_thanks_speech", "you_are_welcome_speech"};
 
 /// "say <phrase>" for the culture knowledge base phrase @p id, as said to a
 /// visitor without an age/gender estimate: no title, no age variant.
@@ -242,6 +244,21 @@ std::string say(const std::string & id)
 std::string tourQuestion()
 {
   return say("query_tour_speech");
+}
+
+/// What Pepper says from the greeting on: "Muraho" (norm_kinyarwanda_phrases),
+/// its welcome, then @p rest.
+Events greeted(const Events & rest)
+{
+  Events said{say("kinyarwanda_greeting_speech"), say("welcome_speech")};
+  said.insert(said.end(), rest.begin(), rest.end());
+  return said;
+}
+
+/// Said with the farewell bow: "Murakoze" (norm_kinyarwanda_phrases).
+std::string farewell()
+{
+  return say("kinyarwanda_thanks_speech");
 }
 
 /// The node's root blackboard with the pause between visitors set to
@@ -260,7 +277,9 @@ BT::Blackboard::Ptr tourBlackboard(unsigned cooldown_msec = 0)
  * answering as a working system would, and puts a visitor in front of the
  * robot who holds its gaze, 1.5 m away (setVisitorDistance(); setVisitorPresent()
  * takes them out of view), and says @p visitor_says whenever the microphone
- * is on (it starts on; setVisitorSays() changes the answer). The conversation manager reads an utterance starting
+ * is on (it starts on; setVisitorSays() changes the answer). In a tour
+ * (tourBlackboard()) they wait for Pepper to speak to them first: the listen
+ * before the greeting hears nothing. The conversation manager reads an utterance starting
  * with "yes" as yes, one starting with "no" as no, and answers anything else
  * with "Answer to: <utterance>".
  *
@@ -281,6 +300,14 @@ BT::Blackboard::Ptr tourBlackboard(unsigned cooldown_msec = 0)
 class ScenarioTest : public BtRosTest
 {
 protected:
+  /// A tour's blackboard (::tourBlackboard()); the visitor now waits to be
+  /// spoken to.
+  BT::Blackboard::Ptr tourBlackboard(unsigned cooldown_msec = 0)
+  {
+    *pepper_spoke_ = false;
+    return ::tourBlackboard(cooldown_msec);
+  }
+
   void startWorld(const std::string & visitor_says, int turns = 1000)
   {
     setVisitorSays(visitor_says);
@@ -315,7 +342,7 @@ protected:
       "/speech_event/set_enabled",
       [this](const SetBool::Request & request, SetBool::Response & response) {
         *mic_on_ = request.data;
-        if (!request.data) {
+        if (!request.data && *pepper_spoke_) {
           ++*turns_taken_;  // the robot mutes the mic once it has heard a turn
         }
         log(request.data ? "mic on" : "mic off");
@@ -383,6 +410,7 @@ protected:
     serveAction<TTS>(
       "/text_to_speech", [this](const TTS::Goal & goal) {
         log("say " + goal.text);
+        *pepper_spoke_ = true;
         Reply<TTS> reply;
         reply.result.success = true;
         return reply;
@@ -391,7 +419,7 @@ protected:
       "/speech_recognition", [this, turns](const SpeechRecognition::Goal & goal) {
         log("recognize");
         Reply<SpeechRecognition> reply;
-        if (!*mic_on_ || ++*turns_taken_ > turns) {
+        if (!*mic_on_ || !*pepper_spoke_ || ++*turns_taken_ > turns) {
           // As speech_event does: with the mic muted or a silent visitor no
           // speech starts within goal.wait, so the goal aborts. The wait is
           // capped to keep the tests fast.
@@ -566,6 +594,9 @@ private:
   /// Utterances heard: speech recognition results, or mic mutes after
   /// /speech_event/text was heard.
   std::shared_ptr<std::atomic<int>> turns_taken_ = std::make_shared<std::atomic<int>>(0);
+  /// The visitor may speak: from the start, or in a tour once Pepper has
+  /// said something.
+  std::shared_ptr<std::atomic<bool>> pepper_spoke_ = std::make_shared<std::atomic<bool>>(true);
   std::shared_ptr<Visitor> visitor_ = std::make_shared<Visitor>();
   std::shared_ptr<Unreachable> unreachable_ = std::make_shared<Unreachable>();
   std::shared_ptr<Unreachable> failing_points_ = std::make_shared<Unreachable>();
@@ -700,8 +731,10 @@ TEST_P(TourTest, VisitorWhoAcceptsIsShownEveryExhibitInOrder) {
   // arm's reach, turn to it and back. The last stop says goodbye, so the tour
   // adds none of its own.
   Events navigation{standby()};
-  Events gestures{"gesture welcome"};
-  Events speech{say("welcome_speech"), tourQuestion()};
+  // A nod to the visitor's yes; a slight bow at a stop tagged
+  // BowExtentRespect and at the farewell.
+  Events gestures{"gesture welcome", "gesture nod"};
+  Events speech = greeted({tourQuestion()});
   Events spins;
   auto & knowledge = KnowledgeManager::instance();
   auto at = knowledge.getStandbyPose();
@@ -711,6 +744,10 @@ TEST_P(TourTest, VisitorWhoAcceptsIsShownEveryExhibitInOrder) {
       describeNavigation(info.robotPose.x, info.robotPose.y, info.robotPose.theta));
     const auto & target = info.gestureTarget;
     const bool exhibit = target.x != 0.0 || target.y != 0.0 || target.z != 0.0;
+    const auto & tags = info.culturalKnowledge;
+    if (std::find(tags.begin(), tags.end(), "BowExtentRespect") != tags.end()) {
+      gestures.push_back("gesture bow");
+    }
     if (exhibit) {
       gestures.push_back(describePoint(target.x, target.y, target.z));
     }
@@ -735,7 +772,8 @@ TEST_P(TourTest, VisitorWhoAcceptsIsShownEveryExhibitInOrder) {
     }
   }
   navigation.push_back(standby());
-  gestures.push_back("gesture wave");
+  gestures.push_back("gesture bow");
+  speech.push_back(farewell());
 
   EXPECT_EQ(events("navigate"), navigation);
   EXPECT_EQ(events("gesture"), gestures);
@@ -763,11 +801,12 @@ TEST_P(TourTest, VisitorWhoDeclinesGetsTheShortGoodbye) {
     << "What the robot did:\n" << eventLog();
 
   EXPECT_EQ(events("navigate"), Events{standby()});
-  EXPECT_EQ(events("gesture"), (Events{"gesture welcome", "gesture wave"}));
+  EXPECT_EQ(events("gesture"), (Events{"gesture welcome", "gesture bow"}));
   EXPECT_EQ(
     events("say"),
-    (Events{say("welcome_speech"), tourQuestion(), say("maybe_another_time_speech"),
-      say("brief_goodbye_speech")}));
+    greeted(
+      {tourQuestion(), say("maybe_another_time_speech"), say("brief_goodbye_speech"),
+        farewell()}));
   EXPECT_TRUE(recorder.reached("DeclinedGoodbye", NodeStatus::SUCCESS));
 }
 
@@ -970,8 +1009,9 @@ TEST_F(ScenarioTest, VisitorWhoStaysSilentLeavesTheMicOff) {
   EXPECT_EQ(mic.back(), "mic off") << eventLog();
   EXPECT_EQ(
     events("say"),
-    (Events{say("welcome_speech"), tourQuestion(), say("repeat_question_speech"),
-      say("maybe_another_time_speech"), say("brief_goodbye_speech")}));
+    greeted(
+      {tourQuestion(), say("repeat_question_speech"), say("maybe_another_time_speech"),
+        say("brief_goodbye_speech"), farewell()}));
   EXPECT_TRUE(recorder.reached("DeclinedGoodbye", NodeStatus::SUCCESS));
 }
 
@@ -989,8 +1029,9 @@ TEST_F(ScenarioTest, UnclearAnswerIsAskedOnceMoreThenDeclines) {
 
   EXPECT_EQ(
     events("say"),
-    (Events{say("welcome_speech"), tourQuestion(), say("repeat_question_speech"),
-      say("maybe_another_time_speech"), say("brief_goodbye_speech")}));
+    greeted(
+      {tourQuestion(), say("repeat_question_speech"), say("maybe_another_time_speech"),
+        say("brief_goodbye_speech"), farewell()}));
   EXPECT_EQ(events("ask").size(), 2u) << eventLog();
   EXPECT_TRUE(recorder.reached("DeclinedGoodbye", NodeStatus::SUCCESS));
 }
@@ -1151,8 +1192,9 @@ TEST_F(ScenarioTest, TourThatCannotStartEndsWithAnApology) {
 
   EXPECT_EQ(
     events("say"),
-    (Events{say("welcome_speech"), tourQuestion(), say("tour_failed_speech"),
-      say("brief_goodbye_speech")}));
+    greeted(
+      {tourQuestion(), say("tour_failed_speech"), say("brief_goodbye_speech"),
+        farewell()}));
   EXPECT_TRUE(recorder.reached("FailedGoodbye", NodeStatus::SUCCESS));
   EXPECT_FALSE(recorder.reached("DeclinedGoodbye", NodeStatus::SUCCESS));
 }
@@ -1215,7 +1257,7 @@ TEST_F(ScenarioTest, GreetsOnlyAVisitorWhoLooksFromCloseEnough) {
   setVisitorDistance(1.5);
   ASSERT_EQ(tickUntilDone(tree, milliseconds(60000)), NodeStatus::SUCCESS) << eventLog();
   ASSERT_FALSE(events("say").empty());
-  EXPECT_EQ(events("say").front(), say("welcome_speech"));
+  EXPECT_EQ(events("say").front(), say("kinyarwanda_greeting_speech"));
 }
 
 // At a stop Pepper waits for the visitor to come within follow_distance
@@ -1262,9 +1304,10 @@ TEST_F(ScenarioTest, EndsTheTourWhenNobodyComesToAStop) {
 
   EXPECT_EQ(
     events("say"),
-    (Events{say("welcome_speech"), tourQuestion(), say("wait_for_visitor_speech"),
-      say("wait_given_up_speech")}));
+    greeted({tourQuestion(), say("wait_for_visitor_speech"), say("wait_given_up_speech")}));
+  // The visitor has gone: no farewell
   EXPECT_TRUE(events("gesture wave").empty()) << eventLog();
+  EXPECT_TRUE(events(farewell()).empty()) << eventLog();
   EXPECT_EQ(events("navigate").back(), standby());
   EXPECT_TRUE(recorder.reached("NobodyCame", NodeStatus::FAILURE));
   EXPECT_TRUE(recorder.reached("NoGoodbye", NodeStatus::SUCCESS));
@@ -1316,7 +1359,10 @@ TEST_F(ScenarioTest, VisitorCanEndTheTourAfterAnExhibit) {
   ASSERT_EQ(tickUntilDone(tree, milliseconds(60000)), NodeStatus::SUCCESS)
     << "Leaf nodes that failed:\n" << recorder.failedLeaves() << eventLog();
 
-  EXPECT_EQ(events("say").back(), say("tour_stopped_speech")) << eventLog();
+  const Events said = events("say");
+  ASSERT_GE(said.size(), 2u);
+  EXPECT_EQ(said[said.size() - 2], say("tour_stopped_speech")) << eventLog();
+  EXPECT_EQ(said.back(), farewell()) << eventLog();
   EXPECT_TRUE(events(driveTo(2)).empty()) << eventLog();
   EXPECT_TRUE(recorder.reached("StoppedGoodbye", NodeStatus::SUCCESS));
   EXPECT_EQ(events("navigate").back(), standby());
@@ -1385,6 +1431,80 @@ TEST_F(ScenarioTest, QuestionsAfterAnExhibitAreAnswered) {
   EXPECT_EQ(count(speech, answer), 1u) << eventLog();
   EXPECT_EQ(events("ask " + question).size(), 1u) << eventLog();
   EXPECT_EQ(lastTourRecord().at(kQuestions), "1");
+  // A nod to the yes to the tour, and one while preparing the answer
+  EXPECT_EQ(events("gesture nod").size(), 2u) << eventLog();
+}
+
+// "Thank you" after an exhibit: "You are welcome" with a slight bow, and on
+// to the next stop.
+TEST_F(ScenarioTest, VisitorWhoSaysThankYouGetsABowAndTheTourGoesOn) {
+  ASSERT_NO_FATAL_FAILURE(loadKnowledgeBase("labEnvironmentKnowledgeBase.yaml"));
+  startWorld("yes please");
+  auto tree = treeFromFile(dataPath("lab_tour.xml"), tourBlackboard());
+
+  tickUntil(
+    tree, [&]() {return !events(say("after_exhibit_speech")).empty();}, milliseconds(60000));
+  const size_t bows = events("gesture bow").size();
+  setVisitorSays("Thank you");
+  tickUntil(
+    tree, [&]() {return !events(say("you_are_welcome_speech")).empty();}, milliseconds(30000));
+  setVisitorSays("");
+  ASSERT_EQ(tickUntilDone(tree, milliseconds(120000)), NodeStatus::SUCCESS) << eventLog();
+
+  EXPECT_GT(events("gesture bow").size(), bows) << eventLog();
+  EXPECT_FALSE(events(driveTo(2)).empty()) << eventLog();
+  EXPECT_TRUE(events("ask Thank you").empty()) << eventLog();
+  EXPECT_EQ(lastTourRecord().at(kOutcome), "completed");
+}
+
+// Pepper lets the visitor greet first: it listens before its greeting.
+TEST_F(ScenarioTest, PepperListensBeforeItGreets) {
+  ASSERT_NO_FATAL_FAILURE(loadKnowledgeBase("labEnvironmentKnowledgeBase.yaml"));
+  startWorld("no thank you");
+  auto tree = treeFromFile(dataPath("lab_tour.xml"), tourBlackboard());
+  ASSERT_EQ(tickUntilDone(tree, milliseconds(60000)), NodeStatus::SUCCESS) << eventLog();
+
+  // The greeting gesture and "Muraho" start together: either is logged first.
+  const Events all = events();
+  const auto greeting = std::find_if(
+    all.begin(), all.end(), [](const std::string & event) {
+      return event == "gesture welcome" || event.rfind("say ", 0) == 0;
+    });
+  ASSERT_NE(greeting, all.end()) << eventLog();
+  const Events before(all.begin(), greeting);
+  EXPECT_EQ(count(before, "mic on"), 1u) << eventLog();
+  EXPECT_EQ(count(before, "recognize"), 1u) << eventLog();
+  EXPECT_EQ(before.back(), "mic off") << eventLog();
+  EXPECT_TRUE(events("say").front() == say("kinyarwanda_greeting_speech")) << eventLog();
+}
+
+// Each norm can be switched off (norm_*), for a study's comparison: then
+// Pepper waves, speaks English only, does not nod and greets at once.
+TEST_F(ScenarioTest, TourWithoutTheCulturalNorms) {
+  ASSERT_NO_FATAL_FAILURE(loadKnowledgeBase("labEnvironmentKnowledgeBase.yaml"));
+  startWorld("yes please", /*turns=*/ 1);
+  auto blackboard = tourBlackboard();
+  for (const char * norm : {"norm_greeting_bow", "norm_gratitude_bow", "norm_respect_bow",
+      "norm_nod", "norm_kinyarwanda_phrases", "norm_visitor_greets_first",
+      "norm_right_hand_pointing"})
+  {
+    blackboard->set<bool>(norm, false);
+  }
+  auto tree = treeFromFile(dataPath("lab_tour.xml"), blackboard);
+  ASSERT_EQ(tickUntilDone(tree, milliseconds(120000)), NodeStatus::SUCCESS) << eventLog();
+
+  const Events gestures = events("gesture");
+  ASSERT_GE(gestures.size(), 2u);
+  EXPECT_EQ(gestures.front(), "gesture wave") << eventLog();
+  EXPECT_EQ(gestures.back(), "gesture wave") << eventLog();
+  EXPECT_TRUE(events("gesture welcome").empty()) << eventLog();
+  EXPECT_TRUE(events("gesture bow").empty()) << eventLog();
+  EXPECT_TRUE(events("gesture nod").empty()) << eventLog();
+  EXPECT_TRUE(events(say("kinyarwanda_greeting_speech")).empty()) << eventLog();
+  EXPECT_TRUE(events(farewell()).empty()) << eventLog();
+  const Events all = events();
+  const auto wave = std::find(all.begin(), all.end(), "gesture wave");
+  EXPECT_EQ(count(Events(all.begin(), wave), "mic on"), 0u) << eventLog();
 }
 
 // Two drives in a row that fail end the tour with the "cannot continue"
@@ -1426,7 +1546,7 @@ TEST_F(ScenarioTest, TourThatRunsOutOfTimeEnds) {
     << "Leaf nodes that failed:\n" << recorder.failedLeaves() << eventLog();
   EXPECT_EQ(
     events("say"),
-    (Events{say("welcome_speech"), tourQuestion(), say("time_up_speech")}));
+    greeted({tourQuestion(), say("time_up_speech"), farewell()}));
   EXPECT_TRUE(recorder.reached("TimeUpGoodbye", NodeStatus::SUCCESS));
   EXPECT_EQ(lastTourRecord().at(kOutcome), "time_up");
 }

@@ -556,11 +556,23 @@ std::string DriveCommentary::update(
 //   float32 angular_distance_traveled
 //=============================================================================
 
-double turnNeeded(double heading, double bearing, double within)
+double turnNeeded(double heading, double bearing, double within, bool rightSide)
 {
   // Not worth a goal: less than the localization and Nav2's own precision.
   constexpr double kSmallestTurn = 3.0 * M_PI / 180.0;
   const double off = std::remainder(bearing - heading, 2.0 * M_PI);
+  if (rightSide) {
+    // The right arm reaches from just right of straight ahead to its side.
+    constexpr double kNearest = 10.0 * M_PI / 180.0;
+    constexpr double kInside = 5.0 * M_PI / 180.0;
+    const double farthest = std::max(within, kNearest + 2.0 * kInside);
+    if (off <= -kNearest && off >= -farthest) {
+      return 0.0;
+    }
+    const double aim = off > -kNearest ? -kNearest - kInside : -farthest + kInside;
+    const double turn = std::remainder(off - aim, 2.0 * M_PI);
+    return std::abs(turn) < kSmallestTurn ? 0.0 : turn;
+  }
   const double turn = std::abs(off) - std::max(0.0, within);
   return turn < kSmallestTurn ? 0.0 : std::copysign(turn, off);
 }
@@ -577,6 +589,10 @@ BT::PortsList TurnTo::providedPorts()
       "Stop turning once the direction is this far to the side of Pepper's heading (degrees)"),
     BT::InputPort<double>(
       "turn_deg", "Turn by this much instead, counter-clockwise positive (degrees)"),
+    BT::InputPort<bool>(
+      "right_side", false,
+      "With within_deg: until the direction is on the right, 10 to within_deg degrees, for "
+      "the right hand to point"),
   };
 }
 
@@ -629,7 +645,8 @@ bool TurnTo::setGoal(Goal & goal)
     heading.value();
   const double within = getInput<double>("within_deg").value_or(0.0) * M_PI / 180.0;
 
-  const double turn = turnNeeded(yaw, bearing, within);
+  const double turn = turnNeeded(
+    yaw, bearing, within, getInput<bool>("right_side").value_or(false));
   if (turn == 0.0) {
     no_turn_needed_ = true;
     return false;
@@ -1994,6 +2011,9 @@ BT::PortsList SelectExhibit::providedPorts()
     BT::OutputPort<double>("exhibit_location_x", "Gesture target x (metres)"),
     BT::OutputPort<double>("exhibit_location_y", "Gesture target y (metres)"),
     BT::OutputPort<double>("exhibit_location_z", "Gesture target z (metres)"),
+    BT::OutputPort<bool>(
+      "exhibit_bow_respect",
+      "The stop's cultural_knowledge has BowExtentRespect: bow to show respect"),
   };
 }
 
@@ -2019,6 +2039,11 @@ BT::NodeStatus SelectExhibit::tick()
   setOutput("exhibit_location_x", info.gestureTarget.x);
   setOutput("exhibit_location_y", info.gestureTarget.y);
   setOutput("exhibit_location_z", info.gestureTarget.z);
+  setOutput(
+    "exhibit_bow_respect",
+    std::find(
+      info.culturalKnowledge.begin(), info.culturalKnowledge.end(),
+      "BowExtentRespect") != info.culturalKnowledge.end());
 
   if (ConfigManager::instance().isVerbose()) {
     RCLCPP_INFO(
@@ -2414,6 +2439,10 @@ std::string tourRequest(const std::string & utterance)
   if (has_any({"skip"})) {
     return "skip";
   }
+  // "No, thank you", "thanks": a thank you, and on to the next stop
+  if (has_any({"thank you", "thanks", "thank", "murakoze"})) {
+    return "thanks";
+  }
   if (has_any(
       {"move on", "continue", "lets go", "lets move", "next", "nothing",
         "no questions", "no question"}))
@@ -2552,6 +2581,14 @@ BT::NodeStatus ClassifyTourRequest::tick()
 
 namespace
 {
+// The tours' timers: a steady clock, which the wall clock's steps (NTP, or
+// WSL's clock that steps back about a second every 30 s) do not move.
+double steadySeconds()
+{
+  return std::chrono::duration<double>(
+    std::chrono::steady_clock::now().time_since_epoch()).count();
+}
+
 double secondsSinceEpoch()
 {
   return std::chrono::duration<double>(
@@ -2561,12 +2598,12 @@ double secondsSinceEpoch()
 
 BT::PortsList StartTimer::providedPorts()
 {
-  return {BT::OutputPort<double>("time", "Now, in seconds since the epoch")};
+  return {BT::OutputPort<double>("time", "Now, in seconds on a steady clock (for IsTimeLeft)")};
 }
 
 BT::NodeStatus StartTimer::tick()
 {
-  setOutput("time", secondsSinceEpoch());
+  setOutput("time", steadySeconds());
   return BT::NodeStatus::SUCCESS;
 }
 
@@ -2585,7 +2622,7 @@ BT::NodeStatus IsTimeLeft::tick()
   if (limit <= 0.0 || !since) {
     return BT::NodeStatus::SUCCESS;
   }
-  return secondsSinceEpoch() - since.value() < limit ?
+  return steadySeconds() - since.value() < limit ?
          BT::NodeStatus::SUCCESS : BT::NodeStatus::FAILURE;
 }
 
@@ -2645,8 +2682,11 @@ BT::PortsList RecordTour::providedPorts()
 BT::NodeStatus RecordTour::tick()
 {
   behavior_controller::TourRecord record;
-  record.start = getInput<double>("start").value_or(0.0);
-  record.duration = record.start > 0.0 ? secondsSinceEpoch() - record.start : 0.0;
+  // {tour_start} is on the steady clock (StartTimer); the record gives the
+  // start as a date, the wall clock's now less the tour's length.
+  const double start = getInput<double>("start").value_or(0.0);
+  record.duration = start > 0.0 ? steadySeconds() - start : 0.0;
+  record.start = secondsSinceEpoch() - record.duration;
   record.outcome = getInput<std::string>("outcome").value_or("");
   if (record.outcome.empty()) {
     record.outcome = "completed";
@@ -2876,6 +2916,21 @@ BT::Blackboard::Ptr createRootBlackboard()
   const double cooldown = std::max(0.0, ConfigManager::instance().getVisitorCooldown());
   blackboard->set<unsigned>(
     "visitor_cooldown_msec", static_cast<unsigned>(std::lround(cooldown * 1000.0)));
+  // The culture knowledge base's values under their own keys, as text: the
+  // blackboard converts text to any port's type ({bow_extent_greeting} to a
+  // Gesture's int bow_nod_angle, {pause_duration} to a float wait).
+  for (const auto & [key, value] : KnowledgeManager::instance().getCultureValues()) {
+    blackboard->set<std::string>(key, value);
+  }
+  // The switches of the cultural norms (CulturalNorms).
+  const CulturalNorms & norms = ConfigManager::instance().getCulturalNorms();
+  blackboard->set<bool>("norm_greeting_bow", norms.greetingBow);
+  blackboard->set<bool>("norm_gratitude_bow", norms.gratitudeBow);
+  blackboard->set<bool>("norm_respect_bow", norms.respectBow);
+  blackboard->set<bool>("norm_nod", norms.nod);
+  blackboard->set<bool>("norm_kinyarwanda_phrases", norms.kinyarwandaPhrases);
+  blackboard->set<bool>("norm_visitor_greets_first", norms.visitorGreetsFirst);
+  blackboard->set<bool>("norm_right_hand_pointing", norms.rightHandPointing);
   // Distances, waits and limits of the tours (TourFlow).
   const TourFlow & flow = ConfigManager::instance().getTourFlow();
   blackboard->set<double>("greet_distance", flow.greetDistance);

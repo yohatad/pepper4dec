@@ -29,6 +29,7 @@
 #include <vector>
 #include <memory>
 #include <unordered_map>
+#include <map>
 #include <mutex>
 #include <atomic>
 #include <chrono>
@@ -114,6 +115,8 @@ struct LocationInfo
   Position3D gestureTarget;
   std::string gestureMessage;
   std::string closingMessage;
+  /// cultural_knowledge: the culture knowledge base keys the stop uses.
+  std::vector<std::string> culturalKnowledge;
 };
 
 /** @brief The ordered list of exhibit location IDs making up one tour. */
@@ -175,6 +178,35 @@ struct TourFlow
 };
 
 /**
+ * @brief One switch per cultural norm the tours follow (CSSR4Africa D1.2), so
+ * a study can compare adapted with non-adapted behaviour. Off gives what a
+ * robot without the norm would do.
+ */
+struct CulturalNorms
+{
+  /// Greet with both hands raised and a slight bow (2-9, 2-10, 2-16, 2-17);
+  /// off: a wave.
+  bool greetingBow = true;
+  /// Bow slightly to thank: at the goodbye and when the visitor says thank
+  /// you (3-21); off: a wave at the goodbye, nothing for thanks.
+  bool gratitudeBow = true;
+  /// Bow slightly at a stop whose cultural_knowledge has BowExtentRespect
+  /// (3-23).
+  bool respectBow = true;
+  /// Nod when the visitor agrees to the tour (3-22) and while preparing the
+  /// answer to their question (3-26).
+  bool nod = true;
+  /// Say "Muraho" when greeting and "Murakoze" when thanking.
+  bool kinyarwandaPhrases = true;
+  /// After eye contact, listen for pause_duration before greeting, so the
+  /// visitor can greet first (turn_taking_initiation_order WAIT).
+  bool visitorGreetsFirst = true;
+  /// Point with the right hand only (2-8): turn until the exhibit is on the
+  /// right; off: either hand, the nearer one.
+  bool rightHandPointing = true;
+};
+
+/**
  * @class ConfigManager
  * @brief Configuration Manager
  */
@@ -202,6 +234,8 @@ public:
   const VisitorAdaptation & getVisitorAdaptation() const {return visitorAdaptation;}
   /// Distances, waits, limits and the tour record.
   const TourFlow & getTourFlow() const {return tourFlow;}
+  /// The switches of the cultural norms.
+  const CulturalNorms & getCulturalNorms() const {return culturalNorms;}
 
 private:
   ConfigManager() = default;
@@ -212,6 +246,7 @@ private:
   double visitorCooldown = 15.0;
   VisitorAdaptation visitorAdaptation;
   TourFlow tourFlow;
+  CulturalNorms culturalNorms;
 
   // Non-copyable
   ConfigManager(const ConfigManager &) = delete;
@@ -242,6 +277,9 @@ public:
   /// skips the tours' AnimateBehavior/StopAnimateBehavior (blackboard
   /// {idle_animation}).
   bool isIdleAnimationEnabled() const {return idleAnimation;}
+  /// The culture knowledge base's values (bow_extent_greeting: "10", ...):
+  /// every top-level scalar, as text.
+  const std::map<std::string, std::string> & getCultureValues() const {return cultureValues;}
 
 private:
   KnowledgeManager() = default;
@@ -251,6 +289,7 @@ private:
   void readUtilityPhrases(const YAML::Node & knowledgeBase);
 
   std::unordered_map<std::string, std::string> utilityPhrases;
+  std::map<std::string, std::string> cultureValues;
   std::unordered_map<std::string, LocationInfo> locations;
   std::optional<TourSpec> tourSpec;
   RobotPose standbyPose{4.0, 6.8, 90.0};
@@ -461,8 +500,11 @@ private:
  * @brief How far to turn (radians, counter-clockwise positive) so that
  *        @p bearing is at most @p within to the side of the heading, the short
  *        way round: 0 when it already is, or when only a few degrees are missing.
+ *        With @p rightSide, @p bearing must end up on the right, 10 degrees to
+ *        @p within from the heading, where the right arm points (CSSR4Africa
+ *        D1.2 2-8: not the left hand); Pepper turns 5 degrees past the edge.
  */
-double turnNeeded(double heading, double bearing, double within);
+double turnNeeded(double heading, double bearing, double within, bool rightSide = false);
 
 /**
  * @class TurnTo
@@ -1065,8 +1107,9 @@ std::string phraseForAgeGroup(
 /**
  * @brief What the visitor asks for between two stops, from their words:
  * "stop" (end the tour), "skip" (the next stop), "repeat" (the description),
- * "continue" (no, go on, or nothing heard), "yes" (a bare yes: they have a
- * question) or "question" (anything else, for conversation_manager).
+ * "continue" (no, go on, or nothing heard), "thanks" (a thank you, and go
+ * on), "yes" (a bare yes: they have a question) or "question" (anything
+ * else, for conversation_manager).
  */
 std::string tourRequest(const std::string & utterance);
 
@@ -1152,7 +1195,8 @@ public:
 
 /**
  * @class StartTimer
- * @brief Writes the time now (seconds since the epoch) to "time". SUCCESS.
+ * @brief Writes the time now (seconds on a steady clock, which the wall
+ * clock's steps do not move) to "time", for IsTimeLeft and RecordTour. SUCCESS.
  */
 class StartTimer : public BT::SyncActionNode
 {

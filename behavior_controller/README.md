@@ -64,6 +64,7 @@ Managed via `config/behavior_controller_configuration.yaml`:
 | `tour_time_limit`, `stop_time_limit` | Seconds for a tour (no new stop after it) and for a stop's questions; 0: no limit | `1200.0`, `300.0` |
 | `min_battery_percent` | Engage no visitor below this battery charge (naoqi_driver's `/diagnostics`); 0: no check | `20` |
 | `tour_log_directory` | `tours.csv` goes here, one line per tour; `""`: no record | `~/.ros/tours` |
+| `norm_greeting_bow`, `norm_gratitude_bow`, `norm_respect_bow`, `norm_nod`, `norm_kinyarwanda_phrases`, `norm_visitor_greets_first`, `norm_right_hand_pointing` | One switch per cultural norm (below); `false` gives the behaviour without it, for studies | `true` |
 
 ### The tours and the visitor
 
@@ -87,7 +88,8 @@ are utility phrases in `data/cultureKnowledgeBase.yaml`.
   (`ClassifyTourRequest`): "stop", "that's enough", "I have to go" end the tour; "skip" skips the
   next stop (never the last); "repeat", "say that again" repeat the description; a bare "yes" gets
   "What would you like to know?"; a question goes to conversation_manager and its answer is said
-  (at most two per exhibit); "no", "move on" or silence: on to the next stop. Sentences of more than
+  (at most two per exhibit); "thank you" gets "You are welcome" and a slight bow; "no", "move on"
+  or silence: on to the next stop. Sentences of more than
   six words, and any with a question mark, are taken as questions.
 - **Before each stop**: someone still there? A face or a person counts (someone looking at an
   exhibit shows no face). If not: wait 5 s while overt attention looks around, ask "Are you still
@@ -98,6 +100,22 @@ are utility phrases in `data/cultureKnowledgeBase.yaml`.
 - **Record**: each tour adds a line to `tour_log_directory/tours.csv`: start, length (s), how it
   ended (`completed`, `declined`, `failed`, `visitor_left`, `stopped`, `time_up`), stops shown,
   skipped at the visitor's request and not reached, questions answered. Nothing about the visitor.
+
+### Cultural norms
+
+The tours follow these norms from CSSR4Africa D1.2. Sizes come from `data/cultureKnowledgeBase.yaml`,
+whose values are on the tree's blackboard under their own keys (`{bow_extent_greeting}`, ...).
+
+| Switch | What Pepper does (D1.2) | Off |
+|---|---|---|
+| `norm_visitor_greets_first` | After eye contact it listens `pause_duration` s before greeting, so the visitor can greet first | Greets at once |
+| `norm_greeting_bow` | Greets every visitor with both hands raised and a slight bow, `bow_extent_greeting` (2-9, 2-10, 2-16, 2-17) | A wave |
+| `norm_kinyarwanda_phrases` | "Muraho!" with the greeting, "Murakoze!" with the goodbye bow | English only |
+| `norm_nod` | Nods when the visitor agrees to the tour (3-22) and while preparing the answer to a question (3-26) | No nods |
+| `norm_gratitude_bow` | A slight bow, `bow_extent_gratitude`, at the goodbye and when the visitor says thank you (3-21; no waving, 2-11) | A wave at the goodbye |
+| `norm_respect_bow` | A slight bow, `bow_extent_respect`, at a stop whose `cultural_knowledge` has `BowExtentRespect` (3-23) | No bow |
+| `norm_right_hand_pointing` | Turns until the exhibit is on its right and points with the right hand (2-8), palm up (2-6, `deictic_shape`) | The nearer hand |
+
 
 ### Adapting to the visitor's age and gender
 
@@ -200,7 +218,7 @@ All nodes registered in the factory:
 | `StopAnimateBehavior` | `std_srvs::srv::Trigger` (`/animate_behavior/stop`) | — |
 | `Gesture` | `dec_interfaces::action::Gesture` | `gesture_type`, `location_x/y/z` in |
 | `Navigate` | `nav2_msgs::action::NavigateToPose` (`/navigate_to_pose`); `/text_to_speech` for its lines | `goal_x`, `goal_y`, `goal_theta`, `drive_speech`, `recovery_speech`, `blocked_speech` in |
-| `TurnTo` | `nav2_msgs::action::Spin` (`/spin`) | `heading`, or `target_x`, `target_y`; `within_deg`; or `turn_deg` (relative) in |
+| `TurnTo` | `nav2_msgs::action::Spin` (`/spin`) | `heading`, or `target_x`, `target_y`; `within_deg`, `right_side`; or `turn_deg` (relative) in |
 | `IsRobotNear` | `/tf_nav`, `map -> base_footprint` | `x`, `y`, `within` in |
 | `SetOvertAttention` | `std_srvs::srv::SetBool` (`/overt_attention/set_enabled`) | `enabled` in |
 | `SetBodyTurn` | `std_srvs::srv::SetBool` (`/overt_attention/set_base_turn_enabled`) | `enabled` in |
@@ -219,7 +237,7 @@ All nodes registered in the factory:
 | `SelectExhibit` | — (knowledge base) | `exhibit_list` in; `exhibit_speech`, `exhibit_closing_speech`, `exhibit_goal_x/y/theta`, `exhibit_location_x/y/z` out |
 | `PopExhibitFromList` | — (pure blackboard) | `exhibit_list` in; `remaining_count` out |
 | `LogEvent` | — | `message`, `level` in |
-| `ClassifyTourRequest` | — | `utterance` in; `request` out: `stop`, `skip`, `repeat`, `continue`, `yes` or `question` |
+| `ClassifyTourRequest` | — | `utterance` in; `request` out: `stop`, `skip`, `repeat`, `continue`, `thanks`, `yes` or `question` |
 | `StartTimer`, `IsTimeLeft` | — | `time` out; `since`, `limit` in |
 | `RecordTour` | — (writes `tours.csv`) | the tour's start, outcome and counts in (blackboard defaults) |
 

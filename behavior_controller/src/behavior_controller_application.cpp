@@ -87,6 +87,11 @@
  *       charge (naoqi_driver's /diagnostics); 0 = no check
  *   tour_log_directory (string, default: "~/.ros/tours"): tours.csv, one
  *       line per tour (RecordTour); "" = no record
+ *   norm_greeting_bow, norm_gratitude_bow, norm_respect_bow, norm_nod,
+ *       norm_kinyarwanda_phrases, norm_visitor_greets_first,
+ *       norm_right_hand_pointing (bool, default:
+ *       true): one switch per cultural norm the tours follow (CulturalNorms);
+ *       false gives the behaviour without it, for studies
  *   tree_monitor_enabled (bool, default: true): publish the tree and its node
  *       statuses (/behavior_controller/tree, /behavior_controller/tree_status,
  *       std_msgs/String JSON) for the live viewer, bt_viewer.py
@@ -158,6 +163,14 @@ BehaviorControllerNode::BehaviorControllerNode()
   declare_parameter<double>("stop_time_limit", flow.stopTimeLimit);
   declare_parameter<int>("min_battery_percent", flow.minBatteryPercent);
   declare_parameter<std::string>("tour_log_directory", flow.tourLogDirectory);
+  const CulturalNorms norms;
+  declare_parameter<bool>("norm_greeting_bow", norms.greetingBow);
+  declare_parameter<bool>("norm_gratitude_bow", norms.gratitudeBow);
+  declare_parameter<bool>("norm_respect_bow", norms.respectBow);
+  declare_parameter<bool>("norm_nod", norms.nod);
+  declare_parameter<bool>("norm_kinyarwanda_phrases", norms.kinyarwandaPhrases);
+  declare_parameter<bool>("norm_visitor_greets_first", norms.visitorGreetsFirst);
+  declare_parameter<bool>("norm_right_hand_pointing", norms.rightHandPointing);
   declare_parameter<bool>("tree_monitor_enabled", true);
 
   // Create the companion BT node immediately so main() can add it to the

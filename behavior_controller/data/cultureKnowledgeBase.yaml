@@ -79,6 +79,12 @@ sway_intensity: "ANIMATE_BEHAVIOR"
 utility_phrases:
   english:
     press_yes_no_speech: "Please press Yes or No on my screen"
+    # Kinyarwanda, said with the greeting bow and the goodbye bow
+    # (norm_kinyarwanda_phrases)
+    kinyarwanda_greeting_speech: "Muraho!"
+    kinyarwanda_thanks_speech: "Murakoze!"
+    # The visitor said thank you after an exhibit
+    you_are_welcome_speech: "You are welcome."
     follow_me_speech: "Please follow me"
     maybe_another_time_speech: "Maybe another time"
     # Defaults: an environment knowledge base's own utility_phrases replace

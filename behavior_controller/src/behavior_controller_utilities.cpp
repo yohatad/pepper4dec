@@ -70,6 +70,17 @@ bool ConfigManager::loadFromFile(const std::string & configPath)
     tourFlow.minBatteryPercent = config["min_battery_percent"].as<int>(flow.minBatteryPercent);
     tourFlow.tourLogDirectory =
       config["tour_log_directory"].as<std::string>(flow.tourLogDirectory);
+    const CulturalNorms norms;
+    culturalNorms.greetingBow = config["norm_greeting_bow"].as<bool>(norms.greetingBow);
+    culturalNorms.gratitudeBow = config["norm_gratitude_bow"].as<bool>(norms.gratitudeBow);
+    culturalNorms.respectBow = config["norm_respect_bow"].as<bool>(norms.respectBow);
+    culturalNorms.nod = config["norm_nod"].as<bool>(norms.nod);
+    culturalNorms.kinyarwandaPhrases =
+      config["norm_kinyarwanda_phrases"].as<bool>(norms.kinyarwandaPhrases);
+    culturalNorms.visitorGreetsFirst =
+      config["norm_visitor_greets_first"].as<bool>(norms.visitorGreetsFirst);
+    culturalNorms.rightHandPointing =
+      config["norm_right_hand_pointing"].as<bool>(norms.rightHandPointing);
 
     if (verbose) {
       RCLCPP_INFO(
@@ -107,6 +118,13 @@ void ConfigManager::loadFromParameters(rclcpp_lifecycle::LifecycleNode & node)
   tourFlow.minBatteryPercent =
     static_cast<int>(node.get_parameter("min_battery_percent").as_int());
   tourFlow.tourLogDirectory = node.get_parameter("tour_log_directory").as_string();
+  culturalNorms.greetingBow = node.get_parameter("norm_greeting_bow").as_bool();
+  culturalNorms.gratitudeBow = node.get_parameter("norm_gratitude_bow").as_bool();
+  culturalNorms.respectBow = node.get_parameter("norm_respect_bow").as_bool();
+  culturalNorms.nod = node.get_parameter("norm_nod").as_bool();
+  culturalNorms.kinyarwandaPhrases = node.get_parameter("norm_kinyarwanda_phrases").as_bool();
+  culturalNorms.visitorGreetsFirst = node.get_parameter("norm_visitor_greets_first").as_bool();
+  culturalNorms.rightHandPointing = node.get_parameter("norm_right_hand_pointing").as_bool();
 }
 
 std::string ConfigManager::getScenarioSpecification()           const
@@ -175,6 +193,7 @@ bool KnowledgeManager::loadFromPackage(const std::string & packagePath)
     }
     // Loading again (another environment) must not keep the last one's data.
     utilityPhrases.clear();
+    cultureValues.clear();
     locations.clear();
     tourSpec.reset();
     standbyPose = RobotPose(4.0, 6.8, 90.0);
@@ -183,6 +202,13 @@ bool KnowledgeManager::loadFromPackage(const std::string & packagePath)
 
     YAML::Node cultureConfig = YAML::LoadFile(cultureFilePath);
     readUtilityPhrases(cultureConfig);
+    // The norms' values (bow_extent_greeting, pause_duration, ...), for the
+    // trees' blackboard.
+    for (const auto & entry : cultureConfig) {
+      if (entry.second.IsScalar()) {
+        cultureValues[entry.first.as<std::string>()] = entry.second.as<std::string>();
+      }
+    }
 
     if (ConfigManager::instance().isVerbose()) {
       RCLCPP_INFO(logger, "Loading environment knowledge base from: %s", envFilePath.c_str());
@@ -221,6 +247,11 @@ bool KnowledgeManager::loadFromPackage(const std::string & packagePath)
       // Said after pointing, facing the visitor again (optional)
       if (location["closing_message_english"]) {
         info.closingMessage = location["closing_message_english"].as<std::string>();
+      }
+
+      // Validated: a non-empty list of keys
+      for (const auto & key : location["cultural_knowledge"]) {
+        info.culturalKnowledge.push_back(key.as<std::string>());
       }
 
       locations[locationId] = info;

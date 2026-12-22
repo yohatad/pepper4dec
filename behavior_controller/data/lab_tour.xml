@@ -37,6 +37,13 @@
   and time limits are in the configuration (createRootBlackboard()); the
   phrases in the culture knowledge base. Each tour adds a line to tours.csv
   (RecordTour).
+
+  Cultural norms (CSSR4Africa D1.2): Pepper lets the visitor greet first,
+  greets with raised hands, a slight bow and "Muraho", nods to a yes and
+  while preparing an answer, bows to a thank you and at the goodbye with
+  "Murakoze", and points with the right hand, palm up. Each norm has a switch (norm_* in the configuration); the
+  sizes come from the culture knowledge base (bow_extent_*, nod_extent_*,
+  pause_duration), on the blackboard under their own keys.
 -->
 <root BTCPP_format="4" main_tree_to_execute="TourGuide">
 
@@ -65,6 +72,11 @@
       <Fallback name="TourDecision">
         <Sequence name="AcceptedTour">
           <SubTree ID="QueryVisitorResponse" _autoremap="true"/>
+          <!-- Agreement: a nod (norm_nod, D1.2 3-22) -->
+          <ForceSuccess>
+            <Action ID="Gesture" gesture_type="nod" bow_nod_angle="{nod_extent_agreement}"
+                    gesture_duration="0" _skipIf="!norm_nod"/>
+          </ForceSuccess>
           <Fallback name="TourOrApology">
             <SubTree ID="VisitExhibit" _autoremap="true"/>
             <ScriptCondition name="TourEndedEarly" code="tour_end != ''"/>
@@ -118,7 +130,32 @@
            come back until the next visitor is awaited: while Pepper talks,
            the TTS node's co-speech gestures move it. -->
       <Action ID="StopAnimateBehavior" _skipIf="!idle_animation"/>
-      <Action ID="Gesture" gesture_type="iconic" gesture_name="welcome" gesture_duration="0"/>
+
+      <!-- Let the visitor greet first (norm_visitor_greets_first,
+           turn_taking_initiation_order WAIT): listen pause_duration seconds.
+           Whatever they say, Pepper's greeting answers it. -->
+      <Sequence name="VisitorGreetsFirst" _skipIf="!norm_visitor_greets_first">
+        <Action ID="SetSpeechListening" enabled="true"/>
+        <ForceSuccess>
+          <Action ID="SpeechRecognition" wait="{pause_duration}" transcription="{visitor_greeting}"/>
+        </ForceSuccess>
+        <Action ID="SetSpeechListening" enabled="false"/>
+      </Sequence>
+
+      <!-- Greet with both hands raised and a slight bow (norm_greeting_bow,
+           D1.2 2-9, 2-10, 2-16, 2-17), for every visitor, saying "Muraho"
+           (norm_kinyarwanda_phrases); without the norm, a wave. -->
+      <Parallel success_count="-1" failure_count="1" name="Greeting">
+        <ForceSuccess>
+          <Action ID="Gesture" gesture_type="iconic" gesture_name="welcome" gesture_duration="0"
+                  _skipIf="!norm_greeting_bow"/>
+        </ForceSuccess>
+        <ForceSuccess>
+          <Action ID="Gesture" gesture_type="iconic" gesture_name="wave" gesture_duration="0"
+                  _skipIf="norm_greeting_bow"/>
+        </ForceSuccess>
+        <Action ID="TTS" text="{kinyarwanda_greeting_speech}" _skipIf="!norm_kinyarwanda_phrases"/>
+      </Parallel>
 
       <!-- The visitor's estimated age group, title and volume, for this and
            every later phrase (configuration: gendered_address, age groups).
@@ -208,7 +245,8 @@
                         exhibit_goal_theta="{exhibit_goal_theta}"
                         exhibit_location_x="{exhibit_location_x}"
                         exhibit_location_y="{exhibit_location_y}"
-                        exhibit_location_z="{exhibit_location_z}"/>
+                        exhibit_location_z="{exhibit_location_z}"
+                        exhibit_bow_respect="{exhibit_bow_respect}"/>
                 <!-- Already there (the first stop is often the standby pose):
                      no "follow me" and no arrival line. -->
                 <Script code="at_stop := false"/>
@@ -243,15 +281,24 @@
                      exhibit while pointing, and Nav2 does the turning. -->
                 <Sequence name="PresentExhibit">
                   <Action ID="SetOvertAttention" enabled="true"/>
+                  <!-- A stop tagged BowExtentRespect (the welcome to the lab):
+                       a slight bow first (norm_respect_bow, D1.2 3-23) -->
+                  <ForceSuccess>
+                    <Action ID="Gesture" gesture_type="bow" bow_nod_angle="{bow_extent_respect}"
+                            gesture_duration="0" _skipIf="!exhibit_bow_respect || !norm_respect_bow"/>
+                  </ForceSuccess>
 
                   <Sequence name="TurnToExhibit"
                             _skipIf="exhibit_location_x == 0 &amp;&amp; exhibit_location_y == 0 &amp;&amp; exhibit_location_z == 0">
                     <Action ID="SetOvertAttention" enabled="false"/>
                     <ForceSuccess>
+                      <!-- The right hand points (norm_right_hand_pointing,
+                           D1.2 2-8): the exhibit must be on Pepper's right -->
                       <Action ID="TurnTo"
                               target_x="{exhibit_location_x}"
                               target_y="{exhibit_location_y}"
-                              within_deg="70"/>
+                              within_deg="70"
+                              right_side="{norm_right_hand_pointing}"/>
                     </ForceSuccess>
                   </Sequence>
 
@@ -438,7 +485,7 @@
         </ForceSuccess>
         <Action ID="SetSpeechListening" enabled="false"/>
         <Action ID="ClassifyTourRequest" utterance="{visitor_utterance}" request="{visitor_request}"/>
-        <Switch5 variable="{visitor_request}" case_1="stop" case_2="skip" case_3="repeat" case_4="yes" case_5="question">
+        <Switch6 variable="{visitor_request}" case_1="stop" case_2="skip" case_3="repeat" case_4="yes" case_5="question" case_6="thanks">
           <Action ID="SetBlackboardValue" key="tour_end" value="stopped"/>
           <Sequence name="SkipNextStop">
             <Condition ID="IsListWithExhibit" min_count="2"/>
@@ -449,8 +496,17 @@
           <Action ID="TTS" text="{exhibit_speech}" _skipIf="exhibit_speech == ''"/>
           <SubTree ID="InviteQuestion" _autoremap="true"/>
           <SubTree ID="AnswerQuestion" _autoremap="true"/>
+          <!-- Thanked: "You are welcome" with a slight bow (norm_gratitude_bow,
+               D1.2 3-21), and on to the next stop -->
+          <Parallel success_count="-1" failure_count="1" name="Thanked">
+            <ForceSuccess>
+              <Action ID="Gesture" gesture_type="bow" bow_nod_angle="{bow_extent_gratitude}"
+                      gesture_duration="0" _skipIf="!norm_gratitude_bow"/>
+            </ForceSuccess>
+            <Action ID="TTS" text="{you_are_welcome_speech}"/>
+          </Parallel>
           <AlwaysSuccess name="CarryOn"/>
-        </Switch5>
+        </Switch6>
       </Sequence>
     </ForceSuccess>
   </BehaviorTree>
@@ -462,7 +518,15 @@
   <BehaviorTree ID="AnswerQuestion">
     <Fallback name="AnswerOrApologise">
       <Sequence name="Answer">
-        <Action ID="ConversationManager" prompt="{visitor_utterance}" response="{answer}" intent="{answer_intent}"/>
+        <!-- Comprehension: a nod while the answer is prepared (norm_nod,
+             D1.2 3-26), in the pause before Pepper speaks -->
+        <Parallel success_count="-1" failure_count="1" name="NodWhileThinking">
+          <Action ID="ConversationManager" prompt="{visitor_utterance}" response="{answer}" intent="{answer_intent}"/>
+          <ForceSuccess>
+            <Action ID="Gesture" gesture_type="nod" bow_nod_angle="{nod_extent_comprehension}"
+                    gesture_duration="0" _skipIf="!norm_nod"/>
+          </ForceSuccess>
+        </Parallel>
         <Switch3 variable="{answer_intent}" case_1="STOP" case_2="NEGATIVE" case_3="AFFIRMATIVE">
           <Action ID="SetBlackboardValue" key="tour_end" value="stopped"/>
           <Script code="visitor_request := 'continue'"/>
@@ -505,7 +569,7 @@
       <Action ID="RecordTour"/>
 
       <!-- A completed tour has already said goodbye at its last stop, so it
-           only waves. A declined or failed one gets the short goodbye, one
+           only thanks the visitor (Farewell). A declined or failed one gets the short goodbye, one
            the visitor stopped or that ran out of time its own. A visitor who
            left gets nothing: nobody is there (WaitForVisitor has already said
            goodbye when they did not come to a stop). -->
@@ -533,11 +597,21 @@
         <Action ID="LogEvent" name="CompletedTour" level="info" message="Tour completed"/>
       </Fallback>
 
-      <Action ID="Gesture"
-              gesture_type="iconic"
-              gesture_name="wave"
-              gesture_duration="0"
-              _skipIf="tour_end == 'visitor_left'"/>
+      <!-- Thank the visitor: "Murakoze" (norm_kinyarwanda_phrases) with a
+           slight bow (norm_gratitude_bow, D1.2 3-21; no waving, 2-11);
+           without the norm, a wave. Nothing when the visitor has left. -->
+      <Parallel success_count="-1" failure_count="1" name="Farewell"
+                _skipIf="tour_end == 'visitor_left'">
+        <ForceSuccess>
+          <Action ID="Gesture" gesture_type="bow" bow_nod_angle="{bow_extent_gratitude}"
+                  gesture_duration="0" _skipIf="!norm_gratitude_bow"/>
+        </ForceSuccess>
+        <ForceSuccess>
+          <Action ID="Gesture" gesture_type="iconic" gesture_name="wave" gesture_duration="0"
+                  _skipIf="norm_gratitude_bow"/>
+        </ForceSuccess>
+        <Action ID="TTS" text="{kinyarwanda_thanks_speech}" _skipIf="!norm_kinyarwanda_phrases"/>
+      </Parallel>
       <!-- Return to standby position; failing to must not skip the pause -->
       <Fallback name="ReturnToStandby">
         <SubTree ID="DriveToStandby" _autoremap="true"/>
@@ -670,11 +744,11 @@
 
     <Action ID="ClassifyTourRequest">
       <input_port name="utterance" default="">What the visitor said (empty: nothing)</input_port>
-      <output_port name="request">stop, skip, repeat, continue, yes or question</output_port>
+      <output_port name="request">stop, skip, repeat, continue, thanks, yes or question</output_port>
     </Action>
 
     <Action ID="StartTimer">
-      <output_port name="time">Now, in seconds since the epoch</output_port>
+      <output_port name="time">Now, in seconds on a steady clock</output_port>
     </Action>
 
     <Action ID="RecordTour">
@@ -696,6 +770,7 @@
       <output_port name="exhibit_location_x">Gesture target x (metres)</output_port>
       <output_port name="exhibit_location_y">Gesture target y (metres)</output_port>
       <output_port name="exhibit_location_z">Gesture target z (metres)</output_port>
+      <output_port name="exhibit_bow_respect">The stop's cultural_knowledge has BowExtentRespect</output_port>
     </Action>
 
     <Action ID="RetrieveListOfExhibits">

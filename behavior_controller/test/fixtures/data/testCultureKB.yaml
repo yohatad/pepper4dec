@@ -1,5 +1,8 @@
 # Test fixture: minimal culture knowledge base with two utility phrases,
-# one integer-keyed (like the shipped KB) and one string-keyed.
+# one integer-keyed (like the shipped KB) and one string-keyed, and two norm
+# values.
+bow_extent_greeting: 10
+deictic_shape: "PALM_UPWARDS"
 utility_phrases:
   english:
     1: "Hello from the test fixture"

@@ -535,6 +535,20 @@ TEST(TurnNeeded, TurnsTheShortWayAndOnlyAsFarAsNeeded) {
   EXPECT_EQ(turn(0, -71, 70), 0);
 }
 
+// For the right hand (D1.2 2-8): the target ends up 10 to 70 degrees right.
+TEST(TurnNeeded, BringsTheTargetToTheRightForTheRightHand) {
+  constexpr double deg = M_PI / 180.0;
+  const auto turn = [deg](double heading, double bearing) {
+      return turnNeeded(heading * deg, bearing * deg, 70 * deg, true) / deg;
+    };
+  EXPECT_EQ(turn(0, -40), 0);                  // already on the right
+  EXPECT_NEAR(turn(0, 30), 45, 1e-9);          // on the left: turn left past it, to -15
+  EXPECT_NEAR(turn(0, 0), 15, 1e-9);           // straight ahead
+  EXPECT_NEAR(turn(0, -100), -35, 1e-9);       // too far right: to -65
+  EXPECT_NEAR(turn(0, 170), -175, 1e-9);       // behind: the short way, clockwise
+  EXPECT_EQ(turn(0, -12), 0);
+}
+
 /// TurnTo tests: /spin recorded, Pepper at (1, 2) facing 90 deg, the pose known to the tree.
 class TurnToTest : public BtRosTest
 {
@@ -1174,7 +1188,7 @@ TEST_F(BtRosTest, BlackboardNodesSetAndCompareStrings) {
 TEST(TourRequest, WhatTheVisitorAsksForBetweenStops) {
   using behavior_controller::tourRequest;
   EXPECT_EQ(tourRequest(""), "continue");
-  EXPECT_EQ(tourRequest("No thanks."), "continue");
+  EXPECT_EQ(tourRequest("No thanks."), "thanks");   // a thank you, and on
   EXPECT_EQ(tourRequest("let's move on"), "continue");
   EXPECT_EQ(tourRequest("Next!"), "continue");
   EXPECT_EQ(tourRequest("Stop, please."), "stop");
@@ -1191,6 +1205,12 @@ TEST(TourRequest, WhatTheVisitorAsksForBetweenStops) {
   EXPECT_EQ(tourRequest("Who built this robot"), "question");
   // Longer sentences go to conversation_manager, whatever words they hold.
   EXPECT_EQ(tourRequest("where do I have to go next to see the robots"), "question");
+  // Thanks, and on to the next stop; a stop or a question wins over it
+  EXPECT_EQ(tourRequest("Thank you"), "thanks");
+  EXPECT_EQ(tourRequest("No thanks"), "thanks");
+  EXPECT_EQ(tourRequest("Murakoze"), "thanks");
+  EXPECT_EQ(tourRequest("That's enough, thank you"), "stop");
+  EXPECT_EQ(tourRequest("Thanks, what is that?"), "question");
 }
 
 TEST(DriveCommentary, OnTheWayOnceAfterAFewSeconds) {

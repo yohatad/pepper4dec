@@ -209,6 +209,13 @@ TEST(Singletons, KnowledgeManagerLoadsFixturePackage) {
   EXPECT_EQ(booth.description, "Test booth");
   EXPECT_EQ(booth.gestureMessage, "");    // empty message is allowed
   EXPECT_EQ(booth.closingMessage, "");    // optional, absent here
+  EXPECT_EQ(booth.culturalKnowledge, (std::vector<std::string>{"TestNorm", "OtherNorm"}));
+
+  // The culture knowledge base's values, as text; utility_phrases is not one
+  const auto & values = km.getCultureValues();
+  EXPECT_EQ(values.at("bow_extent_greeting"), "10");
+  EXPECT_EQ(values.at("deictic_shape"), "PALM_UPWARDS");
+  EXPECT_EQ(values.count("utility_phrases"), 0u);
 
   EXPECT_THROW(km.getLocationInfo("ghost"), std::runtime_error);
 
@@ -333,4 +340,32 @@ TEST(ConfigManager, TourFlowDefaultsAndOverrides) {
   EXPECT_DOUBLE_EQ(set.stopTimeLimit, 60.0);
   EXPECT_EQ(set.minBatteryPercent, 0);
   EXPECT_EQ(set.tourLogDirectory, "");
+}
+
+TEST(ConfigManager, CulturalNormsAreOnUnlessSwitchedOff) {
+  const std::string config = ::testing::TempDir() + "behavior_controller_norms.yaml";
+  std::ofstream(config) << "verbose_mode: false\n";
+  ASSERT_TRUE(ConfigManager::instance().loadFromFile(config));
+  const auto & on = ConfigManager::instance().getCulturalNorms();
+  EXPECT_TRUE(on.greetingBow);
+  EXPECT_TRUE(on.gratitudeBow);
+  EXPECT_TRUE(on.respectBow);
+  EXPECT_TRUE(on.nod);
+  EXPECT_TRUE(on.kinyarwandaPhrases);
+  EXPECT_TRUE(on.visitorGreetsFirst);
+  EXPECT_TRUE(on.rightHandPointing);
+
+  std::ofstream(config) <<
+    "norm_greeting_bow: false\nnorm_gratitude_bow: false\nnorm_respect_bow: false\n"
+    "norm_nod: false\nnorm_kinyarwanda_phrases: false\nnorm_visitor_greets_first: false\n"
+    "norm_right_hand_pointing: false\n";
+  ASSERT_TRUE(ConfigManager::instance().loadFromFile(config));
+  const auto & off = ConfigManager::instance().getCulturalNorms();
+  EXPECT_FALSE(off.greetingBow);
+  EXPECT_FALSE(off.gratitudeBow);
+  EXPECT_FALSE(off.respectBow);
+  EXPECT_FALSE(off.nod);
+  EXPECT_FALSE(off.kinyarwandaPhrases);
+  EXPECT_FALSE(off.visitorGreetsFirst);
+  EXPECT_FALSE(off.rightHandPointing);
 }
