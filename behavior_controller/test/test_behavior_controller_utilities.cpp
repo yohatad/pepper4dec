@@ -354,11 +354,15 @@ TEST(ConfigManager, CulturalNormsAreOnUnlessSwitchedOff) {
   EXPECT_TRUE(on.kinyarwandaPhrases);
   EXPECT_TRUE(on.visitorGreetsFirst);
   EXPECT_TRUE(on.rightHandPointing);
+  EXPECT_TRUE(on.socialPhrases);
+  EXPECT_TRUE(on.formalTitle);
+  EXPECT_TRUE(on.answerPause);
 
   std::ofstream(config) <<
     "norm_greeting_bow: false\nnorm_gratitude_bow: false\nnorm_respect_bow: false\n"
     "norm_nod: false\nnorm_kinyarwanda_phrases: false\nnorm_visitor_greets_first: false\n"
-    "norm_right_hand_pointing: false\n";
+    "norm_right_hand_pointing: false\nnorm_social_phrases: false\nnorm_formal_title: false\n"
+    "norm_answer_pause: false\n";
   ASSERT_TRUE(ConfigManager::instance().loadFromFile(config));
   const auto & off = ConfigManager::instance().getCulturalNorms();
   EXPECT_FALSE(off.greetingBow);
@@ -368,4 +372,7 @@ TEST(ConfigManager, CulturalNormsAreOnUnlessSwitchedOff) {
   EXPECT_FALSE(off.kinyarwandaPhrases);
   EXPECT_FALSE(off.visitorGreetsFirst);
   EXPECT_FALSE(off.rightHandPointing);
+  EXPECT_FALSE(off.socialPhrases);
+  EXPECT_FALSE(off.formalTitle);
+  EXPECT_FALSE(off.answerPause);
 }

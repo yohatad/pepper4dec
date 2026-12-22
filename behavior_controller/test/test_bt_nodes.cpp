@@ -224,9 +224,14 @@ TEST_F(BtRosTest, EstimatedVisitorGetsTitleAndVolume) {
   setGenderedAddress(true, 0.8);
   auto tts = serveAction<TTS>(
     "/text_to_speech", [](const TTS::Goal &) {return withMessage<TTS>(true, "spoken");});
-  // face_1 holds the gaze; face_0, nearer in the list, does not.
+  // face_1 holds the gaze; face_0, first in the list, does not. face_0 is 5 m
+  // away: a passer-by, not part of a group (which would get the group's title).
   publishEvery<FaceDetection>(
-    "/face_detection/data", milliseconds(50), []() {return bt_test::faces({false, true});});
+    "/face_detection/data", milliseconds(50), []() {
+      auto faces = bt_test::faces({false, true});
+      faces.centroids[0].z = 5.0;
+      return faces;
+    });
   publishEvery<AgeGender>(
     "/face_detection/age_gender_results", milliseconds(50), [n = 0]() mutable {
       ++n;
@@ -1248,6 +1253,31 @@ TEST(DriveCommentary, TurningOnTheSpotIsNotBlocked) {
   }
 }
 
+// The visitors Pepper talks to: faces within 3 m, or of unknown distance.
+TEST(VisitorCount, FacesCloseEnough) {
+  auto faces = bt_test::faces({true, false, true});
+  faces.centroids[0].z = 1.5;
+  faces.centroids[1].z = 5.0;
+  faces.centroids[2].z = 0.0;
+  faces.width = {0.0F, 0.0F, 0.0F};
+  EXPECT_EQ(behavior_controller::visitorCount(faces, 3.0), 2);
+  EXPECT_EQ(behavior_controller::visitorCount(bt_test::faces({}), 3.0), 0);
+}
+
+// D1.2 2-21: a formal title when no other is said; a group's own.
+TEST(AddressTitle, FormalWhenNoOtherTitle) {
+  using behavior_controller::addressTitle;
+  const std::string guest = "honoured guest", guests = "honoured guests";
+  EXPECT_EQ(addressTitle("", "", 1, true, guest, guests), guest);
+  EXPECT_EQ(addressTitle("", "older", 1, true, guest, guests), guest);
+  EXPECT_EQ(addressTitle("madam", "adult", 1, true, guest, guests), "madam");
+  EXPECT_EQ(addressTitle("", "child", 1, true, guest, guests), "");
+  EXPECT_EQ(addressTitle("sir", "adult", 3, true, guest, guests), guests);
+  EXPECT_EQ(addressTitle("", "", 1, false, guest, guests), "");
+  EXPECT_EQ(addressTitle("sir", "adult", 1, false, guest, guests), "sir");
+  EXPECT_EQ(addressTitle("sir", "adult", 2, false, guest, guests), "");
+}
+
 TEST(FaceDistance, DepthElseBoxWidth) {
   auto msg = bt_test::faces({true, true});
   msg.centroids[1].z = 0.0;
@@ -1395,6 +1425,21 @@ TEST_F(BtRosTest, IsTimeLeftUntilTheLimit) {
          <IsTimeLeft since="{start}" limit="60"/>
          <Sleep msec="50"/>
          <Inverter><IsTimeLeft since="{start}" limit="0.01"/></Inverter>
+       </Sequence>)");
+  EXPECT_EQ(tickUntilDone(tree), NodeStatus::SUCCESS);
+}
+
+// The answer waits until pause_duration has passed since the visitor spoke.
+TEST_F(BtRosTest, WaitSinceWaitsOnlyForWhatIsLeft) {
+  auto tree = treeFromText(
+    R"(<Sequence>
+         <StartTimer time="{heard_at}"/>
+         <Sleep msec="100"/>
+         <StartTimer time="{before}"/>
+         <WaitSince since="{heard_at}" seconds="0.3"/>
+         <Inverter><IsTimeLeft since="{heard_at}" limit="0.3"/></Inverter>
+         <IsTimeLeft since="{before}" limit="0.29"/>
+         <WaitSince since="{heard_at}" seconds="0"/>
        </Sequence>)");
   EXPECT_EQ(tickUntilDone(tree), NodeStatus::SUCCESS);
 }

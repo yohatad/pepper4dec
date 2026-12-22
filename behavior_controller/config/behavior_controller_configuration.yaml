@@ -90,6 +90,9 @@ behavior_controller:
     norm_kinyarwanda_phrases: true     # "Muraho" when greeting, "Murakoze" when thanking
     norm_visitor_greets_first: true    # listen pause_duration s before greeting
     norm_right_hand_pointing: true     # point with the right hand only; false: the nearer hand
+    norm_social_phrases: true          # a preamble before the tour question, a social phrase at the goodbye
+    norm_formal_title: true            # "honoured guest(s)" when no gendered title is said
+    norm_answer_pause: true            # pause_duration s between the visitor's last word and the answer
 
     # =========================================================================
     # Knowledge Base Settings

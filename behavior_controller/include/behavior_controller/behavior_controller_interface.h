@@ -204,6 +204,15 @@ struct CulturalNorms
   /// Point with the right hand only (2-8): turn until the exhibit is on the
   /// right; off: either hand, the nearer one.
   bool rightHandPointing = true;
+  /// A preamble before the tour question ("It is nice to meet you. How are
+  /// you?", 2-22) and a social phrase at the goodbye (2-25).
+  bool socialPhrases = true;
+  /// A formal title (2-21): "honoured guest" (title_neutral), "honoured
+  /// guests" for a group, when no gendered title is said; not to a child.
+  bool formalTitle = true;
+  /// At least pause_duration seconds between the visitor's last word and
+  /// the answer (3-10), counting the time already spent on it.
+  bool answerPause = true;
 };
 
 /**
@@ -1097,6 +1106,23 @@ VisitorProfile visitorProfile(
 std::string fillTitle(const std::string & text, const std::string & title);
 
 /**
+ * @brief How many faces in @p faces are within @p maxDistance (m): the
+ *        visitors Pepper is talking to. A face of unknown distance counts.
+ */
+int visitorCount(const dec_interfaces::msg::FaceDetection & faces, double maxDistance);
+
+/**
+ * @brief The title to address the visitors with: for a group (@p count > 1)
+ *        @p neutralGroup when @p formal, else none; for one visitor the
+ *        @p gendered title when there is one, else @p neutral when @p formal
+ *        and the visitor is not a child (CSSR4Africa D1.2 2-21).
+ */
+std::string addressTitle(
+  const std::string & gendered, const std::string & ageGroup, int count, bool formal,
+  const std::string & neutral, const std::string & neutralGroup);
+
+
+/**
  * @brief The text of utility phrase @p phraseId for @p ageGroup: its variant
  * "<phraseId>_<ageGroup>" when @p phrases has one, else its own text.
  */
@@ -1221,6 +1247,23 @@ public:
 
   static BT::PortsList providedPorts();
   BT::NodeStatus tick() override;
+};
+
+/**
+ * @class WaitSince
+ * @brief RUNNING until "seconds" have passed since "since" (a StartTimer
+ *        time), then SUCCESS; at once when they already have.
+ */
+class WaitSince : public BT::StatefulActionNode
+{
+public:
+  WaitSince(const std::string & name, const BT::NodeConfig & config)
+  : BT::StatefulActionNode(name, config) {}
+
+  static BT::PortsList providedPorts();
+  BT::NodeStatus onStart() override {return onRunning();}
+  BT::NodeStatus onRunning() override;
+  void onHalted() override {}
 };
 
 /**

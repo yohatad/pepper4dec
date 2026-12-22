@@ -232,12 +232,14 @@ const char * const kTourPhraseKeys[] = {
   "skip_speech", "tour_stopped_speech", "time_up_speech", "kinyarwanda_greeting_speech",
   "kinyarwanda_thanks_speech", "you_are_welcome_speech"};
 
-/// "say <phrase>" for the culture knowledge base phrase @p id, as said to a
-/// visitor without an age/gender estimate: no title, no age variant.
+/// "say <phrase>" for the culture knowledge base phrase @p id, as said to one
+/// visitor without an age/gender estimate: the formal title (title_neutral,
+/// norm_formal_title), no age variant.
 std::string say(const std::string & id)
 {
+  auto & knowledge = KnowledgeManager::instance();
   return "say " + behavior_controller::fillTitle(
-    KnowledgeManager::instance().getUtilityPhrase(id), "");
+    knowledge.getUtilityPhrase(id), knowledge.getUtilityPhrase("title_neutral"));
 }
 
 /// "say" the tour question: the environment knowledge base's query_tour_speech.
@@ -301,11 +303,16 @@ class ScenarioTest : public BtRosTest
 {
 protected:
   /// A tour's blackboard (::tourBlackboard()); the visitor now waits to be
-  /// spoken to.
+  /// spoken to. Without the preamble and the parting phrase
+  /// (norm_social_phrases): the preamble's listen would take the visitor's
+  /// answer to the tour question. VisitorHearsAPreambleAndAPartingPhrase
+  /// has them.
   BT::Blackboard::Ptr tourBlackboard(unsigned cooldown_msec = 0)
   {
     *pepper_spoke_ = false;
-    return ::tourBlackboard(cooldown_msec);
+    auto blackboard = ::tourBlackboard(cooldown_msec);
+    blackboard->set<bool>("norm_social_phrases", false);
+    return blackboard;
   }
 
   void startWorld(const std::string & visitor_says, int turns = 1000)
@@ -460,8 +467,10 @@ protected:
         if (!visitor->present) {
           return FaceDetection{};   // as face_detection publishes when nobody is in view
         }
-        auto msg = bt_test::faces({true});
-        msg.centroids[0].z = visitor->distance;
+        auto msg = bt_test::faces(std::vector<bool>(visitor->count, true));
+        for (auto & centroid : msg.centroids) {
+          centroid.z = visitor->distance;
+        }
         return msg;
       });
     auto mic_on = mic_on_;
@@ -504,6 +513,13 @@ protected:
   }
 
   /// The visitor's distance from the camera (m), as face_detection reports it.
+  /// @p count visitors, all looking at Pepper at the same distance.
+  void setVisitorCount(int count)
+  {
+    std::lock_guard<std::mutex> lock(visitor_->mutex);
+    visitor_->count = count;
+  }
+
   void setVisitorDistance(double distance)
   {
     std::lock_guard<std::mutex> lock(visitor_->mutex);
@@ -570,6 +586,7 @@ private:
     std::string says;
     double distance = 1.5;
     bool present = true;
+    int count = 1;
   };
 
   struct Unreachable
@@ -1478,6 +1495,43 @@ TEST_F(ScenarioTest, PepperListensBeforeItGreets) {
   EXPECT_TRUE(events("say").front() == say("kinyarwanda_greeting_speech")) << eventLog();
 }
 
+// The preamble before the tour question and the parting phrase (D1.2 2-22,
+// 2-25): "How are you?" gets the visitor's answer and "I am well, thank you".
+TEST_F(ScenarioTest, VisitorHearsAPreambleAndAPartingPhrase) {
+  ASSERT_NO_FATAL_FAILURE(loadKnowledgeBase("labEnvironmentKnowledgeBase.yaml"));
+  startWorld("fine thank you", /*turns=*/ 1);
+  auto blackboard = tourBlackboard();
+  blackboard->set<bool>("norm_social_phrases", true);
+  auto tree = treeFromFile(dataPath("lab_tour.xml"), blackboard);
+  ASSERT_EQ(tickUntilDone(tree, milliseconds(60000)), NodeStatus::SUCCESS) << eventLog();
+
+  auto & knowledge = KnowledgeManager::instance();
+  const std::string preamble = "say " + knowledge.getCultureValues().at("phrase_preamble_english");
+  const std::string parting = "say " + knowledge.getCultureValues().at("phrase_social_english");
+  EXPECT_EQ(
+    events("say"),
+    greeted(
+      {preamble, say("preamble_reply_speech"), tourQuestion(),
+        say("repeat_question_speech"), say("maybe_another_time_speech"),
+        say("brief_goodbye_speech"), parting, farewell()}));
+}
+
+// A group (two faces close by) is addressed as "honoured guests" and hears
+// the _group variants (norm_formal_title).
+TEST_F(ScenarioTest, GroupIsAddressedAsAGroup) {
+  ASSERT_NO_FATAL_FAILURE(loadKnowledgeBase("labEnvironmentKnowledgeBase.yaml"));
+  startWorld("no thank you");
+  setVisitorCount(2);
+  auto tree = treeFromFile(dataPath("lab_tour.xml"), tourBlackboard());
+  ASSERT_EQ(tickUntilDone(tree, milliseconds(60000)), NodeStatus::SUCCESS) << eventLog();
+
+  auto & knowledge = KnowledgeManager::instance();
+  const std::string welcome = "say " + behavior_controller::fillTitle(
+    knowledge.getUtilityPhrase("welcome_speech"),
+    knowledge.getUtilityPhrase("title_neutral_group"));
+  EXPECT_EQ(count(events("say"), welcome), 1u) << eventLog();
+}
+
 // Each norm can be switched off (norm_*), for a study's comparison: then
 // Pepper waves, speaks English only, does not nod and greets at once.
 TEST_F(ScenarioTest, TourWithoutTheCulturalNorms) {
@@ -1486,7 +1540,8 @@ TEST_F(ScenarioTest, TourWithoutTheCulturalNorms) {
   auto blackboard = tourBlackboard();
   for (const char * norm : {"norm_greeting_bow", "norm_gratitude_bow", "norm_respect_bow",
       "norm_nod", "norm_kinyarwanda_phrases", "norm_visitor_greets_first",
-      "norm_right_hand_pointing"})
+      "norm_right_hand_pointing", "norm_social_phrases", "norm_formal_title",
+      "norm_answer_pause"})
   {
     blackboard->set<bool>(norm, false);
   }

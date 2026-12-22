@@ -12,6 +12,9 @@
 # ── Goal ──────────────────────────────────────────────────────────────────────
 # Natural-language question or utterance to process
 string prompt
+# How many visitors Pepper is talking to (behavior_controller's
+# {visitor_count}); 0 = unknown. More than one: the answer addresses them all.
+int32 visitor_count
 
 ---
 

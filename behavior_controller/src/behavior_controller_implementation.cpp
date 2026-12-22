@@ -783,6 +783,8 @@ BT::PortsList ConversationManagerNode::providedPorts()
   return {
     BT::InputPort<std::string>("action_name", "/conversation_manager", "Action server name"),
     BT::InputPort<std::string>("prompt", "", "Natural-language prompt to send"),
+    BT::InputPort<int>(
+      "visitor_count", "{visitor_count}", "Visitors Pepper is talking to (0 or none: unknown)"),
     BT::OutputPort<std::string>("response", "Full answer text from the LLM"),
     BT::OutputPort<std::string>(
       "intent",
@@ -804,6 +806,7 @@ bool ConversationManagerNode::setGoal(Goal & goal)
   }
 
   goal.prompt = prompt.value();
+  goal.visitor_count = getInput<int>("visitor_count").value_or(0);
 
   if (ConfigManager::instance().isVerbose()) {
     RCLCPP_INFO(
@@ -1752,24 +1755,43 @@ BT::NodeStatus GetVisitorProfile::finish()
     estimate, ConfigManager::instance().getVisitorAdaptation(), phrase("title_male", "sir"),
     phrase("title_female", "madam"));
 
+  // The visitors in front of Pepper, within 3 m: one, or a group.
+  constexpr double kGroupDistance = 3.0;
+  int count = 1;
+  {
+    std::lock_guard<std::mutex> lock(mutex_);
+    if (latestFaces_) {
+      count = std::max(1, behavior_controller::visitorCount(*latestFaces_, kGroupDistance));
+    }
+  }
+  const std::string title = behavior_controller::addressTitle(
+    profile.title, profile.ageGroup, count,
+    ConfigManager::instance().getCulturalNorms().formalTitle, phrase("title_neutral", ""),
+    phrase("title_neutral_group", ""));
+
   auto root = config().blackboard->rootBlackboard();
   root->set<std::string>("visitor_age_group", profile.ageGroup);
-  root->set<std::string>("visitor_title", profile.title);
+  root->set<std::string>("visitor_title", title);
   root->set<double>("visitor_volume_scale", profile.volumeScale);
+  root->set<int>("visitor_count", count);
+  // A group hears a phrase's _group variant, one visitor its age group's.
   for (const auto & [id, text] : phrases) {
-    const bool variant = std::regex_search(id, std::regex("_(child|adult|older)$"));
-    if (!variant) {
-      root->set<std::string>(
-        id, behavior_controller::phraseForAgeGroup(phrases, id, profile.ageGroup));
+    const bool variant = std::regex_search(id, std::regex("_(child|adult|older|group)$"));
+    if (variant) {
+      continue;
     }
+    auto group = phrases.find(id + "_group");
+    root->set<std::string>(
+      id, count > 1 && group != phrases.end() ? group->second :
+      behavior_controller::phraseForAgeGroup(phrases, id, profile.ageGroup));
   }
 
   RCLCPP_INFO(
     rclcpp::get_logger("behavior_controller"),
-    "[GetVisitorProfile] %s: age group '%s', title '%s', volume %.2f",
+    "[GetVisitorProfile] %s: age group '%s', %d visitor(s), title '%s', volume %.2f",
     estimate ? ("person " + estimate->person_label_id + ", " +
     std::to_string(estimate->estimation_count) + " estimate(s)").c_str() : "no estimate",
-    profile.ageGroup.c_str(), profile.title.c_str(), profile.volumeScale);
+    profile.ageGroup.c_str(), count, title.c_str(), profile.volumeScale);
   return BT::NodeStatus::SUCCESS;
 }
 
@@ -2362,6 +2384,31 @@ std::string fillTitle(const std::string & text, const std::string & title)
   return out;
 }
 
+int visitorCount(const dec_interfaces::msg::FaceDetection & faces, double maxDistance)
+{
+  int count = 0;
+  for (size_t i = 0; i < faces.face_label_id.size(); ++i) {
+    const double distance = faceDistance(faces, i, 525.0, 0.31);
+    if (distance <= 0.0 || distance <= maxDistance) {
+      ++count;
+    }
+  }
+  return count;
+}
+
+std::string addressTitle(
+  const std::string & gendered, const std::string & ageGroup, int count, bool formal,
+  const std::string & neutral, const std::string & neutralGroup)
+{
+  if (count > 1) {
+    return formal ? neutralGroup : "";
+  }
+  if (!gendered.empty()) {
+    return gendered;
+  }
+  return formal && ageGroup != "child" ? neutral : "";
+}
+
 std::string phraseForAgeGroup(
   const std::unordered_map<std::string, std::string> & phrases, const std::string & phraseId,
   const std::string & ageGroup)
@@ -2626,6 +2673,25 @@ BT::NodeStatus IsTimeLeft::tick()
          BT::NodeStatus::SUCCESS : BT::NodeStatus::FAILURE;
 }
 
+BT::PortsList WaitSince::providedPorts()
+{
+  return {
+    BT::InputPort<double>("since", "{heard_at}", "A StartTimer time"),
+    // float, as SpeechRecognition's wait: both read {pause_duration}
+    BT::InputPort<float>("seconds", 0.0F, "How long after it to wait until"),
+  };
+}
+
+BT::NodeStatus WaitSince::onRunning()
+{
+  const auto since = getInput<double>("since");
+  const double seconds = getInput<float>("seconds").value_or(0.0F);
+  if (!since || steadySeconds() - since.value() >= seconds) {
+    return BT::NodeStatus::SUCCESS;
+  }
+  return BT::NodeStatus::RUNNING;
+}
+
 IsBatteryOk::IsBatteryOk(
   const std::string & name, const BT::NodeConfig & config, std::shared_ptr<rclcpp::Node> node)
 : BT::SyncActionNode(name, config)
@@ -2811,6 +2877,7 @@ void registerNodes(BT::BehaviorTreeFactory & factory, const BT::RosNodeParams & 
   factory.registerNodeType<ClassifyTourRequest>("ClassifyTourRequest");
   factory.registerNodeType<StartTimer>("StartTimer");
   factory.registerNodeType<IsTimeLeft>("IsTimeLeft");
+  factory.registerNodeType<WaitSince>("WaitSince");
   factory.registerNodeType<RecordTour>("RecordTour");
   factory.registerNodeType<IsVisitorResponseYes>("IsVisitorResponseYes", params);
 
@@ -2931,6 +2998,11 @@ BT::Blackboard::Ptr createRootBlackboard()
   blackboard->set<bool>("norm_kinyarwanda_phrases", norms.kinyarwandaPhrases);
   blackboard->set<bool>("norm_visitor_greets_first", norms.visitorGreetsFirst);
   blackboard->set<bool>("norm_right_hand_pointing", norms.rightHandPointing);
+  blackboard->set<bool>("norm_social_phrases", norms.socialPhrases);
+  blackboard->set<bool>("norm_formal_title", norms.formalTitle);
+  blackboard->set<bool>("norm_answer_pause", norms.answerPause);
+  // One visitor until GetVisitorProfile counts them.
+  blackboard->set<int>("visitor_count", 1);
   // Distances, waits and limits of the tours (TourFlow).
   const TourFlow & flow = ConfigManager::instance().getTourFlow();
   blackboard->set<double>("greet_distance", flow.greetDistance);

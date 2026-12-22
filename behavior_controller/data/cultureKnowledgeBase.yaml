@@ -85,6 +85,17 @@ utility_phrases:
     kinyarwanda_thanks_speech: "Murakoze!"
     # The visitor said thank you after an exhibit
     you_are_welcome_speech: "You are welcome."
+    # Said when the visitor answers the preamble (phrase_preamble_english,
+    # norm_social_phrases)
+    preamble_reply_speech: "I am well, thank you."
+    # A formal title when no gendered one is said (norm_formal_title): for one
+    # visitor (not a child) and for a group
+    title_neutral: "honoured guest"
+    title_neutral_group: "honoured guests"
+    # P_group variants are said to a group (more than one face within 3 m)
+    after_exhibit_speech_group: "Does anyone have a question about this, or shall we move on?"
+    still_there_speech_group: "Are you all still with me?"
+    wait_for_visitor_speech_group: "Shall I wait for everyone?"
     follow_me_speech: "Please follow me"
     maybe_another_time_speech: "Maybe another time"
     # Defaults: an environment knowledge base's own utility_phrases replace

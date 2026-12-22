@@ -64,7 +64,7 @@ Managed via `config/behavior_controller_configuration.yaml`:
 | `tour_time_limit`, `stop_time_limit` | Seconds for a tour (no new stop after it) and for a stop's questions; 0: no limit | `1200.0`, `300.0` |
 | `min_battery_percent` | Engage no visitor below this battery charge (naoqi_driver's `/diagnostics`); 0: no check | `20` |
 | `tour_log_directory` | `tours.csv` goes here, one line per tour; `""`: no record | `~/.ros/tours` |
-| `norm_greeting_bow`, `norm_gratitude_bow`, `norm_respect_bow`, `norm_nod`, `norm_kinyarwanda_phrases`, `norm_visitor_greets_first`, `norm_right_hand_pointing` | One switch per cultural norm (below); `false` gives the behaviour without it, for studies | `true` |
+| `norm_greeting_bow`, `norm_gratitude_bow`, `norm_respect_bow`, `norm_nod`, `norm_kinyarwanda_phrases`, `norm_visitor_greets_first`, `norm_right_hand_pointing`, `norm_social_phrases`, `norm_formal_title`, `norm_answer_pause` | One switch per cultural norm (below); `false` gives the behaviour without it, for studies | `true` |
 
 ### The tours and the visitor
 
@@ -73,7 +73,14 @@ are utility phrases in `data/cultureKnowledgeBase.yaml`.
 
 - **Greeting**: only someone who makes eye contact within `greet_distance`, and not while the
   battery is below `min_battery_percent` (then the tree waits a minute and checks again).
+- **Welcome**: after the greeting, a preamble ("It is nice to meet you. How are you?"), a 4 s
+  listen, and "I am well, thank you." if the visitor answered.
 - **Tour question**: silence or an unclear answer gets the question once more.
+- **Groups**: the faces within 3 m are the visitors. With more than one, a phrase `P` with a
+  `P_group` variant is said in it ("Are you all still with me?"), the title is the group's, and
+  the count goes to conversation_manager (`visitor_count`).
+- **Answers**: Pepper starts an answer no sooner than `pause_duration` s after the question was
+  heard; time spent recognising and preparing it counts (`WaitSince`).
 - **Driving**: "Please follow me", then during the drive (`Navigate`'s `drive_speech`,
   `recovery_speech`, `blocked_speech`): a line a few seconds into a longer drive, one when Nav2
   starts a recovery, "Excuse me, may I pass?" when Pepper has not moved for 6 s. "Here we are" on
@@ -115,6 +122,9 @@ whose values are on the tree's blackboard under their own keys (`{bow_extent_gre
 | `norm_gratitude_bow` | A slight bow, `bow_extent_gratitude`, at the goodbye and when the visitor says thank you (3-21; no waving, 2-11) | A wave at the goodbye |
 | `norm_respect_bow` | A slight bow, `bow_extent_respect`, at a stop whose `cultural_knowledge` has `BowExtentRespect` (3-23) | No bow |
 | `norm_right_hand_pointing` | Turns until the exhibit is on its right and points with the right hand (2-8), palm up (2-6, `deictic_shape`) | The nearer hand |
+| `norm_social_phrases` | The preamble after the welcome (2-22) and `phrase_social_english` before the goodbye (2-25) | Neither |
+| `norm_formal_title` | Where a phrase has `{title}` and no gendered title is said: "honoured guest", for a group "honoured guests" (`title_neutral`, `title_neutral_group`; 2-21); none for a child | No title |
+| `norm_answer_pause` | An answer starts no sooner than `pause_duration` s after the question (3-10) | At once |
 
 
 ### Adapting to the visitor's age and gender
@@ -131,7 +141,8 @@ before the tour question, waits up to 2 s for the visitor's estimate and then se
 - the **title**: where a phrase has `{title}`, the culture knowledge base's `title_male` or
   `title_female` ("sir", "madam"), only with `gendered_address: true`, for an adult or older
   visitor estimated at least `title_min_estimates` times at a mean probability of at least
-  `title_min_confidence`. Otherwise `{title}` is left out ("Hello {title}!" is said "Hello!").
+  `title_min_confidence`. Otherwise "honoured guest" (`norm_formal_title`), or nothing for a child
+  or with the norm off ("Hello {title}!" is then said "Hello!").
 
 The estimates have not been checked against what visitors report (face_detection logs them to
 `~/.ros/age_gender/` for that). Without them (`age_gender:=false`, the default) Pepper's speech is
@@ -211,7 +222,7 @@ All nodes registered in the factory:
 | BT Node | ROS2 Interface | Key Ports |
 |---------|---------------|-----------|
 | `TTS` | `dec_interfaces::action::TTS` (`/text_to_speech`) | `text` in; `status`, `message` out |
-| `ConversationManager` | `dec_interfaces::action::ConversationManager` (`/conversation_manager`) | `prompt` in; `response`, `intent`, `confidence`, `status` out |
+| `ConversationManager` | `dec_interfaces::action::ConversationManager` (`/conversation_manager`) | `prompt`, `visitor_count` in; `response`, `intent`, `confidence`, `status` out |
 | `SpeechRecognition` | `dec_interfaces::action::SpeechRecognition` | `wait` in; `transcription`, `status` out |
 | `SpeechWithFeedback` | `naoqi_bridge_msgs::action::SpeechWithFeedback` | `say` in; `started`, `bookmark`, `current_word` out |
 | `AnimateBehavior` | `dec_interfaces::action::AnimateBehavior` | `behavior_type`, `selected_range`, `duration_seconds` in |
@@ -234,11 +245,12 @@ All nodes registered in the factory:
 | `SetBlackboardValue` | — (pure blackboard) | `key`, `value` in |
 | `RetrieveListOfExhibits` | — (knowledge base) | `exhibit_list` out: the tour's location IDs in visit order |
 | `IsListWithExhibit` | — (pure blackboard) | `exhibit_list`, `min_count` in; SUCCESS while it holds at least `min_count` (1) |
-| `SelectExhibit` | — (knowledge base) | `exhibit_list` in; `exhibit_speech`, `exhibit_closing_speech`, `exhibit_goal_x/y/theta`, `exhibit_location_x/y/z` out |
+| `SelectExhibit` | — (knowledge base) | `exhibit_list` in; `exhibit_speech`, `exhibit_closing_speech`, `exhibit_goal_x/y/theta`, `exhibit_location_x/y/z`, `exhibit_bow_respect` out |
 | `PopExhibitFromList` | — (pure blackboard) | `exhibit_list` in; `remaining_count` out |
 | `LogEvent` | — | `message`, `level` in |
 | `ClassifyTourRequest` | — | `utterance` in; `request` out: `stop`, `skip`, `repeat`, `continue`, `thanks`, `yes` or `question` |
 | `StartTimer`, `IsTimeLeft` | — | `time` out; `since`, `limit` in |
+| `WaitSince` | — | `since`, `seconds` in: RUNNING until `seconds` have passed since `since` |
 | `RecordTour` | — (writes `tours.csv`) | the tour's start, outcome and counts in (blackboard defaults) |
 
 ## 📁 Package Structure

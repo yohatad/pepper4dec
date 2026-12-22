@@ -81,6 +81,9 @@ bool ConfigManager::loadFromFile(const std::string & configPath)
       config["norm_visitor_greets_first"].as<bool>(norms.visitorGreetsFirst);
     culturalNorms.rightHandPointing =
       config["norm_right_hand_pointing"].as<bool>(norms.rightHandPointing);
+    culturalNorms.socialPhrases = config["norm_social_phrases"].as<bool>(norms.socialPhrases);
+    culturalNorms.formalTitle = config["norm_formal_title"].as<bool>(norms.formalTitle);
+    culturalNorms.answerPause = config["norm_answer_pause"].as<bool>(norms.answerPause);
 
     if (verbose) {
       RCLCPP_INFO(
@@ -125,6 +128,9 @@ void ConfigManager::loadFromParameters(rclcpp_lifecycle::LifecycleNode & node)
   culturalNorms.kinyarwandaPhrases = node.get_parameter("norm_kinyarwanda_phrases").as_bool();
   culturalNorms.visitorGreetsFirst = node.get_parameter("norm_visitor_greets_first").as_bool();
   culturalNorms.rightHandPointing = node.get_parameter("norm_right_hand_pointing").as_bool();
+  culturalNorms.socialPhrases = node.get_parameter("norm_social_phrases").as_bool();
+  culturalNorms.formalTitle = node.get_parameter("norm_formal_title").as_bool();
+  culturalNorms.answerPause = node.get_parameter("norm_answer_pause").as_bool();
 }
 
 std::string ConfigManager::getScenarioSpecification()           const
@@ -157,7 +163,7 @@ void KnowledgeManager::readUtilityPhrases(const YAML::Node & knowledgeBase)
     // variant of the default would then greet children with the wrong text.
     for (const auto & phraseNode : phrases) {
       const std::string id = phraseNode.first.as<std::string>();
-      for (const char * group : {"_child", "_adult", "_older"}) {
+      for (const char * group : {"_child", "_adult", "_older", "_group"}) {
         if (!phrases[id + group]) {
           utilityPhrases.erase(id + group);
         }
