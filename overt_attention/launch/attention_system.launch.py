@@ -30,6 +30,9 @@ Launch arguments:
         dec_launch naoqi_driver.launch.py use_camera:=true.
     age_gender (default: "false")
         Passed to face_detection.launch.py: also start age_gender_detection.
+    age_require_mutual_gaze (default: "", the configuration's)
+        Passed to face_detection.launch.py: "false" also estimates the ages of
+        people who do not look at Pepper (social navigation).
 
 Configuration:
     config/overt_attention_configuration.yaml — a shared wildcard block plus
@@ -90,6 +93,13 @@ def generate_launch_description():
         ),
 
         DeclareLaunchArgument(
+            'age_require_mutual_gaze',
+            default_value='',
+            description="age_gender_detection's require_mutual_gaze (empty = its "
+                        "configuration)"
+        ),
+
+        DeclareLaunchArgument(
             'launch_realsense',
             default_value='true',
             description='Start the RealSense driver. false when the detectors use '
@@ -123,8 +133,11 @@ def generate_launch_description():
                     'launch', 'face_detection.launch.py'
                 )
             ),
-            launch_arguments={'launch_camera': 'false',
-                              'age_gender': LaunchConfiguration('age_gender')}.items()
+            launch_arguments={
+                'launch_camera': 'false',
+                'age_gender': LaunchConfiguration('age_gender'),
+                'age_require_mutual_gaze': LaunchConfiguration('age_require_mutual_gaze'),
+            }.items()
         ),
 
         # Saliency node

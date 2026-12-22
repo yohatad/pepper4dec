@@ -30,6 +30,9 @@ age_gender_detection:
     re_estimate_interval_sec: 30.0
     person_class_name: "person"
     max_depth_m: 4.0                   # only trigger estimation within this depth
+    # Only people looking at Pepper (mutual gaze). false: anyone whose face is
+    # seen within max_depth_m, for social navigation (pepper_social_nav).
+    require_mutual_gaze: true
 
     # One CSV line per estimate (raw and smoothed, numbers only, no images)
     # in age_gender_<start time>.csv here, to check the estimates against

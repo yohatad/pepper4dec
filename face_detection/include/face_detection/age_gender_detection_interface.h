@@ -77,6 +77,10 @@ struct AgeGenderDetectionConfig
   double re_estimate_interval_sec = 30.0;
   std::string person_class_name = "person";
   double max_depth_m = 4.0;
+  // Estimate only people looking at Pepper (mutual gaze). false: anyone whose
+  // face is seen within max_depth_m, which social navigation needs to know
+  // who is older among the people Pepper drives past.
+  bool require_mutual_gaze = true;
   // Directory of the estimate log (see EstimateLog); empty turns it off.
   std::string estimate_log_directory = "~/.ros/age_gender";
 };
@@ -85,6 +89,14 @@ struct AgeGenderDetectionConfig
 // falling back to the AgeGenderDetectionConfig defaults above for any
 // parameter not set by the launch file's YAML.
 AgeGenderDetectionConfig loadAgeGenderConfiguration(rclcpp_lifecycle::LifecycleNode * node);
+
+/**
+ * Whether a face seen at depth (m; 0 or less = unknown, allowed) may trigger
+ * an estimate: within max_depth_m, and looking at Pepper unless
+ * require_mutual_gaze is false.
+ */
+bool faceTriggersEstimate(
+  bool mutual_gaze, double depth, const AgeGenderDetectionConfig & config);
 
 //=============================================================================
 // MiVOLOONNX

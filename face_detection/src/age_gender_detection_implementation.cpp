@@ -107,9 +107,19 @@ AgeGenderDetectionConfig loadAgeGenderConfiguration(rclcpp_lifecycle::LifecycleN
   config.person_class_name =
     dec_common::declareAndGetParameter(node, "person_class_name", config.person_class_name);
   config.max_depth_m = dec_common::declareAndGetParameter(node, "max_depth_m", config.max_depth_m);
+  config.require_mutual_gaze = dec_common::declareAndGetParameter(
+    node, "require_mutual_gaze", config.require_mutual_gaze);
   config.estimate_log_directory = dec_common::declareAndGetParameter(
     node, "estimate_log_directory", config.estimate_log_directory);
   return config;
+}
+
+bool faceTriggersEstimate(
+  bool mutual_gaze, double depth, const AgeGenderDetectionConfig & config)
+{
+  // Unknown depth (Pepper's camera has none) is allowed.
+  const bool depth_ok = depth <= 0.0 || depth < config.max_depth_m;
+  return depth_ok && (mutual_gaze || !config.require_mutual_gaze);
 }
 
 // ── AgeGenderBoundingBox ─────────────────────────────────────────────────────
@@ -595,17 +605,16 @@ void AgeGenderDetectionNode::personCallback(
       }
       if (is_new) {
         auto face_it = recent_faces_.find(label_id);
-        if (face_it != recent_faces_.end() && face_it->second.mutual_gaze) {
-          bool depth_ok = face_it->second.depth <= 0.0 ||
-            face_it->second.depth < config_.max_depth_m;
-          if (depth_ok) {
-            if (config_.verbose_mode) {
-              RCLCPP_INFO(
-                get_logger(), "%s: new person %s has mutual gaze at %.2fm, triggering estimation",
-                get_name(), label_id.c_str(), face_it->second.depth);
-            }
-            ids_to_estimate.push_back(label_id);
+        if (face_it != recent_faces_.end() &&
+          faceTriggersEstimate(face_it->second.mutual_gaze, face_it->second.depth, config_))
+        {
+          if (config_.verbose_mode) {
+            RCLCPP_INFO(
+              get_logger(), "%s: new person %s has a face at %.2fm (mutual gaze: %s), "
+              "triggering estimation", get_name(), label_id.c_str(), face_it->second.depth,
+              face_it->second.mutual_gaze ? "yes" : "no");
           }
+          ids_to_estimate.push_back(label_id);
         }
       }
     }
@@ -642,9 +651,7 @@ void AgeGenderDetectionNode::faceCallback(
         mutual_gaze);
       recent_faces_[label_id] = face_bbox;
 
-      // unknown depth (e.g. Pepper RGB-only) is allowed
-      bool depth_ok = depth <= 0.0 || depth < config_.max_depth_m;
-      if (mutual_gaze && depth_ok && known_label_ids_.count(label_id)) {
+      if (faceTriggersEstimate(mutual_gaze, depth, config_) && known_label_ids_.count(label_id)) {
         auto profile_it = person_profiles_.find(label_id);
         if (profile_it != person_profiles_.end() &&
           profile_it->second.wantsEstimate(
@@ -652,9 +659,9 @@ void AgeGenderDetectionNode::faceCallback(
         {
           if (config_.verbose_mode) {
             RCLCPP_INFO(
-              get_logger(), "%s: mutual gaze detected for %s at %.2fm (< %.2fm), "
-              "triggering estimation",
-              get_name(), label_id.c_str(), depth, config_.max_depth_m);
+              get_logger(), "%s: face of %s at %.2fm (< %.2fm, mutual gaze: %s), "
+              "triggering estimation", get_name(), label_id.c_str(), depth,
+              config_.max_depth_m, mutual_gaze ? "yes" : "no");
           }
           ids_to_estimate.push_back(label_id);
         }

@@ -65,12 +65,21 @@ def test_option_defaults_to_off():
     assert args['age_gender'] == 'false'
 
 
-def _nodes(age_gender):
+def _nodes(age_gender, **more):
     context = LaunchContext()
     context.launch_configurations.update({
         'launch_camera': 'false', 'qi_url': '', 'roscore_ip': '',
-        'network_interface': '', 'age_gender': age_gender})
+        'network_interface': '', 'age_gender': age_gender, **more})
     return [a for a in LAUNCH.launch_setup(context) if isinstance(a, Node)]
+
+
+def _overrides(node):
+    """Return the override dict: the last parameter entry, after the YAML file."""
+    # launch_ros keeps each value as YAML text.
+    override = node._Node__parameters[-1]
+    return {k[0].text: v if isinstance(v, (bool, str)) else
+            yaml.safe_load(''.join(part.text for part in v))
+            for k, v in override.items()}
 
 
 def _executables(nodes):
@@ -88,10 +97,14 @@ def test_on_starts_age_gender_with_face_detections_camera():
         get_package_share_directory('face_detection'), 'config',
         'face_detection_configuration.yaml')))['face_detection']['ros__parameters']
     topic, compressed = LAUNCH._age_gender_camera(params)
-    # The override dict is the last parameter entry, after the YAML file;
-    # launch_ros keeps each value as YAML text.
-    override = nodes[1]._Node__parameters[-1]
-    values = {k[0].text: v if isinstance(v, (bool, str)) else
-              yaml.safe_load(''.join(part.text for part in v))
-              for k, v in override.items()}
-    assert values == {'image_topic': topic, 'use_compressed': compressed}
+    assert _overrides(nodes[1]) == {'image_topic': topic, 'use_compressed': compressed}
+
+
+def test_mutual_gaze_left_to_the_configuration_by_default():
+    nodes = _nodes('true', age_require_mutual_gaze='')
+    assert 'require_mutual_gaze' not in _overrides(nodes[1])
+
+
+def test_social_navigation_turns_mutual_gaze_off():
+    nodes = _nodes('true', age_require_mutual_gaze='false')
+    assert _overrides(nodes[1])['require_mutual_gaze'] is False
