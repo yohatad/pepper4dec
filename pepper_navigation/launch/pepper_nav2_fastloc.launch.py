@@ -80,6 +80,9 @@ Launch arguments:
         controller and behaviours straight into sensor_guard. Nothing then
         stops the robot BEFORE contact but naoqi_driver's 0.35 m proximity
         stop: keep the e-stop in hand.
+    params_file (default: <share>/config/nav2_params_fastloc.yaml)
+        Nav2 parameter file. pepper_social_nav's pepper_nav2_social.launch.py
+        passes this file with its social layer and critic added.
 
 Configuration:
     config/nav2_params_fastloc.yaml, config/pepper_navigation_configuration.yaml,
@@ -286,10 +289,13 @@ def generate_launch_description():
         ),
     ])
 
-    nav2_params_file = os.path.join(
-        pkg_share, 'config', 'nav2_params_fastloc.yaml')
+    declare_params_file_cmd = DeclareLaunchArgument(
+        'params_file',
+        default_value=os.path.join(pkg_share, 'config', 'nav2_params_fastloc.yaml'),
+        description='Nav2 parameter file. pepper_social_nav passes this one '
+                    'with its social layer and critic added.')
     configured_params = RewrittenYaml(
-        source_file=nav2_params_file,
+        source_file=LaunchConfiguration('params_file'),
         root_key='',
         param_rewrites={
             'use_sim_time': use_sim_time,
@@ -350,6 +356,7 @@ def generate_launch_description():
         collision_monitor_off_warning,
         declare_odom_frame_cmd,
         declare_log_level_cmd,
+        declare_params_file_cmd,
         sensor_tf,
         fastloc,
         nav2_nodes.map_server(use_sim_time, map_yaml, log_level),
