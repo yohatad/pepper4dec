@@ -65,6 +65,7 @@ Managed via `config/behavior_controller_configuration.yaml`:
 | `min_battery_percent` | Engage no visitor below this battery charge (naoqi_driver's `/diagnostics`); 0: no check | `20` |
 | `tour_log_directory` | `tours.csv` goes here, one line per tour; `""`: no record | `~/.ros/tours` |
 | `norm_greeting_bow`, `norm_gratitude_bow`, `norm_respect_bow`, `norm_nod`, `norm_kinyarwanda_phrases`, `norm_visitor_greets_first`, `norm_right_hand_pointing`, `norm_social_phrases`, `norm_formal_title`, `norm_answer_pause` | One switch per cultural norm (below); `false` gives the behaviour without it, for studies | `true` |
+| `tablet` | The tours use the page on Pepper's tablet (below); `false` when it is not installed | `true` |
 
 ### The tours and the visitor
 
@@ -75,7 +76,8 @@ are utility phrases in `data/cultureKnowledgeBase.yaml`.
   battery is below `min_battery_percent` (then the tree waits a minute and checks again).
 - **Welcome**: after the greeting, a preamble ("It is nice to meet you. How are you?"), a 4 s
   listen, and "I am well, thank you." if the visitor answered.
-- **Tour question**: silence or an unclear answer gets the question once more.
+- **Tour question**: silence or an unclear answer gets the question once more (with the tablet,
+  and "Please press Yes or No on my screen").
 - **Groups**: the faces within 3 m are the visitors. With more than one, a phrase `P` with a
   `P_group` variant is said in it ("Are you all still with me?"), the title is the group's, and
   the count goes to conversation_manager (`visitor_count`).
@@ -125,6 +127,16 @@ whose values are on the tree's blackboard under their own keys (`{bow_extent_gre
 | `norm_social_phrases` | The preamble after the welcome (2-22) and `phrase_social_english` before the goodbye (2-25) | Neither |
 | `norm_formal_title` | Where a phrase has `{title}` and no gendered title is said: "honoured guest", for a group "honoured guests" (`title_neutral`, `title_neutral_group`; 2-21); none for a child | No title |
 | `norm_answer_pause` | An answer starts no sooner than `pause_duration` s after the question (3-10) | At once |
+
+### Tablet
+
+With `tablet: true` the tours show views on the page on Pepper's tablet (`tablet_display`, which
+must be installed on the robot; naoqi_driver shows it): an idle view while Pepper waits, the
+welcome, the tour question with Yes and No buttons, the tour, each exhibit's name and picture
+(`image` of the stop in the environment knowledge base, a path in the page's folder), and the
+goodbye. A button answers the tour question as speech does, whichever comes first. The titles
+are the `tablet_*` phrases of the culture knowledge base; text_to_speech shows what Pepper says
+as subtitles.
 
 
 ### Adapting to the visitor's age and gender
@@ -214,6 +226,7 @@ The following must be available before the behavior controller starts executing:
 | `/face_detection/data` | `dec_interfaces::msg::FaceDetection` (topic) | `face_detection` |
 | `/person_detection/data` | `dec_interfaces::msg::PersonDetection` (topic), optional | `person_detection` |
 | `/diagnostics` | `diagnostic_msgs::msg::DiagnosticArray` (topic), the battery; optional | `naoqi_driver` |
+| `/naoqi_driver/tablet/display`, `/naoqi_driver/tablet/answer` | `std_msgs::msg::String` (topics), the tablet page; optional | `naoqi_driver` |
 
 ## 🌳 BT Nodes Reference
 
@@ -245,12 +258,14 @@ All nodes registered in the factory:
 | `SetBlackboardValue` | — (pure blackboard) | `key`, `value` in |
 | `RetrieveListOfExhibits` | — (knowledge base) | `exhibit_list` out: the tour's location IDs in visit order |
 | `IsListWithExhibit` | — (pure blackboard) | `exhibit_list`, `min_count` in; SUCCESS while it holds at least `min_count` (1) |
-| `SelectExhibit` | — (knowledge base) | `exhibit_list` in; `exhibit_speech`, `exhibit_closing_speech`, `exhibit_goal_x/y/theta`, `exhibit_location_x/y/z`, `exhibit_bow_respect` out |
+| `SelectExhibit` | — (knowledge base) | `exhibit_list` in; `exhibit_speech`, `exhibit_closing_speech`, `exhibit_goal_x/y/theta`, `exhibit_location_x/y/z`, `exhibit_bow_respect`, `exhibit_name`, `exhibit_image` out |
 | `PopExhibitFromList` | — (pure blackboard) | `exhibit_list` in; `remaining_count` out |
 | `LogEvent` | — | `message`, `level` in |
 | `ClassifyTourRequest` | — | `utterance` in; `request` out: `stop`, `skip`, `repeat`, `continue`, `thanks`, `yes` or `question` |
 | `StartTimer`, `IsTimeLeft` | — | `time` out; `since`, `limit` in |
 | `WaitSince` | — | `since`, `seconds` in: RUNNING until `seconds` have passed since `since` |
+| `TabletDisplay` | `/naoqi_driver/tablet/display` topic | `view`, `title`, `text`, `image`, `buttons` (`Label=answer\|Label=answer`) in |
+| `TabletAnswer` | `/naoqi_driver/tablet/answer` topic | `timeout` in; `answer` out: the first button pressed after it starts |
 | `RecordTour` | — (writes `tours.csv`) | the tour's start, outcome and counts in (blackboard defaults) |
 
 ## 📁 Package Structure

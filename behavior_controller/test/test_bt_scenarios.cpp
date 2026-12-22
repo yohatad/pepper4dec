@@ -312,6 +312,9 @@ protected:
     *pepper_spoke_ = false;
     auto blackboard = ::tourBlackboard(cooldown_msec);
     blackboard->set<bool>("norm_social_phrases", false);
+    // No tablet (its tests switch it on): a silent visitor's question would
+    // otherwise wait for a button as long as for speech.
+    blackboard->set<bool>("tablet", false);
     return blackboard;
   }
 
@@ -1530,6 +1533,77 @@ TEST_F(ScenarioTest, GroupIsAddressedAsAGroup) {
     knowledge.getUtilityPhrase("welcome_speech"),
     knowledge.getUtilityPhrase("title_neutral_group"));
   EXPECT_EQ(count(events("say"), welcome), 1u) << eventLog();
+}
+
+// The tablet (tablet): views from the idle one to the goodbye, the exhibits
+// with their names, and a Yes button that answers the tour question for a
+// visitor who says nothing.
+TEST_F(ScenarioTest, TabletShowsTheTourAndItsYesButtonAnswers) {
+  ASSERT_NO_FATAL_FAILURE(loadKnowledgeBase("labEnvironmentKnowledgeBase.yaml"));
+  startWorld("yes", /*turns=*/ 0);   // never heard: only the button answers
+  auto shown = std::make_shared<std::vector<std::string>>();
+  auto shown_mutex = std::make_shared<std::mutex>();
+  auto display = client_->create_subscription<StringMsg>(
+    "/naoqi_driver/tablet/display", 10, [shown, shown_mutex](const StringMsg & msg) {
+      std::lock_guard<std::mutex> lock(*shown_mutex);
+      shown->push_back(msg.data);
+    });
+  publishEvery<StringMsg>(
+    "/naoqi_driver/tablet/answer", milliseconds(100), []() {
+      StringMsg msg;
+      msg.data = "yes";
+      return msg;
+    });
+  auto blackboard = tourBlackboard();
+  blackboard->set<bool>("tablet", true);
+  auto tree = treeFromFile(dataPath("lab_tour.xml"), blackboard);
+  StatusRecorder recorder(tree);
+  ASSERT_EQ(tickUntilDone(tree, milliseconds(60000)), NodeStatus::SUCCESS)
+    << "Leaf nodes that failed:\n" << recorder.failedLeaves() << eventLog();
+  EXPECT_TRUE(recorder.reached("CompletedTour", NodeStatus::SUCCESS)) << eventLog();
+
+  std::vector<std::string> views;
+  {
+    std::lock_guard<std::mutex> lock(*shown_mutex);
+    views = *shown;
+  }
+  // The views in order, each once at least
+  const std::vector<std::string> expected{
+    R"("view":"idle")", R"("view":"welcome")", R"("view":"question")", R"("view":"tour")",
+    R"("view":"exhibit")", R"("view":"goodbye")"};
+  size_t next = 0;
+  for (const auto & view : views) {
+    if (next < expected.size() && view.find(expected[next]) != std::string::npos) {
+      ++next;
+    }
+  }
+  std::string all;
+  for (const auto & view : views) {
+    all += view + "\n";
+  }
+  EXPECT_EQ(next, expected.size()) << all;
+  EXPECT_NE(
+    all.find(R"("buttons":[{"label":"Yes","answer":"yes"},{"label":"No","answer":"no"}])"),
+    std::string::npos) << all;
+  EXPECT_NE(all.find(R"("title":"Roomba")"), std::string::npos) << all;
+  // The tour question was answered by the button: no second asking
+  EXPECT_EQ(count(events("say"), say("repeat_question_speech")), 0u) << eventLog();
+}
+
+// With the tablet, an unclear answer gets the question again and the offer
+// of the buttons (board 1.7).
+TEST_F(ScenarioTest, TabletButtonsAreOfferedWhenTheAnswerIsUnclear) {
+  ASSERT_NO_FATAL_FAILURE(loadKnowledgeBase("labEnvironmentKnowledgeBase.yaml"));
+  startWorld("hmm, perhaps");
+  auto blackboard = tourBlackboard();
+  blackboard->set<bool>("tablet", true);
+  auto tree = treeFromFile(dataPath("lab_tour.xml"), blackboard);
+  ASSERT_EQ(tickUntilDone(tree, milliseconds(60000)), NodeStatus::SUCCESS) << eventLog();
+  EXPECT_EQ(
+    events("say"),
+    greeted(
+      {tourQuestion(), say("repeat_question_speech"), say("press_yes_no_speech"),
+        say("maybe_another_time_speech"), say("brief_goodbye_speech"), farewell()}));
 }
 
 // Each norm can be switched off (norm_*), for a study's comparison: then

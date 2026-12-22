@@ -28,6 +28,12 @@ behavior_controller:
     # again. 0 starts looking at once.
     visitor_cooldown: 15.0
 
+    # The page on Pepper's tablet (tablet_display, installed on the robot;
+    # naoqi_driver shows it with its tablet_url): the tours show the welcome,
+    # the tour question with Yes/No buttons, each exhibit and the goodbye on
+    # it, and take a button as the answer. false when the page is not there.
+    tablet: true
+
     # =========================================================================
     # Visitor Adaptation (age and gender, from face_detection's
     # age_gender_detection: dec_system.launch.py age_gender:=true)

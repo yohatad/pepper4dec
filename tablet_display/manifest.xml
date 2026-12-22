@@ -1,0 +1,18 @@
+<?xml version='1.0' encoding='UTF-8'?>
+<!-- NAOqi package description, for PackageManager and Choregraphe -->
+<package version="1.0.0" format_version="4" uuid="pepper4dec-tablet">
+    <names>
+        <name lang="en_US">Pepper4DEC tablet</name>
+    </names>
+    <supportedLanguages>
+        <language>en_US</language>
+    </supportedLanguages>
+    <descriptionLanguages>
+        <language>en_US</language>
+    </descriptionLanguages>
+    <contents/>
+    <requirements>
+        <naoqiRequirement minVersion="2.5"/>
+        <robotRequirement model="JULIETTE"/>
+    </requirements>
+</package>

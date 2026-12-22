@@ -74,6 +74,9 @@ text_to_speech_configuration.yaml at launch or `ros2 param set` at runtime):
         local audio); -1 = the culture knowledge base's expression_loudness
         (100 without it). Can be set while running: the voice ramps to it.
     loudness_ramp_s (float, default: 0.5): how long that ramp takes
+    tablet_subtitles (bool, default: true): each sentence as a subtitle on
+        Pepper's tablet page (tablet_display), as it is heard
+    tablet_display_topic (str, default: "/naoqi_driver/tablet/display")
     culture_knowledge_base (str, default: ""): "" = behavior_controller's
         data/cultureKnowledgeBase.yaml
     elevenlabs_api_key (str, default: "")
@@ -171,6 +174,7 @@ from .text_to_speech_implementation import (
     SentenceTimeline,
     split_into_sentences,
     strip_naoqi_tags,
+    subtitle_message,
     synthesize_kokoro,
     stream_elevenlabs,
     stream_elevenlabs_timed,
@@ -229,6 +233,8 @@ class TextToSpeechNode(LifecycleNode):
             "loudness", -1.0, ParameterDescriptor(dynamic_typing=True))
         self.declare_parameter("loudness_ramp_s", 0.5)
         self.declare_parameter("culture_knowledge_base", "")
+        self.declare_parameter("tablet_subtitles", True)
+        self.declare_parameter("tablet_display_topic", "/naoqi_driver/tablet/display")
         self.declare_parameter("elevenlabs_api_key", "")
         self.declare_parameter("elevenlabs_voice_id", "21m00Tcm4TlvDq8ikWAM")
         self.declare_parameter("elevenlabs_model", "eleven_turbo_v2_5")
@@ -359,6 +365,10 @@ class TextToSpeechNode(LifecycleNode):
 
         # Managed publishers
         self.speaking_pub = self.create_lifecycle_publisher(Bool, "/text_to_speech/speaking", 10)
+        self.subtitle_pub = None
+        if bool(self.get_parameter("tablet_subtitles").value):
+            self.subtitle_pub = self.create_lifecycle_publisher(
+                String, self.get_parameter("tablet_display_topic").value, 10)
 
         if self.engine == "naoqi_ros":
             self._speech_client = ActionClient(
@@ -434,6 +444,9 @@ class TextToSpeechNode(LifecycleNode):
     def on_cleanup(self, _state) -> TransitionCallbackReturn:
         """Destroy publishers, service clients, the action server, and release the audio player."""
         self.destroy_lifecycle_publisher(self.speaking_pub)
+        if self.subtitle_pub is not None:
+            self.destroy_lifecycle_publisher(self.subtitle_pub)
+            self.subtitle_pub = None
         if self.engine == "naoqi_ros" and hasattr(self, "_speech_client"):
             self._speech_client.destroy()
 
@@ -509,8 +522,20 @@ class TextToSpeechNode(LifecycleNode):
     def playback_started(self):
         """Audio of the current sentence starts now: start gesturing to it."""
         sentence, self._current_sentence = self._current_sentence, None
+        if sentence is not None:
+            self.show_subtitle(sentence)
         if sentence is not None and self.gestures is not None:
             self.gestures.gesturer.sentence_started(sentence)
+
+    def show_subtitle(self, sentence: str):
+        """The sentence heard now as the tablet's subtitle ("" clears it)."""
+        pub = getattr(self, "subtitle_pub", None)
+        if pub is None or getattr(self, "shutdown", False):
+            return
+        try:
+            pub.publish(String(data=subtitle_message(sentence)))
+        except Exception:
+            pass
 
     # ── Kokoro warm-up ──────────────────────────────────────────────────────────
 
@@ -663,6 +688,7 @@ class TextToSpeechNode(LifecycleNode):
             self.is_speaking = False
         if was_speaking:
             self.publish_speaking(False)
+            self.show_subtitle("")
             if self.gestures is not None:
                 self.gestures.gesturer.speech_ended()
 
@@ -1004,6 +1030,7 @@ class TextToSpeechNode(LifecycleNode):
     def sentence_audio_started(self, sentence: str):
         """The robot has started speaking *sentence* of a longer text: gesture to it."""
         self._vlog(f"{self.node_name}: sentence starts: '{sentence[:60]}'")
+        self.show_subtitle(sentence)
         if self.gestures is not None:
             self.gestures.gesturer.sentence_started(sentence)
 

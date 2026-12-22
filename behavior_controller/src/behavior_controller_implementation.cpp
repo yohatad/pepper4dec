@@ -17,6 +17,7 @@
  * within the DEC project.
  */
 
+#include <cstdio>
 #include <ctime>
 #include <filesystem>
 #include <limits>
@@ -2036,6 +2037,10 @@ BT::PortsList SelectExhibit::providedPorts()
     BT::OutputPort<bool>(
       "exhibit_bow_respect",
       "The stop's cultural_knowledge has BowExtentRespect: bow to show respect"),
+    BT::OutputPort<std::string>(
+      "exhibit_name", "The stop's robot_location_description, for the tablet"),
+    BT::OutputPort<std::string>(
+      "exhibit_image", "The stop's image for the tablet (empty when it has none)"),
   };
 }
 
@@ -2054,6 +2059,8 @@ BT::NodeStatus SelectExhibit::tick()
 
   setOutput("exhibit_speech", info.gestureMessage);
   setOutput("exhibit_closing_speech", info.closingMessage);
+  setOutput("exhibit_name", info.description);
+  setOutput("exhibit_image", info.image);
   setOutput("exhibit_goal_x", info.robotPose.x);
   setOutput("exhibit_goal_y", info.robotPose.y);
   // The knowledge base gives the heading in degrees; Navigate takes radians.
@@ -2673,6 +2680,175 @@ BT::NodeStatus IsTimeLeft::tick()
          BT::NodeStatus::SUCCESS : BT::NodeStatus::FAILURE;
 }
 
+//=============================================================================
+// Tablet: views for the page on Pepper's tablet, and its answers
+//=============================================================================
+
+namespace behavior_controller
+{
+
+namespace
+{
+// A JSON string literal of s.
+std::string jsonString(const std::string & s)
+{
+  std::string out = "\"";
+  for (const unsigned char c : s) {
+    switch (c) {
+      case '"': out += "\\\""; break;
+      case '\\': out += "\\\\"; break;
+      case '\n': out += "\\n"; break;
+      case '\r': out += "\\r"; break;
+      case '\t': out += "\\t"; break;
+      default:
+        if (c < 0x20) {
+          char buf[8];
+          std::snprintf(buf, sizeof(buf), "\\u%04x", c);
+          out += buf;
+        } else {
+          out += static_cast<char>(c);   // UTF-8 passes through
+        }
+    }
+  }
+  return out + "\"";
+}
+}  // namespace
+
+std::string tabletMessage(
+  const std::string & view, const std::string & title, const std::string & text,
+  const std::string & image, const std::string & buttons)
+{
+  std::vector<std::string> fields;
+  const auto add = [&fields](const char * key, const std::string & value) {
+      if (!value.empty()) {
+        fields.push_back(jsonString(key) + ":" + jsonString(value));
+      }
+    };
+  add("view", view);
+  add("title", title);
+  add("text", text);
+  add("image", image);
+  if (!buttons.empty()) {
+    std::string list;
+    std::stringstream ss(buttons);
+    std::string button;
+    while (std::getline(ss, button, '|')) {
+      if (button.empty()) {
+        continue;
+      }
+      const auto eq = button.find('=');
+      const std::string label = button.substr(0, eq);
+      const std::string answer = eq == std::string::npos ? label : button.substr(eq + 1);
+      list += (list.empty() ? "" : ",") +
+        std::string("{\"label\":") + jsonString(label) + ",\"answer\":" + jsonString(answer) + "}";
+    }
+    fields.push_back("\"buttons\":[" + list + "]");
+  }
+  std::string out = "{";
+  for (size_t i = 0; i < fields.size(); ++i) {
+    out += (i ? "," : "") + fields[i];
+  }
+  return out + "}";
+}
+
+}  // namespace behavior_controller
+
+TabletDisplay::TabletDisplay(
+  const std::string & name, const BT::NodeConfig & config,
+  std::shared_ptr<rclcpp::Node> node)
+: BT::SyncActionNode(name, config)
+{
+  pub_ = node->create_publisher<std_msgs::msg::String>(
+    "/naoqi_driver/tablet/display", rclcpp::QoS(10));
+}
+
+BT::PortsList TabletDisplay::providedPorts()
+{
+  return {
+    BT::InputPort<std::string>(
+      "view", "", "welcome, exhibit, question, goodbye or idle; empty keeps the page's"),
+    BT::InputPort<std::string>("title", "", "Heading"),
+    BT::InputPort<std::string>("text", "", "Text under it"),
+    BT::InputPort<std::string>("image", "", "Picture, a path in the page's folder"),
+    BT::InputPort<std::string>(
+      "buttons", "", "Buttons as Label=answer|Label=answer (TabletAnswer gets the answer)"),
+  };
+}
+
+BT::NodeStatus TabletDisplay::tick()
+{
+  std::string visitorTitle;
+  try {
+    config().blackboard->get("visitor_title", visitorTitle);
+  } catch (const std::exception &) {
+    // No visitor yet: no title
+  }
+  const auto in = [this](const char * port) {
+      return getInput<std::string>(port).value_or("");
+    };
+  std_msgs::msg::String msg;
+  msg.data = behavior_controller::tabletMessage(
+    in("view"), behavior_controller::fillTitle(in("title"), visitorTitle),
+    behavior_controller::fillTitle(in("text"), visitorTitle),
+    in("image"), in("buttons"));
+  pub_->publish(msg);
+  if (ConfigManager::instance().isVerbose()) {
+    RCLCPP_INFO(
+      rclcpp::get_logger("behavior_controller"), "[TabletDisplay] %s", msg.data.c_str());
+  }
+  return BT::NodeStatus::SUCCESS;
+}
+
+TabletAnswer::TabletAnswer(
+  const std::string & name, const BT::NodeConfig & config,
+  std::shared_ptr<rclcpp::Node> node)
+: BT::StatefulActionNode(name, config)
+{
+  sub_ = node->create_subscription<std_msgs::msg::String>(
+    "/naoqi_driver/tablet/answer", rclcpp::QoS(10),
+    [this](const std_msgs::msg::String & msg) {
+      std::lock_guard<std::mutex> lock(mutex_);
+      latest_ = msg.data;
+      ++received_;
+    });
+}
+
+BT::PortsList TabletAnswer::providedPorts()
+{
+  return {
+    BT::InputPort<double>("timeout", 10.0, "Seconds to wait for an answer"),
+    BT::OutputPort<std::string>("answer", "The button's answer"),
+  };
+}
+
+BT::NodeStatus TabletAnswer::onStart()
+{
+  {
+    std::lock_guard<std::mutex> lock(mutex_);
+    seenAtStart_ = received_;   // an earlier answer belongs to an earlier question
+  }
+  deadline_ = steadySeconds() + getInput<double>("timeout").value_or(10.0);
+  return BT::NodeStatus::RUNNING;
+}
+
+BT::NodeStatus TabletAnswer::onRunning()
+{
+  std::string answer;
+  {
+    std::lock_guard<std::mutex> lock(mutex_);
+    if (received_ != seenAtStart_) {
+      answer = latest_;
+    }
+  }
+  if (!answer.empty()) {
+    setOutput("answer", answer);
+    RCLCPP_INFO(
+      rclcpp::get_logger("behavior_controller"), "[TabletAnswer] '%s'", answer.c_str());
+    return BT::NodeStatus::SUCCESS;
+  }
+  return steadySeconds() >= deadline_ ? BT::NodeStatus::FAILURE : BT::NodeStatus::RUNNING;
+}
+
 BT::PortsList WaitSince::providedPorts()
 {
   return {
@@ -2928,6 +3104,18 @@ void registerNodes(BT::BehaviorTreeFactory & factory, const BT::RosNodeParams & 
     });
 
   // Nodes that require the node handle at construction time
+  factory.registerBuilder<TabletDisplay>(
+    "TabletDisplay",
+    [node_handle](const std::string & name, const BT::NodeConfig & config) {
+      return std::make_unique<TabletDisplay>(name, config, node_handle);
+    });
+
+  factory.registerBuilder<TabletAnswer>(
+    "TabletAnswer",
+    [node_handle](const std::string & name, const BT::NodeConfig & config) {
+      return std::make_unique<TabletAnswer>(name, config, node_handle);
+    });
+
   factory.registerBuilder<CheckFaceDetected>(
     "CheckFaceDetected",
     [node_handle](const std::string & name, const BT::NodeConfig & config) {
@@ -2979,6 +3167,8 @@ BT::Blackboard::Ptr createRootBlackboard()
   blackboard->set<double>("standby_theta", standby.theta * M_PI / 180.0);
   // The tours skip their idle animation when the knowledge base turns it off.
   blackboard->set<bool>("idle_animation", KnowledgeManager::instance().isIdleAnimationEnabled());
+  // The tours' tablet views and Yes/No buttons (tablet).
+  blackboard->set<bool>("tablet", ConfigManager::instance().isTabletEnabled());
   // The tours' Sleep between visitors (visitor_cooldown, in seconds).
   const double cooldown = std::max(0.0, ConfigManager::instance().getVisitorCooldown());
   blackboard->set<unsigned>(

@@ -16,3 +16,8 @@
     # 30 cm ahead. Below ~0.25 the laser could never stop at all.
     proximity_stop_range: 0.30
     proximity_slow_range: 0.40
+
+    # The page naoqi_driver shows on the tablet at start: the tour's page
+    # (pepper4dec/tablet_display, installed with its install_on_robot.sh).
+    # "" leaves the tablet as it is.
+    tablet_url: "http://198.18.0.1/apps/pepper4dec-tablet/"

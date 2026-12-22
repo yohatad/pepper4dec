@@ -18,6 +18,7 @@ Version: v1.0
 Copyright (C) 2025 Carnegie Mellon University Africa
 """
 
+import json
 import numpy as np
 import pytest
 
@@ -359,3 +360,9 @@ def test_robot_chunks_read_a_volume_function_per_chunk():
     second = np.frombuffer(bytes(chunks[1][0]), dtype=np.int16)
     assert abs(int(second[len(second) // 2])) == pytest.approx(
         abs(int(first[len(first) // 2])) / 2, abs=2)
+
+
+def test_subtitle_message():
+    assert json.loads(tts.subtitle_message("Hello there.")) == {"subtitle": "Hello there."}
+    assert json.loads(tts.subtitle_message("\\pau=200\\ Murakoze!")) == {"subtitle": "Murakoze!"}
+    assert json.loads(tts.subtitle_message("")) == {"subtitle": ""}

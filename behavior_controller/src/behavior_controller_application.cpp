@@ -67,6 +67,9 @@
  *   environment_knowledge_base (string, default: "labEnvironmentKnowledgeBase.yaml")
  *   verbose_mode (bool, default: false)
  *   visitor_cooldown (double, default: 15.0)
+ *   tablet (bool, default: true): the tours show views on Pepper's tablet
+ *       (tablet_display) and take its Yes/No buttons; false when the page
+ *       is not installed on the robot
  *   gendered_address (bool, default: false): say "sir"/"madam" when the
  *       estimate allows; false keeps Pepper's address neutral
  *   title_min_confidence (double, default: 0.99), title_min_estimates
@@ -149,6 +152,7 @@ BehaviorControllerNode::BehaviorControllerNode()
   declare_parameter<std::string>("environment_knowledge_base", "labEnvironmentKnowledgeBase.yaml");
   declare_parameter<bool>("verbose_mode", false);
   declare_parameter<double>("visitor_cooldown", 15.0);
+  declare_parameter<bool>("tablet", true);
   const VisitorAdaptation adaptation;
   declare_parameter<bool>("gendered_address", adaptation.genderedAddress);
   declare_parameter<double>("title_min_confidence", adaptation.titleMinConfidence);

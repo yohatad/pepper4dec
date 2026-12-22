@@ -117,6 +117,9 @@ struct LocationInfo
   std::string closingMessage;
   /// cultural_knowledge: the culture knowledge base keys the stop uses.
   std::vector<std::string> culturalKnowledge;
+  /// image (optional): the exhibit's picture for the tablet, a path in the
+  /// tablet page's folder (tablet_display/html), e.g. "images/roomba.jpg".
+  std::string image;
 };
 
 /** @brief The ordered list of exhibit location IDs making up one tour. */
@@ -239,6 +242,9 @@ public:
   std::string getEnvironmentKnowledgeBasePath() const;
   /// Seconds a tour waits after its goodbye before looking for the next visitor.
   double getVisitorCooldown() const;
+  /// The page on Pepper's tablet is there (tablet_display): the tours show
+  /// views on it and take its Yes/No buttons.
+  bool isTabletEnabled() const {return tablet;}
   /// Age and gender adaptation of Pepper's speech.
   const VisitorAdaptation & getVisitorAdaptation() const {return visitorAdaptation;}
   /// Distances, waits, limits and the tour record.
@@ -253,6 +259,7 @@ private:
   std::string cultureKnowledgeBasePath = "cultureKnowledgeBase.yaml";
   std::string environmentKnowledgeBasePath = "labEnvironmentKnowledgeBase.yaml";
   double visitorCooldown = 15.0;
+  bool tablet = true;
   VisitorAdaptation visitorAdaptation;
   TourFlow tourFlow;
   CulturalNorms culturalNorms;
@@ -1121,6 +1128,16 @@ std::string addressTitle(
   const std::string & gendered, const std::string & ageGroup, int count, bool formal,
   const std::string & neutral, const std::string & neutralGroup);
 
+/**
+ * @brief The JSON message for the tablet page (tablet_display): the @p view
+ *        to show ("welcome", "exhibit", "question", "goodbye", "idle"; "" keeps
+ *        the page's), with its @p title, @p text and @p image (a path in the
+ *        page's folder), and @p buttons as "Label=answer|Label=answer"
+ *        (a label alone answers with itself). Empty fields are left out.
+ */
+std::string tabletMessage(
+  const std::string & view, const std::string & title, const std::string & text,
+  const std::string & image, const std::string & buttons);
 
 /**
  * @brief The text of utility phrase @p phraseId for @p ageGroup: its variant
@@ -1247,6 +1264,57 @@ public:
 
   static BT::PortsList providedPorts();
   BT::NodeStatus tick() override;
+};
+
+/**
+ * @class TabletDisplay
+ * @brief Shows a view on Pepper's tablet: publishes tabletMessage() on
+ *        /naoqi_driver/tablet/display (naoqi_driver's tablet bridge passes it
+ *        to the page). Always SUCCESS: a tour goes on without a tablet.
+ *
+ * Ports: view, title, text, image, buttons (see tabletMessage()). {title}
+ * in title and text becomes the visitor's title, as in TTS.
+ */
+class TabletDisplay : public BT::SyncActionNode
+{
+public:
+  TabletDisplay(
+    const std::string & name, const BT::NodeConfig & config,
+    std::shared_ptr<rclcpp::Node> node);
+
+  static BT::PortsList providedPorts();
+  BT::NodeStatus tick() override;
+
+private:
+  rclcpp::Publisher<std_msgs::msg::String>::SharedPtr pub_;
+};
+
+/**
+ * @class TabletAnswer
+ * @brief Waits for an answer from the tablet page (a button), on
+ *        /naoqi_driver/tablet/answer: SUCCESS with it in "answer" when one
+ *        comes after the node starts, FAILURE after "timeout" seconds.
+ *        Meant to run beside SpeechRecognition: whichever answers first.
+ */
+class TabletAnswer : public BT::StatefulActionNode
+{
+public:
+  TabletAnswer(
+    const std::string & name, const BT::NodeConfig & config,
+    std::shared_ptr<rclcpp::Node> node);
+
+  static BT::PortsList providedPorts();
+  BT::NodeStatus onStart() override;
+  BT::NodeStatus onRunning() override;
+  void onHalted() override {}
+
+private:
+  rclcpp::Subscription<std_msgs::msg::String>::SharedPtr sub_;
+  std::mutex mutex_;
+  unsigned received_ = 0;       // answers received so far
+  std::string latest_;
+  unsigned seenAtStart_ = 0;
+  double deadline_ = 0.0;       // steadySeconds()
 };
 
 /**

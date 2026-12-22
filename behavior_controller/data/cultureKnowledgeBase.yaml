@@ -79,6 +79,12 @@ sway_intensity: "ANIMATE_BEHAVIOR"
 utility_phrases:
   english:
     press_yes_no_speech: "Please press Yes or No on my screen"
+    # The tablet's views (tablet, in behavior_controller's configuration):
+    # titles, and the tour question's buttons as Label=answer|Label=answer
+    tablet_welcome_title: "Murakaza neza! Welcome!"
+    tablet_tour_title: "Tour with Pepper"
+    tablet_goodbye_title: "Murakoze! Thank you for visiting."
+    tablet_yes_no_buttons: "Yes=yes|No=no"
     # Kinyarwanda, said with the greeting bow and the goodbye bow
     # (norm_kinyarwanda_phrases)
     kinyarwanda_greeting_speech: "Muraho!"

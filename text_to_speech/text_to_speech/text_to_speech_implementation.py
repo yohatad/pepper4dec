@@ -141,6 +141,15 @@ def volume_now(volume: Volume) -> float:
     return float(volume()) if callable(volume) else float(volume)
 
 
+def subtitle_message(sentence: str) -> str:
+    """
+    The tablet page's message (tablet_display) showing *sentence* as the
+    subtitle; "" clears it. NAOqi's inline tags are left out.
+    """
+    import json
+    return json.dumps({"subtitle": strip_naoqi_tags(sentence)}, ensure_ascii=False)
+
+
 def naoqi_volume_tag(scale: float) -> str:
     r"""
     Return the NAOqi inline tag that speaks the text at *scale* of the volume.

@@ -48,6 +48,13 @@
   Each norm has a switch (norm_* in the configuration); the sizes come from
   the culture knowledge base (bow_extent_*, nod_extent_*, pause_duration),
   on the blackboard under their own keys.
+
+  Tablet (tablet, in the configuration; the page is tablet_display): an
+  idle view while Pepper waits, the welcome, the tour question with Yes/No
+  buttons (a button answers as speech does; silence gets "please press Yes
+  or No"), the tour, each exhibit's name and picture (its image in the
+  environment knowledge base), and the goodbye. text_to_speech shows what
+  Pepper says as subtitles. The views' titles are tablet_* phrases.
 -->
 <root BTCPP_format="4" main_tree_to_execute="TourGuide">
 
@@ -65,6 +72,9 @@
            goes on and when it completes. RecordTour writes it and the counts
            to the tour record. -->
       <Script code="tour_end := ''; exhibits_shown := 0; exhibits_skipped := 0; exhibits_failed := 0; questions_asked := 0; failed_drives := 0"/>
+      <!-- The tablet (tablet, in the configuration): the idle view while
+           Pepper waits for a visitor -->
+      <Action ID="TabletDisplay" view="idle" _skipIf="!tablet"/>
       <SubTree ID="DetectVisitor" _autoremap="true"/>
       <Action ID="StartTimer" time="{tour_start}"/>
       <SubTree ID="EngageVisitor" _autoremap="true"/>
@@ -81,6 +91,7 @@
             <Action ID="Gesture" gesture_type="nod" bow_nod_angle="{nod_extent_agreement}"
                     gesture_duration="0" _skipIf="!norm_nod"/>
           </ForceSuccess>
+          <Action ID="TabletDisplay" view="tour" title="{tablet_tour_title}" _skipIf="!tablet"/>
           <Fallback name="TourOrApology">
             <SubTree ID="VisitExhibit" _autoremap="true"/>
             <ScriptCondition name="TourEndedEarly" code="tour_end != ''"/>
@@ -149,6 +160,7 @@
       <!-- Greet with both hands raised and a slight bow (norm_greeting_bow,
            D1.2 2-9, 2-10, 2-16, 2-17), for every visitor, saying "Muraho"
            (norm_kinyarwanda_phrases); without the norm, a wave. -->
+      <Action ID="TabletDisplay" view="welcome" title="{tablet_welcome_title}" _skipIf="!tablet"/>
       <Parallel success_count="-1" failure_count="1" name="Greeting">
         <ForceSuccess>
           <Action ID="Gesture" gesture_type="iconic" gesture_name="welcome" gesture_duration="0"
@@ -186,7 +198,9 @@
       <!-- Again, now that the welcome gave the estimator more frames -->
       <Action ID="GetVisitorProfile" timeout="2.0"/>
 
-      <!-- Query for tour -->
+      <!-- Query for tour; on the tablet with Yes/No buttons (ListenForYes) -->
+      <Action ID="TabletDisplay" view="question" text="{query_tour_speech}"
+              buttons="{tablet_yes_no_buttons}" _skipIf="!tablet"/>
       <Action ID="TTS" text="{query_tour_speech}"/>
     </Sequence>
   </BehaviorTree>
@@ -202,6 +216,8 @@
         <Sequence name="AskAgain">
           <ScriptCondition code="visitor_answer != 'no'"/>
           <Action ID="TTS" text="{repeat_question_speech}"/>
+          <!-- Silence or an unclear answer: offer the buttons (tablet) -->
+          <Action ID="TTS" text="{press_yes_no_speech}" _skipIf="!tablet"/>
           <Action ID="SetBlackboardValue" key="visitor_answer" value=""/>
           <SubTree ID="ListenForYes" _autoremap="true"/>
         </Sequence>
@@ -214,15 +230,22 @@
     </Sequence>
   </BehaviorTree>
 
-  <!-- Listens for one answer (ASR only, no tablet available). SUCCESS when it
-       is yes. {visitor_answer} holds the classified answer: "yes", "no",
+  <!-- Listens for one answer, spoken or (tablet) a Yes/No button on the
+       tablet, whichever comes first. SUCCESS when it is yes. {visitor_answer} holds the classified answer: "yes", "no",
        "unclear" otherwise, empty when nothing was heard. The
        microphone is switched off again on every path. -->
   <BehaviorTree ID="ListenForYes">
     <Sequence name="ListenOnce">
       <Action ID="SetSpeechListening" enabled="true"/>
       <Fallback name="HeardSomething">
-        <Action ID="SpeechRecognition" wait="10.0" transcription="{visitor_response}"/>
+        <!-- The first answer halts the other listener. A skipped child would
+             count as a success here, so the tablet decides between branches. -->
+        <Parallel success_count="1" failure_count="2" name="SpeechOrTablet" _skipIf="!tablet">
+          <Action ID="SpeechRecognition" wait="10.0" transcription="{visitor_response}"/>
+          <Action ID="TabletAnswer" timeout="10.0" answer="{visitor_response}"/>
+        </Parallel>
+        <Action ID="SpeechRecognition" wait="10.0" transcription="{visitor_response}"
+                _skipIf="tablet"/>
         <Sequence name="HeardNothing">
           <Action ID="SetSpeechListening" enabled="false"/>
           <AlwaysFailure/>
@@ -264,7 +287,10 @@
                         exhibit_location_x="{exhibit_location_x}"
                         exhibit_location_y="{exhibit_location_y}"
                         exhibit_location_z="{exhibit_location_z}"
-                        exhibit_bow_respect="{exhibit_bow_respect}"/>
+                        exhibit_bow_respect="{exhibit_bow_respect}"
+                        exhibit_name="{exhibit_name}"
+                        exhibit_image="{exhibit_image}"/>
+                <Action ID="TabletDisplay" view="tour" title="{tablet_tour_title}" _skipIf="!tablet"/>
                 <!-- Already there (the first stop is often the standby pose):
                      no "follow me" and no arrival line. -->
                 <Script code="at_stop := false"/>
@@ -299,6 +325,9 @@
                      exhibit while pointing, and Nav2 does the turning. -->
                 <Sequence name="PresentExhibit">
                   <Action ID="SetOvertAttention" enabled="true"/>
+                  <!-- The exhibit on the tablet: its name and picture -->
+                  <Action ID="TabletDisplay" view="exhibit" title="{exhibit_name}" image="{exhibit_image}"
+                          _skipIf="!tablet || (exhibit_location_x == 0 &amp;&amp; exhibit_location_y == 0 &amp;&amp; exhibit_location_z == 0)"/>
                   <!-- A stop tagged BowExtentRespect (the welcome to the lab):
                        a slight bow first (norm_respect_bow, D1.2 3-23) -->
                   <ForceSuccess>
@@ -624,6 +653,8 @@
       <!-- Thank the visitor: "Murakoze" (norm_kinyarwanda_phrases) with a
            slight bow (norm_gratitude_bow, D1.2 3-21; no waving, 2-11);
            without the norm, a wave. Nothing when the visitor has left. -->
+      <Action ID="TabletDisplay" view="goodbye" title="{tablet_goodbye_title}"
+              _skipIf="!tablet || tour_end == 'visitor_left'"/>
       <!-- A social phrase to part with (norm_social_phrases, D1.2 2-25) -->
       <Action ID="TTS" text="{phrase_social_english}"
               _skipIf="!norm_social_phrases || tour_end == 'visitor_left'"/>
@@ -799,6 +830,21 @@
       <output_port name="exhibit_location_y">Gesture target y (metres)</output_port>
       <output_port name="exhibit_location_z">Gesture target z (metres)</output_port>
       <output_port name="exhibit_bow_respect">The stop's cultural_knowledge has BowExtentRespect</output_port>
+      <output_port name="exhibit_name">The stop's robot_location_description, for the tablet</output_port>
+      <output_port name="exhibit_image">The stop's image for the tablet (empty when it has none)</output_port>
+    </Action>
+
+    <Action ID="TabletDisplay">
+      <input_port name="view" default="">welcome, tour, exhibit, question, goodbye or idle; empty keeps the page's</input_port>
+      <input_port name="title" default="">Heading</input_port>
+      <input_port name="text" default="">Text under it</input_port>
+      <input_port name="image" default="">Picture, a path in the page's folder</input_port>
+      <input_port name="buttons" default="">Buttons as Label=answer|Label=answer (TabletAnswer gets the answer)</input_port>
+    </Action>
+
+    <Action ID="TabletAnswer">
+      <input_port name="timeout" default="10.0">Seconds to wait for an answer</input_port>
+      <output_port name="answer">The button's answer</output_port>
     </Action>
 
     <Action ID="RetrieveListOfExhibits">

@@ -50,6 +50,7 @@ bool ConfigManager::loadFromFile(const std::string & configPath)
       "labEnvironmentKnowledgeBase.yaml");
     verbose = config["verbose_mode"].as<bool>(false);
     visitorCooldown = config["visitor_cooldown"].as<double>(15.0);
+    tablet = config["tablet"].as<bool>(true);
     VisitorAdaptation defaults;
     visitorAdaptation.genderedAddress =
       config["gendered_address"].as<bool>(defaults.genderedAddress);
@@ -106,6 +107,7 @@ void ConfigManager::loadFromParameters(rclcpp_lifecycle::LifecycleNode & node)
   environmentKnowledgeBasePath = node.get_parameter("environment_knowledge_base").as_string();
   verbose = node.get_parameter("verbose_mode").as_bool();
   visitorCooldown = node.get_parameter("visitor_cooldown").as_double();
+  tablet = node.get_parameter("tablet").as_bool();
   visitorAdaptation.genderedAddress = node.get_parameter("gendered_address").as_bool();
   visitorAdaptation.titleMinConfidence = node.get_parameter("title_min_confidence").as_double();
   visitorAdaptation.titleMinEstimates =
@@ -258,6 +260,11 @@ bool KnowledgeManager::loadFromPackage(const std::string & packagePath)
       // Validated: a non-empty list of keys
       for (const auto & key : location["cultural_knowledge"]) {
         info.culturalKnowledge.push_back(key.as<std::string>());
+      }
+
+      // The exhibit's picture on the tablet (optional)
+      if (location["image"]) {
+        info.image = location["image"].as<std::string>();
       }
 
       locations[locationId] = info;

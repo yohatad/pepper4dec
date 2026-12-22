@@ -86,6 +86,7 @@ settings, gesture topics and actions, the end-of-speech timing) with comments.
 | `loudness` | Pepper's loudness in percent of the configured volume: the `\vol=` tag for Pepper's own voice, a gain on streamed and local audio. `-1`: the culture knowledge base's `expression_loudness` (CSSR4Africa D1.2; 100 without it). `ros2 param set /text_to_speech loudness 60` changes it while running | `-1` (40) |
 | `loudness_ramp_s` | Seconds a loudness change takes; streamed audio ramps within the sentence, Pepper's own voice changes at the next sentence | `0.5` |
 | `culture_knowledge_base` | `""`: behavior_controller's `data/cultureKnowledgeBase.yaml` | `""` |
+| `tablet_subtitles` | Each sentence as a subtitle on the tablet page (`tablet_display`), as it is heard | `true` |
 | `co_speech_gestures_enabled` | Gesture while talking (below) | `true` |
 | `speaker_lag_s` | How long Pepper still plays streamed audio after its play time | `0.6` |
 | `echo_tail_s` | Echo time after the sound ends, before speech recognition listens again | `0.3` |
@@ -183,6 +184,7 @@ ros2 action send_goal /text_to_speech dec_interfaces/action/TTS "{text: 'Hello, 
 | Topic | Type | Description |
 |-------|------|-------------|
 | `/text_to_speech/speaking` | `std_msgs/Bool` | `True` while Pepper is speaking |
+| `/naoqi_driver/tablet/display` | `std_msgs/String` | `{"subtitle": ...}`: the sentence heard now, `""` when speech ends (`tablet_subtitles`) |
 | `/joint_angles` | `naoqi_bridge_msgs/JointAnglesWithSpeed` | Arms' home pose after speech (co-speech gestures) |
 
 ### Action Servers

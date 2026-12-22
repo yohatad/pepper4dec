@@ -64,6 +64,11 @@ text_to_speech:
     loudness_ramp_s: 0.5
     culture_knowledge_base: ""
 
+    # Each sentence as a subtitle on Pepper's tablet page (tablet_display),
+    # through naoqi_driver's tablet bridge, as Pepper says it
+    tablet_subtitles: true
+    tablet_display_topic: "/naoqi_driver/tablet/display"
+
     # Co-speech gestures: Pepper gestures while it talks, with every engine
     # (data/co_speech_gestures.yaml: a keyword gesture per sentence, body-talk
     # between, arms home when speech ends). Needs naoqi_driver's

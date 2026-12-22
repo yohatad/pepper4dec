@@ -1253,6 +1253,24 @@ TEST(DriveCommentary, TurningOnTheSpotIsNotBlocked) {
   }
 }
 
+// The tablet page's message: empty fields left out, text escaped, buttons
+// as label and answer.
+TEST(TabletMessage, JsonForThePage) {
+  using behavior_controller::tabletMessage;
+  EXPECT_EQ(tabletMessage("idle", "", "", "", ""), R"({"view":"idle"})");
+  EXPECT_EQ(
+    tabletMessage("exhibit", "Roomba", "", "images/roomba.jpg", ""),
+    R"({"view":"exhibit","title":"Roomba","image":"images/roomba.jpg"})");
+  EXPECT_EQ(
+    tabletMessage("", "", "He said \"hi\"\n\\", "", ""),
+    R"({"text":"He said \"hi\"\n\\"})");
+  EXPECT_EQ(
+    tabletMessage("question", "", "", "", "Yes=yes|No=no|Maybe"),
+    R"({"view":"question","buttons":[{"label":"Yes","answer":"yes"},)"
+    R"({"label":"No","answer":"no"},{"label":"Maybe","answer":"Maybe"}]})");
+  EXPECT_EQ(tabletMessage("", "Murakaza neza!", "", "", ""), R"({"title":"Murakaza neza!"})");
+}
+
 // The visitors Pepper talks to: faces within 3 m, or of unknown distance.
 TEST(VisitorCount, FacesCloseEnough) {
   auto faces = bt_test::faces({true, false, true});
@@ -1442,6 +1460,22 @@ TEST_F(BtRosTest, WaitSinceWaitsOnlyForWhatIsLeft) {
          <WaitSince since="{heard_at}" seconds="0"/>
        </Sequence>)");
   EXPECT_EQ(tickUntilDone(tree), NodeStatus::SUCCESS);
+}
+
+// A tablet button's answer, or FAILURE after the timeout without one.
+TEST_F(BtRosTest, TabletAnswerTakesAButtonOrTimesOut) {
+  auto silent = treeFromText(R"(<TabletAnswer timeout="0.3" answer="{a}"/>)");
+  EXPECT_EQ(tickUntilDone(silent), NodeStatus::FAILURE);
+
+  publishEvery<std_msgs::msg::String>(
+    "/naoqi_driver/tablet/answer", milliseconds(50), []() {
+      std_msgs::msg::String msg;
+      msg.data = "no";
+      return msg;
+    });
+  auto pressed = treeFromText(R"(<TabletAnswer timeout="5.0" answer="{a}"/>)");
+  ASSERT_EQ(tickUntilDone(pressed), NodeStatus::SUCCESS);
+  EXPECT_EQ(pressed.rootBlackboard()->get<std::string>("a"), "no");
 }
 
 TEST_F(BtRosTest, IsListWithExhibitCanAskForMoreThanOne) {
