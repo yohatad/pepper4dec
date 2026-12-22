@@ -98,6 +98,28 @@ utility_phrases:
     tour_failed_speech: "Sorry, I cannot continue the tour right now."
     # After a declined or failed tour (a completed tour says goodbye at its last stop)
     brief_goodbye_speech: "Goodbye {title}"
+
+    # The tour flow (dec_Tour, lab_tour).
+    # At a stop, when the visitor has not caught up (follow_distance)
+    wait_for_visitor_speech: "Shall I wait for you?"
+    # When they still have not come: the tour ends
+    wait_given_up_speech: "I will go back now. Thank you for visiting!"
+    # Before the next stop, when nobody is in view
+    still_there_speech: "Are you still with me?"
+    # During a drive, and on arrival at the next stop
+    drive_speech: "Please stay close to me."
+    recovery_speech: "Excuse me, I need to find my way."
+    blocked_speech: "Excuse me, may I pass?"
+    arrival_speech: "Here we are."
+    # After each exhibit: questions and requests (stop, skip, repeat)
+    after_exhibit_speech: "Do you have a question about this, or shall we move on?"
+    anything_else_speech: "Anything else, or shall we move on?"
+    ask_question_speech: "Of course. What would you like to know?"
+    no_answer_speech: "Sorry, I cannot answer that right now."
+    skip_speech: "All right, we will skip the next stop."
+    # When the visitor ends the tour, and when it runs out of time
+    tour_stopped_speech: "Of course. Thank you for visiting, and goodbye!"
+    time_up_speech: "We have run out of time for this tour. Thank you for visiting, and goodbye!"
     # The titles {title} becomes, only with gendered_address on
     title_male: "sir"
     title_female: "madam"

@@ -28,6 +28,15 @@
   its co-speech gestures give way to gesture_execution, so the deictic
   gesture during each exhibit description owns the arm, and any TTS engine
   (Kokoro, ElevenLabs, NAOqi) can be used.
+
+  The visitor: Pepper greets someone who makes eye contact within
+  greet_distance, and not on a low battery. At each stop it waits for them to
+  come within follow_distance before it speaks, and after each exhibit it
+  takes questions and requests (stop, skip, repeat). Before each stop it
+  checks they are still there, and looks for them if not. Distances, waits
+  and time limits are in the configuration (createRootBlackboard()); the
+  phrases in the culture knowledge base. Each tour adds a line to tours.csv
+  (RecordTour).
 -->
 <root BTCPP_format="4" main_tree_to_execute="TourGuide">
 
@@ -35,26 +44,32 @@
   <BehaviorTree ID="TourGuide">
     <!-- _autoremap="true" on every SubTree: subtrees share this tree's
          blackboard, so SelectExhibit's {exhibit_goal_*} reach
-         NavigateToLocation, {tour_declined} and {tour_failed} reach EndTour,
-         and the caller's {*_speech} phrases reach every subtree. Without it
-         each SubTree gets an empty blackboard of its own. -->
+         NavigateToLocation, {tour_end} reaches EndTour, and the caller's
+         {*_speech} phrases reach every subtree. Without it each SubTree gets
+         an empty blackboard of its own. -->
     <Sequence name="MainTourSequence">
-      <!-- The node re-ticks the tree after each tour: forget the last one -->
-      <Action ID="SetBlackboardValue" key="tour_declined" value="false"/>
-      <Action ID="SetBlackboardValue" key="tour_failed" value="false"/>
+      <!-- The node re-ticks the tree after each tour: forget the last one.
+           {tour_end} is how the tour ended early: declined, failed,
+           visitor_left, stopped (by the visitor) or time_up; empty while it
+           goes on and when it completes. RecordTour writes it and the counts
+           to the tour record. -->
+      <Script code="tour_end := ''; exhibits_shown := 0; exhibits_skipped := 0; exhibits_failed := 0; questions_asked := 0; failed_drives := 0"/>
       <SubTree ID="DetectVisitor" _autoremap="true"/>
+      <Action ID="StartTimer" time="{tour_start}"/>
       <SubTree ID="EngageVisitor" _autoremap="true"/>
 
-      <!-- A visitor who declines, or does not answer, skips the tour
-           (QueryVisitorResponse sets tour_declined). A tour that cannot go
-           on ends with an apology (tour_failed). Either way EndTour runs. -->
+      <!-- A visitor who declines, or does not answer, skips the tour. A tour
+           the visitor ended, left, or that ran out of time ends without an
+           apology; one that cannot go on ends with one (tour_end failed).
+           Either way EndTour runs. -->
       <Fallback name="TourDecision">
         <Sequence name="AcceptedTour">
           <SubTree ID="QueryVisitorResponse" _autoremap="true"/>
           <Fallback name="TourOrApology">
             <SubTree ID="VisitExhibit" _autoremap="true"/>
+            <ScriptCondition name="TourEndedEarly" code="tour_end != ''"/>
             <Sequence name="TourFailed">
-              <Action ID="SetBlackboardValue" key="tour_failed" value="true"/>
+              <Action ID="SetBlackboardValue" key="tour_end" value="failed"/>
               <Action ID="TTS" text="{tour_failed_speech}"/>
             </Sequence>
           </Fallback>
@@ -75,17 +90,28 @@
            the exhibit could end up behind it. ForceSuccess: a tour goes on
            without it. -->
       <ForceSuccess><Action ID="SetBodyTurn" enabled="true"/></ForceSuccess>
-      <!-- Animate in background while waiting for a visitor;
-           Parallel succeeds as soon as IsVisitorDiscovered succeeds,
-           then halts AnimateBehavior cleanly -->
+      <!-- No visitor is engaged on a low battery (min_battery_percent): wait
+           a minute; the tree then starts again and checks again. -->
+      <Fallback name="BatteryCheck">
+        <Action ID="IsBatteryOk" min_percent="{min_battery_percent}"/>
+        <Sequence name="LowBattery">
+          <Action ID="LogEvent" level="warn" message="Battery low: not engaging visitors"/>
+          <Sleep msec="60000"/>
+          <AlwaysFailure/>
+        </Sequence>
+      </Fallback>
+      <!-- Animate in background while waiting for a visitor: someone who
+           makes eye contact within greet_distance. The Parallel succeeds as
+           soon as IsMutualGazeDiscovered does, then halts AnimateBehavior
+           cleanly. -->
       <Parallel success_count="1" failure_count="1" name="AnimateWhileDetecting">
         <Action ID="AnimateBehavior" _skipIf="!idle_animation" behavior_type="All" selected_range="0.5" duration_seconds="0"/>
-        <Action ID="IsVisitorDiscovered" timeout="30.0"/>
+        <Action ID="IsMutualGazeDiscovered" timeout="30.0" max_distance="{greet_distance}"/>
       </Parallel>
     </Sequence>
   </BehaviorTree>
 
-  <!-- II. Engage Visitor -->
+  <!-- II. Engage Visitor: the visitor has made eye contact (DetectVisitor) -->
   <BehaviorTree ID="EngageVisitor">
     <Sequence name="EngageVisitorSequence">
       <!-- The idle animation ends here, before Pepper speaks, and does not
@@ -102,14 +128,7 @@
       <!-- Welcome speech -->
       <Action ID="TTS" text="{welcome_speech}"/>
 
-      <!-- Establish mutual gaze with fallback -->
-      <Action ID="SetOvertAttention" enabled="true"/>
-      <Fallback name="EstablishGaze">
-        <Action ID="IsMutualGazeDiscovered" timeout="10.0"/>
-        <Action ID="LogEvent" level="warn" message="Mutual gaze not established, continuing"/>
-      </Fallback>
-
-      <!-- Again, now that eye contact gave the estimator more frames -->
+      <!-- Again, now that the welcome gave the estimator more frames -->
       <Action ID="GetVisitorProfile" timeout="2.0"/>
 
       <!-- Query for tour -->
@@ -117,22 +136,22 @@
     </Sequence>
   </BehaviorTree>
 
-  <!-- III. Query Visitor Response: SUCCESS when the visitor says yes. An
-       unclear answer gets the question once more; "no", silence or a second
-       unclear answer declines (sets tour_declined, FAILURE). -->
+  <!-- III. Query Visitor Response: SUCCESS when the visitor says yes. Silence
+       or an unclear answer gets the question once more; "no", or silence or
+       an unclear answer again, declines (tour_end declined, FAILURE). -->
   <BehaviorTree ID="QueryVisitorResponse">
     <Sequence name="QueryResponseSequence">
       <Action ID="SetBlackboardValue" key="visitor_answer" value=""/>
       <Fallback name="AnswerOrAskAgain">
         <SubTree ID="ListenForYes" _autoremap="true"/>
-        <Sequence name="AskAgainIfUnclear">
-          <ScriptCondition code="visitor_answer != '' &amp;&amp; visitor_answer != 'no'"/>
+        <Sequence name="AskAgain">
+          <ScriptCondition code="visitor_answer != 'no'"/>
           <Action ID="TTS" text="{repeat_question_speech}"/>
           <Action ID="SetBlackboardValue" key="visitor_answer" value=""/>
           <SubTree ID="ListenForYes" _autoremap="true"/>
         </Sequence>
         <Sequence name="DeclineTour">
-          <Action ID="SetBlackboardValue" key="tour_declined" value="true"/>
+          <Action ID="SetBlackboardValue" key="tour_end" value="declined"/>
           <Action ID="TTS" text="{maybe_another_time_speech}"/>
           <AlwaysFailure/>
         </Sequence>
@@ -169,13 +188,15 @@
 
       <!-- Visit exhibits until the queue is empty. WhileDoElse is not a loop
            (it ticks its branch once and returns), so KeepRunningUntilFailure
-           repeats the visit. An exhibit Pepper cannot get to (or present) is
-           skipped with an apology, so the loop stops only when the queue ran
-           out. -->
+           repeats the visit. An exhibit Pepper cannot get to is skipped with
+           an apology; after two such drives in a row the tour ends with the
+           "cannot continue" apology. The loop also stops when the tour ends
+           early (CheckTourGoesOn, WaitForVisitor). -->
       <Fallback name="ExhibitLoop">
         <KeepRunningUntilFailure>
           <Sequence name="NextExhibit">
             <Condition ID="IsListWithExhibit"/>
+            <SubTree ID="CheckTourGoesOn" _autoremap="true"/>
             <Fallback name="VisitOrSkip">
               <Sequence name="SingleExhibitVisit">
                 <!-- Select and navigate to exhibit -->
@@ -188,10 +209,25 @@
                         exhibit_location_x="{exhibit_location_x}"
                         exhibit_location_y="{exhibit_location_y}"
                         exhibit_location_z="{exhibit_location_z}"/>
-                <Action ID="TTS" text="{follow_me_speech}"/>
+                <!-- Already there (the first stop is often the standby pose):
+                     no "follow me" and no arrival line. -->
+                <Script code="at_stop := false"/>
+                <ForceSuccess>
+                  <Sequence name="AlreadyThere">
+                    <Action ID="IsRobotNear" x="{exhibit_goal_x}" y="{exhibit_goal_y}" within="0.5"/>
+                    <Script code="at_stop := true"/>
+                  </Sequence>
+                </ForceSuccess>
+                <Action ID="TTS" text="{follow_me_speech}" _skipIf="at_stop"/>
 
                 <!-- Navigate to location with recovery -->
                 <SubTree ID="NavigateToLocation" _autoremap="true"/>
+                <Script code="failed_drives := 0"/>
+
+                <!-- Speak only once the visitor has caught up -->
+                <SubTree ID="WaitForVisitor" _autoremap="true"/>
+                <Action ID="TTS" text="{arrival_speech}" _skipIf="at_stop"/>
+                <Action ID="StartTimer" time="{stop_start}"/>
 
                 <!-- Present exhibit. Pepper arrives facing the visitors, and the
                      exhibit may be behind it: turn until the arm can reach its
@@ -252,12 +288,33 @@
 
                 <!-- Mark exhibit as visited -->
                 <Action ID="PopExhibitFromList" exhibit_list="{exhibit_queue}"/>
+                <Script code="exhibits_shown += 1"/>
+
+                <!-- Questions and requests after an exhibit (not after the
+                     start and end stops, which have no target) -->
+                <Sequence name="AfterAnExhibit"
+                          _skipIf="exhibit_location_x == 0 &amp;&amp; exhibit_location_y == 0 &amp;&amp; exhibit_location_z == 0">
+                  <SubTree ID="AfterExhibit" _autoremap="true"/>
+                </Sequence>
               </Sequence>
               <Sequence name="SkipExhibit">
+                <!-- Only for a stop Pepper could not get to: not when the
+                     visitor has left or the tour has ended -->
+                <ScriptCondition code="tour_end == ''"/>
                 <!-- A failed drive left attention off: face the visitor to apologise -->
                 <Action ID="SetOvertAttention" enabled="true"/>
-                <Action ID="TTS" text="{exhibit_unreachable_speech}"/>
-                <Action ID="PopExhibitFromList" exhibit_list="{exhibit_queue}"/>
+                <Script code="failed_drives += 1; exhibits_failed += 1"/>
+                <Fallback name="SkipOrGiveUp">
+                  <Sequence name="SkipToNext">
+                    <ScriptCondition code="failed_drives &lt; 2"/>
+                    <Action ID="TTS" text="{exhibit_unreachable_speech}"/>
+                    <Action ID="PopExhibitFromList" exhibit_list="{exhibit_queue}"/>
+                  </Sequence>
+                  <Sequence name="TwoFailedDrives">
+                    <Action ID="LogEvent" level="warn" message="Two drives in a row failed: ending the tour"/>
+                    <AlwaysFailure/>
+                  </Sequence>
+                </Fallback>
               </Sequence>
             </Fallback>
           </Sequence>
@@ -272,19 +329,206 @@
     </Sequence>
   </BehaviorTree>
 
+  <!-- Before each stop: FAILURE, with tour_end set, when the tour should end
+       instead. The visitor asked to stop (AfterExhibit), the tour ran out of
+       time (tour_time_limit), or the visitor has gone (FindVisitor). -->
+  <BehaviorTree ID="CheckTourGoesOn">
+    <Sequence name="CheckTourGoesOnSequence">
+      <ScriptCondition code="tour_end == ''"/>
+      <Fallback name="TourTimeLeft">
+        <Action ID="IsTimeLeft" since="{tour_start}" limit="{tour_time_limit}"/>
+        <Sequence name="TourTimeUp">
+          <Action ID="SetBlackboardValue" key="tour_end" value="time_up"/>
+          <AlwaysFailure/>
+        </Sequence>
+      </Fallback>
+      <SubTree ID="FindVisitor" _autoremap="true"/>
+    </Sequence>
+  </BehaviorTree>
+
+  <!-- Is the visitor still here? A face or a person counts: someone looking
+       at an exhibit shows no face. If nobody is in view: wait while overt
+       attention looks around (it scans salient spots when it sees no face),
+       then ask, then turn round and look behind. Nobody: tour_end
+       visitor_left, FAILURE, and the tour ends without a word, as nobody is
+       there to hear it. -->
+  <BehaviorTree ID="FindVisitor">
+    <Fallback name="VisitorStillHere">
+      <Action ID="IsVisitorDiscovered" timeout="5.0" include_persons="true"/>
+      <Sequence name="AskIfStillThere">
+        <Action ID="TTS" text="{still_there_speech}"/>
+        <Action ID="IsVisitorDiscovered" timeout="5.0" include_persons="true"/>
+      </Sequence>
+      <Sequence name="LookBehind">
+        <ForceSuccess><Action ID="SetBodyTurn" enabled="false"/></ForceSuccess>
+        <Action ID="SetOvertAttention" enabled="false"/>
+        <ForceSuccess><Action ID="TurnTo" turn_deg="180"/></ForceSuccess>
+        <Action ID="SetOvertAttention" enabled="true"/>
+        <ForceSuccess><Action ID="SetBodyTurn" enabled="true"/></ForceSuccess>
+        <Action ID="IsVisitorDiscovered" timeout="5.0" include_persons="true"/>
+      </Sequence>
+      <Sequence name="VisitorLeft">
+        <Action ID="SetBlackboardValue" key="tour_end" value="visitor_left"/>
+        <Action ID="LogEvent" level="info" message="The visitor has left: ending the tour"/>
+        <AlwaysFailure/>
+      </Sequence>
+    </Fallback>
+  </BehaviorTree>
+
+  <!-- At a stop, before speaking: wait for someone within follow_distance.
+       Nobody within visitor_wait seconds: ask "Shall I wait for you?" and wait
+       as long again. Still nobody: say goodbye, tour_end visitor_left,
+       FAILURE. -->
+  <BehaviorTree ID="WaitForVisitor">
+    <Fallback name="VisitorArrives">
+      <Action ID="IsVisitorDiscovered" timeout="{visitor_wait}" max_distance="{follow_distance}" include_persons="true"/>
+      <Sequence name="AskToWait">
+        <Action ID="TTS" text="{wait_for_visitor_speech}"/>
+        <Action ID="IsVisitorDiscovered" timeout="{visitor_wait}" max_distance="{follow_distance}" include_persons="true"/>
+      </Sequence>
+      <Sequence name="NobodyCame">
+        <Action ID="TTS" text="{wait_given_up_speech}"/>
+        <Action ID="SetBlackboardValue" key="tour_end" value="visitor_left"/>
+        <AlwaysFailure/>
+      </Sequence>
+    </Fallback>
+  </BehaviorTree>
+
+  <!-- After an exhibit: "Any questions, or shall we move on?", then up to
+       three listening rounds. Each round handles one request
+       (HandleVisitorRequest); another round follows a bare yes, or an
+       answered question while fewer than two have been asked here, and
+       while the stop and the tour have time left. Always SUCCESS: a stop
+       request ends the tour at the next CheckTourGoesOn. -->
+  <BehaviorTree ID="AfterExhibit">
+    <Sequence name="AfterExhibitSequence">
+      <Script code="visitor_request := ''; stop_questions := 0; invited_question := false"/>
+      <Action ID="TTS" text="{after_exhibit_speech}"/>
+      <SubTree ID="HandleVisitorRequest" _autoremap="true"/>
+      <SubTree ID="AnotherRound" _autoremap="true"/>
+      <SubTree ID="AnotherRound" _autoremap="true"/>
+    </Sequence>
+  </BehaviorTree>
+
+  <BehaviorTree ID="AnotherRound">
+    <Fallback name="AnotherRoundOrDone">
+      <Sequence name="AnotherRoundSequence">
+        <ScriptCondition code="visitor_request == 'yes' || (visitor_request == 'question' &amp;&amp; stop_questions &lt; 2)"/>
+        <Action ID="IsTimeLeft" since="{stop_start}" limit="{stop_time_limit}"/>
+        <Action ID="IsTimeLeft" since="{tour_start}" limit="{tour_time_limit}"/>
+        <Action ID="TTS" text="{anything_else_speech}" _skipIf="visitor_request == 'yes'"/>
+        <SubTree ID="HandleVisitorRequest" _autoremap="true"/>
+      </Sequence>
+      <AlwaysSuccess/>
+    </Fallback>
+  </BehaviorTree>
+
+  <!-- Listens once and acts on what the visitor says (ClassifyTourRequest):
+       stop (tour_end stopped), skip (the next stop, but never the last,
+       which may be the goodbye), repeat (the exhibit's description), a bare
+       yes (InviteQuestion), a question (AnswerQuestion), or nothing, no, go
+       on: carry on. Always SUCCESS; {visitor_request} says what it was. -->
+  <BehaviorTree ID="HandleVisitorRequest">
+    <ForceSuccess>
+      <Sequence name="HandleVisitorRequestSequence">
+        <Script code="visitor_utterance := ''"/>
+        <Action ID="SetSpeechListening" enabled="true"/>
+        <ForceSuccess>
+          <Action ID="SpeechRecognition" wait="6.0" transcription="{visitor_utterance}"/>
+        </ForceSuccess>
+        <Action ID="SetSpeechListening" enabled="false"/>
+        <Action ID="ClassifyTourRequest" utterance="{visitor_utterance}" request="{visitor_request}"/>
+        <Switch5 variable="{visitor_request}" case_1="stop" case_2="skip" case_3="repeat" case_4="yes" case_5="question">
+          <Action ID="SetBlackboardValue" key="tour_end" value="stopped"/>
+          <Sequence name="SkipNextStop">
+            <Condition ID="IsListWithExhibit" min_count="2"/>
+            <Action ID="PopExhibitFromList" exhibit_list="{exhibit_queue}"/>
+            <Script code="exhibits_skipped += 1"/>
+            <Action ID="TTS" text="{skip_speech}"/>
+          </Sequence>
+          <Action ID="TTS" text="{exhibit_speech}" _skipIf="exhibit_speech == ''"/>
+          <SubTree ID="InviteQuestion" _autoremap="true"/>
+          <SubTree ID="AnswerQuestion" _autoremap="true"/>
+          <AlwaysSuccess name="CarryOn"/>
+        </Switch5>
+      </Sequence>
+    </ForceSuccess>
+  </BehaviorTree>
+
+  <!-- conversation_manager answers the visitor's words. Its intent can still
+       say the visitor wants to stop, said no, or only said yes. Without an
+       answer (no network, no API credit): an apology, and the question
+       counts, so the rounds end. -->
+  <BehaviorTree ID="AnswerQuestion">
+    <Fallback name="AnswerOrApologise">
+      <Sequence name="Answer">
+        <Action ID="ConversationManager" prompt="{visitor_utterance}" response="{answer}" intent="{answer_intent}"/>
+        <Switch3 variable="{answer_intent}" case_1="STOP" case_2="NEGATIVE" case_3="AFFIRMATIVE">
+          <Action ID="SetBlackboardValue" key="tour_end" value="stopped"/>
+          <Script code="visitor_request := 'continue'"/>
+          <Sequence name="BareYes">
+            <Script code="visitor_request := 'yes'"/>
+            <SubTree ID="InviteQuestion" _autoremap="true"/>
+          </Sequence>
+          <Sequence name="SpeakAnswer">
+            <Action ID="TTS" text="{answer}"/>
+            <Script code="questions_asked += 1; stop_questions += 1"/>
+          </Sequence>
+        </Switch3>
+      </Sequence>
+      <Sequence name="NoAnswer">
+        <Action ID="TTS" text="{no_answer_speech}"/>
+        <Script code="stop_questions += 1"/>
+      </Sequence>
+    </Fallback>
+  </BehaviorTree>
+
+  <!-- A bare yes: "What would you like to know?", and the next round
+       listens for the question. Once per stop: a second bare yes there means
+       carry on, so an invitation is always followed by a round that listens
+       (AfterExhibit has three). -->
+  <BehaviorTree ID="InviteQuestion">
+    <Fallback name="InviteOnce">
+      <Sequence name="Invite">
+        <ScriptCondition code="!invited_question"/>
+        <Script code="invited_question := true"/>
+        <Action ID="TTS" text="{ask_question_speech}"/>
+      </Sequence>
+      <Script code="visitor_request := 'continue'"/>
+    </Fallback>
+  </BehaviorTree>
+
   <!-- V. End Tour -->
   <BehaviorTree ID="EndTour">
     <Sequence name="EndTourSequence">
+      <!-- One line in tours.csv (tour_log_directory) -->
+      <Action ID="RecordTour"/>
+
       <!-- A completed tour has already said goodbye at its last stop, so it
-           only waves. A declined or failed one gets the short goodbye. -->
+           only waves. A declined or failed one gets the short goodbye, one
+           the visitor stopped or that ran out of time its own. A visitor who
+           left gets nothing: nobody is there (WaitForVisitor has already said
+           goodbye when they did not come to a stop). -->
       <Fallback name="SelectGoodbye">
         <Sequence name="DeclinedGoodbye">
-          <Condition ID="CheckBlackboard" key="tour_declined" expected="true"/>
+          <Condition ID="CheckBlackboard" key="tour_end" expected="declined"/>
           <Action ID="TTS" text="{brief_goodbye_speech}"/>
         </Sequence>
         <Sequence name="FailedGoodbye">
-          <Condition ID="CheckBlackboard" key="tour_failed" expected="true"/>
+          <Condition ID="CheckBlackboard" key="tour_end" expected="failed"/>
           <Action ID="TTS" text="{brief_goodbye_speech}"/>
+        </Sequence>
+        <Sequence name="StoppedGoodbye">
+          <Condition ID="CheckBlackboard" key="tour_end" expected="stopped"/>
+          <Action ID="TTS" text="{tour_stopped_speech}"/>
+        </Sequence>
+        <Sequence name="TimeUpGoodbye">
+          <Condition ID="CheckBlackboard" key="tour_end" expected="time_up"/>
+          <Action ID="TTS" text="{time_up_speech}"/>
+        </Sequence>
+        <Sequence name="NoGoodbye">
+          <Condition ID="CheckBlackboard" key="tour_end" expected="visitor_left"/>
+          <Action ID="LogEvent" level="info" message="The visitor left: no goodbye"/>
         </Sequence>
         <Action ID="LogEvent" name="CompletedTour" level="info" message="Tour completed"/>
       </Fallback>
@@ -292,7 +536,8 @@
       <Action ID="Gesture"
               gesture_type="iconic"
               gesture_name="wave"
-              gesture_duration="0"/>
+              gesture_duration="0"
+              _skipIf="tour_end == 'visitor_left'"/>
       <!-- Return to standby position; failing to must not skip the pause -->
       <Fallback name="ReturnToStandby">
         <SubTree ID="DriveToStandby" _autoremap="true"/>
@@ -328,7 +573,9 @@
     </Fallback>
   </BehaviorTree>
 
-  <!-- Navigation Subtree with Recovery -->
+  <!-- Navigation Subtree with Recovery. Pepper says a line a few seconds into
+       a longer drive, when Nav2 starts a recovery, and when it has not moved
+       for a while (Navigate's drive_speech, recovery_speech, blocked_speech). -->
   <BehaviorTree ID="NavigateToLocation">
     <Sequence name="NavigationSequence">
       <ForceSuccess><Action ID="SetBodyTurn" enabled="false"/></ForceSuccess>
@@ -341,18 +588,15 @@
                 goal_x="{exhibit_goal_x}"
                 goal_y="{exhibit_goal_y}"
                 goal_theta="{exhibit_goal_theta}"
+                drive_speech="{drive_speech}"
+                recovery_speech="{recovery_speech}"
+                blocked_speech="{blocked_speech}"
                 />
       </RetryUntilSuccessful>
 
-      <!-- Re-engage attention and gaze. No idle animation here: Pepper is
-           about to speak, and its base turns would move it off this heading. -->
-      <Sequence name="PostNavigationEngagement">
-        <Action ID="SetOvertAttention" enabled="true"/>
-        <Fallback name="PostNavigationGaze">
-          <Action ID="IsMutualGazeDiscovered" timeout="10.0"/>
-          <Action ID="LogEvent" level="info" message="Proceeding without mutual gaze"/>
-        </Fallback>
-      </Sequence>
+      <!-- Face the visitor again. No idle animation here: Pepper is about to
+           speak, and its base turns would move it off this heading. -->
+      <Action ID="SetOvertAttention" enabled="true"/>
     </Sequence>
   </BehaviorTree>
 
@@ -404,6 +648,9 @@
       <input_port name="frame_id" default="map">Coordinate frame for the goal pose</input_port>
       <output_port name="distance_remaining">Feedback: metres remaining to goal</output_port>
       <output_port name="recoveries">Feedback: number of recovery attempts</output_port>
+      <input_port name="drive_speech" default="">Said once a few seconds into a longer drive (empty: nothing)</input_port>
+      <input_port name="recovery_speech" default="">Said when Nav2 starts a recovery (empty: nothing)</input_port>
+      <input_port name="blocked_speech" default="">Said when Pepper has not moved for a while (empty: nothing)</input_port>
     </Action>
     
     <Action ID="TurnTo">
@@ -411,6 +658,32 @@
       <input_port name="target_x">Turn towards this point instead: map x (metres)</input_port>
       <input_port name="target_y">Turn towards this point instead: map y (metres)</input_port>
       <input_port name="within_deg" default="0.0">Stop turning once the direction is this far to the side (degrees)</input_port>
+      <input_port name="turn_deg">Turn by this much instead, counter-clockwise positive (degrees)</input_port>
+    </Action>
+
+    <Action ID="ConversationManager">
+      <input_port name="prompt" default="">Natural-language prompt to send</input_port>
+      <output_port name="response">Full answer text from the LLM</output_port>
+      <output_port name="intent">Classified intent (ASK_EXHIBIT_QUESTION | STOP | AFFIRMATIVE | NEGATIVE | ...)</output_port>
+      <output_port name="confidence">LLM confidence in the intent</output_port>
+    </Action>
+
+    <Action ID="ClassifyTourRequest">
+      <input_port name="utterance" default="">What the visitor said (empty: nothing)</input_port>
+      <output_port name="request">stop, skip, repeat, continue, yes or question</output_port>
+    </Action>
+
+    <Action ID="StartTimer">
+      <output_port name="time">Now, in seconds since the epoch</output_port>
+    </Action>
+
+    <Action ID="RecordTour">
+      <input_port name="start" default="{tour_start}">The tour's StartTimer time</input_port>
+      <input_port name="outcome" default="{tour_end}">How it ended; empty: completed</input_port>
+      <input_port name="exhibits_shown" default="{exhibits_shown}">Stops presented</input_port>
+      <input_port name="exhibits_skipped" default="{exhibits_skipped}">Stops skipped at the visitor's request</input_port>
+      <input_port name="exhibits_failed" default="{exhibits_failed}">Stops not reached</input_port>
+      <input_port name="questions" default="{questions_asked}">Questions answered</input_port>
     </Action>
 
     <Action ID="SelectExhibit">
@@ -459,11 +732,20 @@
     <!-- StatefulActionNodes used as conditions (have timeout ports) -->
     <Action ID="IsVisitorDiscovered">
       <input_port name="timeout" default="30.0">Discovery timeout in seconds</input_port>
+      <input_port name="max_distance" default="0.0">Only someone this close counts (m); 0 = no limit</input_port>
+      <input_port name="include_persons" default="false">A person from person_detection counts too</input_port>
+      <input_port name="focal_length_px" default="525.0">Camera focal length in pixels, for the size estimate</input_port>
+      <input_port name="face_width_m" default="0.31">Face box width at focal_length_px</input_port>
+      <input_port name="image_height_px" default="480.0">Height of person_detection's images</input_port>
+      <input_port name="close_body_height" default="0.73">With max_distance, a person without depth counts when its box is this share of the image height (0.73: about 1.5 m on Pepper's front camera)</input_port>
     </Action>
 
     <Action ID="IsMutualGazeDiscovered">
       <input_port name="timeout"      default="10.0">Overall timeout in seconds</input_port>
       <input_port name="min_duration" default="0.5">Seconds of continuous gaze required to succeed</input_port>
+      <input_port name="max_distance" default="0.0">Ignore faces farther than this (m); 0 = no limit</input_port>
+      <input_port name="focal_length_px" default="525.0">Camera focal length in pixels, for the size estimate</input_port>
+      <input_port name="face_width_m" default="0.31">Face box width at focal_length_px</input_port>
     </Action>
 
     <Action ID="GetVisitorProfile">
@@ -478,7 +760,23 @@
     <!-- Conditions -->
     <Condition ID="IsListWithExhibit">
       <input_port name="exhibit_list" default="{exhibit_queue}">Queue of remaining location IDs</input_port>
+      <input_port name="min_count" default="1">SUCCESS only with at least this many left</input_port>
     </Condition>
+
+    <Action ID="IsRobotNear">
+      <input_port name="x">Map x (metres)</input_port>
+      <input_port name="y">Map y (metres)</input_port>
+      <input_port name="within" default="0.5">Distance that counts as there (metres)</input_port>
+    </Action>
+
+    <Action ID="IsTimeLeft">
+      <input_port name="since">A StartTimer time</input_port>
+      <input_port name="limit" default="0.0">Seconds allowed; 0 = no limit</input_port>
+    </Action>
+
+    <Action ID="IsBatteryOk">
+      <input_port name="min_percent" default="20">Lowest charge that is OK (%); 0 = no check</input_port>
+    </Action>
 
     <Condition ID="CheckBlackboard">
       <input_port name="key">Blackboard key to check</input_port>

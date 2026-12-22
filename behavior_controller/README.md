@@ -59,6 +59,45 @@ Managed via `config/behavior_controller_configuration.yaml`:
 | `title_min_confidence`, `title_min_estimates` | How sure, and how often estimated, a visitor must be for a title | `0.99`, `3` |
 | `child_max_age`, `older_min_age` | Age groups in years: child below, older from | `13.0`, `60.0` |
 | `older_volume_scale` | Speech volume for an older visitor, relative to the configured one (at most 1.0) | `1.0` |
+| `greet_distance` | Greet only someone making eye contact within this distance (m) | `2.0` |
+| `follow_distance`, `visitor_wait` | At each stop, wait up to `visitor_wait` s (twice) for someone within `follow_distance` m before speaking | `1.5`, `10.0` |
+| `tour_time_limit`, `stop_time_limit` | Seconds for a tour (no new stop after it) and for a stop's questions; 0: no limit | `1200.0`, `300.0` |
+| `min_battery_percent` | Engage no visitor below this battery charge (naoqi_driver's `/diagnostics`); 0: no check | `20` |
+| `tour_log_directory` | `tours.csv` goes here, one line per tour; `""`: no record | `~/.ros/tours` |
+
+### The tours and the visitor
+
+`dec_Tour.xml` and `lab_tour.xml` (the same tree) treat the visitor as follows. The lines Pepper says
+are utility phrases in `data/cultureKnowledgeBase.yaml`.
+
+- **Greeting**: only someone who makes eye contact within `greet_distance`, and not while the
+  battery is below `min_battery_percent` (then the tree waits a minute and checks again).
+- **Tour question**: silence or an unclear answer gets the question once more.
+- **Driving**: "Please follow me", then during the drive (`Navigate`'s `drive_speech`,
+  `recovery_speech`, `blocked_speech`): a line a few seconds into a longer drive, one when Nav2
+  starts a recovery, "Excuse me, may I pass?" when Pepper has not moved for 6 s. "Here we are" on
+  arrival. Not at a stop Pepper is already at.
+- **At each stop**: Pepper speaks once someone is within `follow_distance`: a face (by depth, else
+  by the size of its box) or a body (by depth, else a box at least 73% of the image height, since
+  Pepper's camera gives no depth; measured against RealSense depth, that is about 1.5 m). Nobody within
+  `visitor_wait`: "Shall I wait for you?", the same wait again, then a goodbye, and the tour ends.
+- **Two failed drives in a row** end the tour with the "cannot continue" apology.
+- **After each exhibit** (a stop with a gesture target): "Do you have a question about this, or
+  shall we move on?" Pepper listens up to three times, and acts on what it hears
+  (`ClassifyTourRequest`): "stop", "that's enough", "I have to go" end the tour; "skip" skips the
+  next stop (never the last); "repeat", "say that again" repeat the description; a bare "yes" gets
+  "What would you like to know?"; a question goes to conversation_manager and its answer is said
+  (at most two per exhibit); "no", "move on" or silence: on to the next stop. Sentences of more than
+  six words, and any with a question mark, are taken as questions.
+- **Before each stop**: someone still there? A face or a person counts (someone looking at an
+  exhibit shows no face). If not: wait 5 s while overt attention looks around, ask "Are you still
+  with me?", turn round and look behind. Nobody: the tour ends without a word or a wave, and Pepper
+  drives back.
+- **Time**: no new stop after `tour_time_limit`, no more questions at a stop after
+  `stop_time_limit`.
+- **Record**: each tour adds a line to `tour_log_directory/tours.csv`: start, length (s), how it
+  ended (`completed`, `declined`, `failed`, `visitor_left`, `stopped`, `time_up`), stops shown,
+  skipped at the visitor's request and not reached, questions answered. Nothing about the visitor.
 
 ### Adapting to the visitor's age and gender
 
@@ -144,6 +183,8 @@ The following must be available before the behavior controller starts executing:
 | `/spin` | `nav2_msgs::action::Spin` | `nav2` |
 | `/tf_nav` (`/tf` without the joint tree) | `map -> base_footprint`, for `TurnTo` | `pepper_navigation` |
 | `/face_detection/data` | `dec_interfaces::msg::FaceDetection` (topic) | `face_detection` |
+| `/person_detection/data` | `dec_interfaces::msg::PersonDetection` (topic), optional | `person_detection` |
+| `/diagnostics` | `diagnostic_msgs::msg::DiagnosticArray` (topic), the battery; optional | `naoqi_driver` |
 
 ## 🌳 BT Nodes Reference
 
@@ -158,24 +199,29 @@ All nodes registered in the factory:
 | `AnimateBehavior` | `dec_interfaces::action::AnimateBehavior` | `behavior_type`, `selected_range`, `duration_seconds` in |
 | `StopAnimateBehavior` | `std_srvs::srv::Trigger` (`/animate_behavior/stop`) | — |
 | `Gesture` | `dec_interfaces::action::Gesture` | `gesture_type`, `location_x/y/z` in |
-| `Navigate` | `nav2_msgs::action::NavigateToPose` (`/navigate_to_pose`) | `goal_x`, `goal_y`, `goal_theta` in |
-| `TurnTo` | `nav2_msgs::action::Spin` (`/spin`) | `heading`, or `target_x`, `target_y`; `within_deg` in |
+| `Navigate` | `nav2_msgs::action::NavigateToPose` (`/navigate_to_pose`); `/text_to_speech` for its lines | `goal_x`, `goal_y`, `goal_theta`, `drive_speech`, `recovery_speech`, `blocked_speech` in |
+| `TurnTo` | `nav2_msgs::action::Spin` (`/spin`) | `heading`, or `target_x`, `target_y`; `within_deg`; or `turn_deg` (relative) in |
+| `IsRobotNear` | `/tf_nav`, `map -> base_footprint` | `x`, `y`, `within` in |
 | `SetOvertAttention` | `std_srvs::srv::SetBool` (`/overt_attention/set_enabled`) | `enabled` in |
 | `SetBodyTurn` | `std_srvs::srv::SetBool` (`/overt_attention/set_base_turn_enabled`) | `enabled` in |
 | `SetSpeechListening` | `std_srvs::srv::SetBool` (`/speech_event/set_enabled`) | `enabled` in |
 | `CheckFaceDetected` | `/face_detection/data` topic | `face_count`, `mutual_gaze` out |
-| `IsVisitorDiscovered` | `/face_detection/data` topic | `timeout` in |
-| `IsMutualGazeDiscovered` | `/face_detection/data` topic | `timeout` in |
+| `IsVisitorDiscovered` | `/face_detection/data`, `/person_detection/data` topics | `timeout`, `max_distance`, `include_persons`, `close_body_height` in |
+| `IsMutualGazeDiscovered` | `/face_detection/data` topic | `timeout`, `min_duration`, `max_distance` in |
+| `IsBatteryOk` | `/diagnostics` topic | `min_percent` in |
 | `ListenForSpeech` | `/speech_event/text` topic | `transcription` out |
 | `GetVisitorResponse` | `/speech_event/text` topic | `timeout` in; `visitor_response` out |
 | `IsVisitorResponseYes` | `dec_interfaces::action::ConversationManager` | `visitor_response` in; `answer` out: the classified answer (`yes`, `no`, anything else when unclear) |
 | `CheckBlackboard` | — (pure blackboard) | `key`, `expected` in |
 | `SetBlackboardValue` | — (pure blackboard) | `key`, `value` in |
 | `RetrieveListOfExhibits` | — (knowledge base) | `exhibit_list` out: the tour's location IDs in visit order |
-| `IsListWithExhibit` | — (pure blackboard) | `exhibit_list` in; SUCCESS while it is non-empty |
+| `IsListWithExhibit` | — (pure blackboard) | `exhibit_list`, `min_count` in; SUCCESS while it holds at least `min_count` (1) |
 | `SelectExhibit` | — (knowledge base) | `exhibit_list` in; `exhibit_speech`, `exhibit_closing_speech`, `exhibit_goal_x/y/theta`, `exhibit_location_x/y/z` out |
 | `PopExhibitFromList` | — (pure blackboard) | `exhibit_list` in; `remaining_count` out |
 | `LogEvent` | — | `message`, `level` in |
+| `ClassifyTourRequest` | — | `utterance` in; `request` out: `stop`, `skip`, `repeat`, `continue`, `yes` or `question` |
+| `StartTimer`, `IsTimeLeft` | — | `time` out; `since`, `limit` in |
+| `RecordTour` | — (writes `tours.csv`) | the tour's start, outcome and counts in (blackboard defaults) |
 
 ## 📁 Package Structure
 
