@@ -33,6 +33,7 @@
 #include <mutex>
 #include <atomic>
 #include <chrono>
+#include <functional>
 #include <cmath>
 #include <optional>
 #include <csignal>
@@ -712,6 +713,57 @@ public:
 };
 
 /**
+ * @class CallbackGuard
+ * @brief Keeps a node's subscription callbacks from reaching it once it is gone.
+ *
+ * The executor runs subscription callbacks on its own threads, and rclcpp does
+ * not wait for a running callback when a subscription is destroyed. So when a
+ * tree is destroyed (on_configure replacing it, or a test ending), a callback
+ * could still be writing into one of its nodes: storing a message released the
+ * node's last one a second time, corrupting the heap. A callback made by wrap()
+ * runs under the guard's lock and does nothing once the guard is destroyed; the
+ * lock and the flag live as long as the callbacks.
+ *
+ * A node holds one as its last member, so that it is destroyed first, before
+ * anything its callbacks use.
+ */
+class CallbackGuard
+{
+public:
+  CallbackGuard() = default;
+  CallbackGuard(const CallbackGuard &) = delete;
+  CallbackGuard & operator=(const CallbackGuard &) = delete;
+
+  /// Waits for a running callback, then lets none run.
+  ~CallbackGuard()
+  {
+    std::lock_guard<std::mutex> lock(state_->mutex);
+    state_->open = false;
+  }
+
+  /// @p callback, run only while this guard exists.
+  template<typename MsgT>
+  std::function<void(std::shared_ptr<MsgT>)> wrap(
+    std::function<void(std::shared_ptr<MsgT>)> callback) const
+  {
+    return [state = state_, callback = std::move(callback)](std::shared_ptr<MsgT> msg) {
+             std::lock_guard<std::mutex> lock(state->mutex);
+             if (state->open) {
+               callback(std::move(msg));
+             }
+           };
+  }
+
+private:
+  struct State
+  {
+    std::mutex mutex;
+    bool open = true;
+  };
+  std::shared_ptr<State> state_ = std::make_shared<State>();
+};
+
+/**
  * @class ListenForSpeech
  * @brief Subscribes to /speech_event/text (standalone mode) and blocks (RUNNING)
  *        until a new transcription arrives after this node started, then returns
@@ -738,6 +790,7 @@ private:
   std::string latestText_;
   bool newTextAvailable_ = false;
   std::mutex mutex_;
+  CallbackGuard callbacks_;   ///< last: destroyed first (see CallbackGuard)
 };
 
 /**
@@ -791,6 +844,7 @@ private:
   rclcpp::Subscription<dec_interfaces::msg::FaceDetection>::SharedPtr sub_;
   dec_interfaces::msg::FaceDetection::SharedPtr latestMsg_;
   std::mutex mutex_;
+  CallbackGuard callbacks_;   ///< last: destroyed first (see CallbackGuard)
 };
 
 /**
@@ -830,6 +884,7 @@ private:
   std::chrono::steady_clock::time_point personTime_;
   rclcpp::Time deadline_;
   std::mutex mutex_;
+  CallbackGuard callbacks_;   ///< last: destroyed first (see CallbackGuard)
 };
 
 /**
@@ -858,6 +913,7 @@ private:
   rclcpp::Time deadline_;
   rclcpp::Time gazeStart_;     // when continuous mutual gaze began; zero if not currently gazing
   std::mutex mutex_;
+  CallbackGuard callbacks_;   ///< last: destroyed first (see CallbackGuard)
 };
 
 /**
@@ -902,6 +958,7 @@ private:
   std::unordered_map<std::string, dec_interfaces::msg::AgeGender> estimates_;
   rclcpp::Time deadline_;
   std::mutex mutex_;
+  CallbackGuard callbacks_;   ///< last: destroyed first (see CallbackGuard)
 };
 
 /**
@@ -931,6 +988,7 @@ private:
   bool newTextAvailable_ = false;
   rclcpp::Time deadline_;
   std::mutex mutex_;
+  CallbackGuard callbacks_;   ///< last: destroyed first (see CallbackGuard)
 };
 
 //=============================================================================
@@ -1315,6 +1373,7 @@ private:
   std::string latest_;
   unsigned seenAtStart_ = 0;
   double deadline_ = 0.0;       // steadySeconds()
+  CallbackGuard callbacks_;   ///< last: destroyed first (see CallbackGuard)
 };
 
 /**
@@ -1354,6 +1413,7 @@ private:
   std::optional<int> percent_;
   std::chrono::steady_clock::time_point received_;
   std::mutex mutex_;
+  CallbackGuard callbacks_;   ///< last: destroyed first (see CallbackGuard)
 };
 
 /**

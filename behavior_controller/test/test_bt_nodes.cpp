@@ -1115,6 +1115,54 @@ TEST_F(BtRosTest, ListenForSpeechIgnoresSpeechFromBeforeItStarted) {
   EXPECT_EQ(tree.rootBlackboard()->get<std::string>("heard"), "tell me about the lab");
 }
 
+// A tree is destroyed while the executor's threads deliver messages to its
+// nodes: at the end of every test here, and in behavior_controller when
+// on_configure replaces the tree. rclcpp does not wait for a subscription's
+// running callback when the subscription goes, so a callback must not reach
+// a node that is gone (CallbackGuard). Messages arrive every millisecond on
+// every topic a node subscribes to while trees holding all those nodes are
+// built and destroyed. Before CallbackGuard, AddressSanitizer reported a heap
+// use after free here within seconds (IsVisitorDiscovered storing a face
+// message into a node being destroyed), and the scenario tests failed now and
+// then with "free(): corrupted unsorted chunks".
+TEST_F(BtRosTest, NodesCanBeDestroyedWhileTheirMessagesArrive) {
+  publishEvery<FaceDetection>(
+    "/face_detection/data", milliseconds(1), []() {return bt_test::faces({true});});
+  publishEvery<PersonDetection>(
+    "/person_detection/data", milliseconds(1), []() {return PersonDetection{};});
+  publishEvery<AgeGender>(
+    "/face_detection/age_gender_results", milliseconds(1),
+    []() {return estimate("face_0", 70.0f, "female", 0.99f, 3);});
+  const auto words = []() {
+      StringMsg msg;
+      msg.data = "yes";
+      return msg;
+    };
+  publishEvery<StringMsg>("/speech_event/text", milliseconds(1), words);
+  publishEvery<StringMsg>("/naoqi_driver/tablet/answer", milliseconds(1), words);
+  publishEvery<DiagnosticArray>(
+    "/diagnostics", milliseconds(1), []() {return DiagnosticArray{};});
+
+  int trees = 0;
+  const auto until = std::chrono::steady_clock::now() + std::chrono::seconds(5);
+  while (std::chrono::steady_clock::now() < until) {
+    auto tree = treeFromText(
+      R"(<Sequence>
+           <CheckFaceDetected/>
+           <IsVisitorDiscovered/>
+           <IsMutualGazeDiscovered/>
+           <GetVisitorProfile/>
+           <GetVisitorResponse/>
+           <ListenForSpeech/>
+           <TabletAnswer/>
+           <IsBatteryOk/>
+         </Sequence>)");
+    std::this_thread::sleep_for(milliseconds(20));   // its nodes receiving
+    ++trees;
+  }
+  EXPECT_GT(trees, 50);
+}
+
 //=============================================================================
 // Tour-loop and blackboard nodes (no ROS traffic; fixture knowledge base:
 // tour [1, booth])

@@ -1166,11 +1166,11 @@ CheckFaceDetected::CheckFaceDetected(
 : BT::StatefulActionNode(name, config), node_(node)
 {
   sub_ = node_->create_subscription<dec_interfaces::msg::FaceDetection>(
-    "/face_detection/data", 10,
-    [this](const dec_interfaces::msg::FaceDetection::SharedPtr msg) {
-      std::lock_guard<std::mutex> lock(mutex_);
-      latestMsg_ = msg;
-    });
+    "/face_detection/data", 10, callbacks_.wrap<dec_interfaces::msg::FaceDetection>(
+      [this](const dec_interfaces::msg::FaceDetection::SharedPtr msg) {
+        std::lock_guard<std::mutex> lock(mutex_);
+        latestMsg_ = msg;
+      }));
 }
 
 BT::PortsList CheckFaceDetected::providedPorts()
@@ -1284,12 +1284,12 @@ ListenForSpeech::ListenForSpeech(
 : BT::StatefulActionNode(name, config), node_(node)
 {
   sub_ = node_->create_subscription<std_msgs::msg::String>(
-    "/speech_event/text", 10,
-    [this](const std_msgs::msg::String::SharedPtr msg) {
-      std::lock_guard<std::mutex> lock(mutex_);
-      latestText_ = msg->data;
-      newTextAvailable_ = true;
-    });
+    "/speech_event/text", 10, callbacks_.wrap<std_msgs::msg::String>(
+      [this](const std_msgs::msg::String::SharedPtr msg) {
+        std::lock_guard<std::mutex> lock(mutex_);
+        latestText_ = msg->data;
+        newTextAvailable_ = true;
+      }));
 }
 
 BT::PortsList ListenForSpeech::providedPorts()
@@ -1366,19 +1366,19 @@ IsVisitorDiscovered::IsVisitorDiscovered(
 : BT::StatefulActionNode(name, config), node_(node)
 {
   sub_ = node_->create_subscription<dec_interfaces::msg::FaceDetection>(
-    "/face_detection/data", 10,
-    [this](const dec_interfaces::msg::FaceDetection::SharedPtr msg) {
-      std::lock_guard<std::mutex> lock(mutex_);
-      latestMsg_ = msg;
-      faceTime_ = std::chrono::steady_clock::now();
-    });
+    "/face_detection/data", 10, callbacks_.wrap<dec_interfaces::msg::FaceDetection>(
+      [this](const dec_interfaces::msg::FaceDetection::SharedPtr msg) {
+        std::lock_guard<std::mutex> lock(mutex_);
+        latestMsg_ = msg;
+        faceTime_ = std::chrono::steady_clock::now();
+      }));
   personSub_ = node_->create_subscription<dec_interfaces::msg::PersonDetection>(
-    "/person_detection/data", 10,
-    [this](const dec_interfaces::msg::PersonDetection::SharedPtr msg) {
-      std::lock_guard<std::mutex> lock(mutex_);
-      latestPersons_ = msg;
-      personTime_ = std::chrono::steady_clock::now();
-    });
+    "/person_detection/data", 10, callbacks_.wrap<dec_interfaces::msg::PersonDetection>(
+      [this](const dec_interfaces::msg::PersonDetection::SharedPtr msg) {
+        std::lock_guard<std::mutex> lock(mutex_);
+        latestPersons_ = msg;
+        personTime_ = std::chrono::steady_clock::now();
+      }));
 }
 
 BT::PortsList IsVisitorDiscovered::providedPorts()
@@ -1523,11 +1523,11 @@ IsMutualGazeDiscovered::IsMutualGazeDiscovered(
 : BT::StatefulActionNode(name, config), node_(node)
 {
   sub_ = node_->create_subscription<dec_interfaces::msg::FaceDetection>(
-    "/face_detection/data", 10,
-    [this](const dec_interfaces::msg::FaceDetection::SharedPtr msg) {
-      std::lock_guard<std::mutex> lock(mutex_);
-      latestMsg_ = msg;
-    });
+    "/face_detection/data", 10, callbacks_.wrap<dec_interfaces::msg::FaceDetection>(
+      [this](const dec_interfaces::msg::FaceDetection::SharedPtr msg) {
+        std::lock_guard<std::mutex> lock(mutex_);
+        latestMsg_ = msg;
+      }));
 }
 
 BT::PortsList IsMutualGazeDiscovered::providedPorts()
@@ -1659,17 +1659,17 @@ GetVisitorProfile::GetVisitorProfile(
 : BT::StatefulActionNode(name, config), node_(node)
 {
   faceSub_ = node_->create_subscription<dec_interfaces::msg::FaceDetection>(
-    "/face_detection/data", 10,
-    [this](const dec_interfaces::msg::FaceDetection::SharedPtr msg) {
-      std::lock_guard<std::mutex> lock(mutex_);
-      latestFaces_ = msg;
-    });
+    "/face_detection/data", 10, callbacks_.wrap<dec_interfaces::msg::FaceDetection>(
+      [this](const dec_interfaces::msg::FaceDetection::SharedPtr msg) {
+        std::lock_guard<std::mutex> lock(mutex_);
+        latestFaces_ = msg;
+      }));
   estimateSub_ = node_->create_subscription<dec_interfaces::msg::AgeGender>(
-    kAgeGenderTopic, 10,
-    [this](const dec_interfaces::msg::AgeGender::SharedPtr msg) {
-      std::lock_guard<std::mutex> lock(mutex_);
-      estimates_[msg->person_label_id] = *msg;
-    });
+    kAgeGenderTopic, 10, callbacks_.wrap<dec_interfaces::msg::AgeGender>(
+      [this](const dec_interfaces::msg::AgeGender::SharedPtr msg) {
+        std::lock_guard<std::mutex> lock(mutex_);
+        estimates_[msg->person_label_id] = *msg;
+      }));
 }
 
 BT::PortsList GetVisitorProfile::providedPorts()
@@ -1812,12 +1812,12 @@ GetVisitorResponse::GetVisitorResponse(
 : BT::StatefulActionNode(name, config), node_(node)
 {
   sub_ = node_->create_subscription<std_msgs::msg::String>(
-    "/speech_event/text", 10,
-    [this](const std_msgs::msg::String::SharedPtr msg) {
-      std::lock_guard<std::mutex> lock(mutex_);
-      latestText_ = msg->data;
-      newTextAvailable_ = true;
-    });
+    "/speech_event/text", 10, callbacks_.wrap<std_msgs::msg::String>(
+      [this](const std_msgs::msg::String::SharedPtr msg) {
+        std::lock_guard<std::mutex> lock(mutex_);
+        latestText_ = msg->data;
+        newTextAvailable_ = true;
+      }));
 }
 
 BT::PortsList GetVisitorResponse::providedPorts()
@@ -2805,12 +2805,12 @@ TabletAnswer::TabletAnswer(
 : BT::StatefulActionNode(name, config)
 {
   sub_ = node->create_subscription<std_msgs::msg::String>(
-    "/naoqi_driver/tablet/answer", rclcpp::QoS(10),
-    [this](const std_msgs::msg::String & msg) {
-      std::lock_guard<std::mutex> lock(mutex_);
-      latest_ = msg.data;
-      ++received_;
-    });
+    "/naoqi_driver/tablet/answer", rclcpp::QoS(10), callbacks_.wrap<std_msgs::msg::String>(
+      [this](const std_msgs::msg::String::SharedPtr msg) {
+        std::lock_guard<std::mutex> lock(mutex_);
+        latest_ = msg->data;
+        ++received_;
+      }));
 }
 
 BT::PortsList TabletAnswer::providedPorts()
@@ -2873,13 +2873,14 @@ IsBatteryOk::IsBatteryOk(
 : BT::SyncActionNode(name, config)
 {
   sub_ = node->create_subscription<diagnostic_msgs::msg::DiagnosticArray>(
-    "/diagnostics", 10, [this](const diagnostic_msgs::msg::DiagnosticArray::SharedPtr msg) {
-      if (const auto percent = behavior_controller::batteryPercent(*msg)) {
-        std::lock_guard<std::mutex> lock(mutex_);
-        percent_ = percent;
-        received_ = std::chrono::steady_clock::now();
-      }
-    });
+    "/diagnostics", 10, callbacks_.wrap<diagnostic_msgs::msg::DiagnosticArray>(
+      [this](const diagnostic_msgs::msg::DiagnosticArray::SharedPtr msg) {
+        if (const auto percent = behavior_controller::batteryPercent(*msg)) {
+          std::lock_guard<std::mutex> lock(mutex_);
+          percent_ = percent;
+          received_ = std::chrono::steady_clock::now();
+        }
+      }));
 }
 
 BT::PortsList IsBatteryOk::providedPorts()
