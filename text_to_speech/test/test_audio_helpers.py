@@ -307,3 +307,55 @@ def test_naoqi_volume_tag_only_when_quieter():
 def test_naoqi_volume_tag_is_stripped_for_other_engines():
     text = tts.naoqi_volume_tag(0.8) + "Hello there."
     assert tts.strip_naoqi_tags(text) == "Hello there."
+
+
+# ---------------------------------------------------------------------------
+# Loudness: the culture knowledge base's expression_loudness, ramped when set
+# ---------------------------------------------------------------------------
+
+def test_culture_loudness(tmp_path):
+    kb = tmp_path / "culture.yaml"
+    kb.write_text("expression_loudness: 40\npause_duration: 2\n")
+    assert tts.culture_loudness(str(kb)) == pytest.approx(40.0)
+    kb.write_text("expression_loudness: 140\n")
+    assert tts.culture_loudness(str(kb)) == pytest.approx(100.0)
+    kb.write_text("pause_duration: 2\n")
+    assert tts.culture_loudness(str(kb)) is None
+    assert tts.culture_loudness(str(tmp_path / "missing.yaml")) is None
+
+
+def test_loudness_ramps_to_a_new_value():
+    now = [0.0]
+    ramp = tts.LoudnessRamp(40.0, ramp_s=0.5, clock=lambda: now[0])
+    assert ramp.scale() == pytest.approx(0.4)
+    ramp.set(80.0)
+    assert ramp.value() == pytest.approx(40.0)
+    assert ramp.target == pytest.approx(80.0)
+    now[0] = 0.25
+    assert ramp.value() == pytest.approx(60.0)
+    # Set again halfway: from where the voice is, not from the old start
+    ramp.set(20.0)
+    now[0] = 0.5
+    assert ramp.value() == pytest.approx(40.0)
+    now[0] = 1.0
+    assert ramp.value() == pytest.approx(20.0)
+    ramp.jump(70.0)
+    assert ramp.value() == pytest.approx(70.0)
+
+
+def test_loudness_without_a_ramp_jumps():
+    ramp = tts.LoudnessRamp(100.0, ramp_s=0.0)
+    ramp.set(-5.0)
+    assert ramp.value() == 0.0
+
+
+def test_robot_chunks_read_a_volume_function_per_chunk():
+    """A ramp reaches the chunks still to be sent: each reads the volume anew."""
+    signal = np.full(tts.ROBOT_CHUNK_FRAMES * 2, 0.5, dtype=np.float32)
+    volumes = iter([1.0, 0.5])
+    chunks = list(tts.iter_robot_chunks(
+        iter([signal]), tts.ROBOT_RATE, stream_volume=lambda: next(volumes)))
+    first = np.frombuffer(bytes(chunks[0][0]), dtype=np.int16)
+    second = np.frombuffer(bytes(chunks[1][0]), dtype=np.int16)
+    assert abs(int(second[len(second) // 2])) == pytest.approx(
+        abs(int(first[len(first) // 2])) / 2, abs=2)

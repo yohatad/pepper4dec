@@ -83,6 +83,9 @@ settings, gesture topics and actions, the end-of-speech timing) with comments.
 | `voice` | Kokoro-82M voice (`af_bella`, `af_heart`, …) | `af_bella` |
 | `elevenlabs_voice_id` | ElevenLabs voice; the API key comes from `ELEVENLABS_API_KEY` | `hpp4J3VqNfWAUOO0d1Us` (Bella, American) |
 | `stream_volume` | PCM amplitude multiplier in `stream` mode | `2.0` |
+| `loudness` | Pepper's loudness in percent of the configured volume: the `\vol=` tag for Pepper's own voice, a gain on streamed and local audio. `-1`: the culture knowledge base's `expression_loudness` (CSSR4Africa D1.2; 100 without it). `ros2 param set /text_to_speech loudness 60` changes it while running | `-1` (40) |
+| `loudness_ramp_s` | Seconds a loudness change takes; streamed audio ramps within the sentence, Pepper's own voice changes at the next sentence | `0.5` |
+| `culture_knowledge_base` | `""`: behavior_controller's `data/cultureKnowledgeBase.yaml` | `""` |
 | `co_speech_gestures_enabled` | Gesture while talking (below) | `true` |
 | `speaker_lag_s` | How long Pepper still plays streamed audio after its play time | `0.6` |
 | `echo_tail_s` | Echo time after the sound ends, before speech recognition listens again | `0.3` |

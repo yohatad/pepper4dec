@@ -24,7 +24,8 @@ import io
 import math
 import re
 import threading
-from typing import Generator, Iterator, List, Optional, Tuple
+import time
+from typing import Callable, Generator, Iterator, List, Optional, Tuple, Union
 
 import numpy as np
 import rclpy.logging
@@ -59,6 +60,85 @@ def volume_scale(requested: float) -> float:
     if not requested or requested <= 0.0 or requested != requested:   # NaN
         return 1.0
     return min(float(requested), 1.0)
+
+
+def loudness_percent(value) -> float:
+    """A loudness as a percentage of the configured volume, within 0-100."""
+    return max(0.0, min(100.0, float(value)))
+
+
+def culture_loudness(path: str) -> Optional[float]:
+    """
+    The culture knowledge base's expression_loudness (CSSR4Africa D1.2: the
+    loudness of Pepper's voice, 0-100), or None if the file or the value is
+    missing.
+    """
+    import yaml
+    try:
+        with open(path, "r", encoding="utf-8") as f:
+            value = (yaml.safe_load(f) or {}).get("expression_loudness")
+        return None if value is None else loudness_percent(value)
+    except (OSError, ValueError, TypeError, AttributeError, yaml.YAMLError):
+        return None
+
+
+class LoudnessRamp:
+    """
+    Pepper's loudness, a percentage of the configured volume, that moves to a
+    new value linearly over *ramp_s* rather than jumping (set while
+    speaking: no sudden step in the voice). Thread-safe.
+    """
+
+    def __init__(self, loudness: float = 100.0, ramp_s: float = 0.5,
+                 clock: Callable[[], float] = time.monotonic):
+        self._clock = clock
+        self._lock = threading.Lock()
+        self.ramp_s = max(0.0, ramp_s)
+        self._start = self._target = loudness_percent(loudness)
+        self._t0 = clock()
+
+    def jump(self, loudness: float) -> None:
+        """Set the loudness at once (at configure, before any speech)."""
+        with self._lock:
+            self._start = self._target = loudness_percent(loudness)
+
+    def set(self, loudness: float) -> None:
+        """Move to *loudness* over ramp_s from where the loudness is now."""
+        now = self._clock()
+        with self._lock:
+            self._start = self._value(now)
+            self._target = loudness_percent(loudness)
+            self._t0 = now
+
+    @property
+    def target(self) -> float:
+        """The loudness being moved to."""
+        with self._lock:
+            return self._target
+
+    def value(self) -> float:
+        """The loudness now, in percent."""
+        now = self._clock()
+        with self._lock:
+            return self._value(now)
+
+    def scale(self) -> float:
+        """The loudness now, as a factor for the configured volume."""
+        return self.value() / 100.0
+
+    def _value(self, now: float) -> float:
+        if self.ramp_s <= 0.0 or now - self._t0 >= self.ramp_s:
+            return self._target
+        part = max(0.0, (now - self._t0) / self.ramp_s)
+        return self._start + (self._target - self._start) * part
+
+
+Volume = Union[float, Callable[[], float]]
+
+
+def volume_now(volume: Volume) -> float:
+    """A volume given as a number, or as a function read for each chunk (a ramp)."""
+    return float(volume()) if callable(volume) else float(volume)
 
 
 def naoqi_volume_tag(scale: float) -> str:
@@ -176,11 +256,14 @@ ROBOT_CHUNK_FRAMES = 16_384  # driver hard cap
 
 def prepare_stream_audio(
     wav_bytes: bytes,
-    stream_volume: float = 1.0,
+    stream_volume: Volume = 1.0,
 ) -> Iterator[Tuple[List[int], float]]:
     """
     Decode WAV bytes, resample to ROBOT_RATE stereo int16, and yield
     ``(audio_list, wait_time)`` pairs ready for send_audio_buffer.
+
+    ``stream_volume`` is a number, or a function read for each chunk (so a
+    loudness change ramps within the sentence).
 
     ``audio_list`` is a ``List[int]`` of raw bytes (as unsigned ints).
     ``wait_time``  is how long to sleep before sending the next chunk.
@@ -196,16 +279,15 @@ def prepare_stream_audio(
         _g = math.gcd(src_rate, ROBOT_RATE)
         audio = resample_poly(audio, ROBOT_RATE // _g, src_rate // _g).astype(np.float32)
 
-    stereo = (
-        np.column_stack([audio, audio]).flatten() * 32767 * stream_volume
-    ).clip(-32768, 32767).astype(np.int16)
+    stereo = np.column_stack([audio, audio]).flatten() * 32767
 
     max_chunk = ROBOT_CHUNK_FRAMES * 2          # stereo int16 samples per send
     bytes_per_second = ROBOT_RATE * 2 * 2       # 48 kHz × 2 ch × 2 B
 
     offset = 0
     while offset < len(stereo):
-        chunk = stereo[offset: offset + max_chunk]
+        chunk = (stereo[offset: offset + max_chunk] * volume_now(stream_volume)
+                 ).clip(-32768, 32767).astype(np.int16)
         wait_time = max(0.01, chunk.nbytes / bytes_per_second - 0.01)
         yield list(chunk.tobytes()), wait_time
         offset += max_chunk
@@ -214,12 +296,13 @@ def prepare_stream_audio(
 def iter_robot_chunks(
     gen,
     api_rate: int,
-    stream_volume: float = 1.0,
+    stream_volume: Volume = 1.0,
 ) -> Iterator[Tuple[List[int], float]]:
     """
     Accumulate streaming float32 chunks (at *api_rate*), resample to
     ROBOT_RATE stereo int16 on aligned ROBOT_CHUNK_FRAMES boundaries, and
     yield ``(audio_list, wait_time)`` pairs ready for send_audio_buffer.
+    ``stream_volume`` is a number, or a function read for each chunk.
 
     Resampling on aligned boundaries avoids click artifacts that occur when
     each tiny API chunk is resampled independently.
@@ -234,7 +317,8 @@ def iter_robot_chunks(
         """Resample one buffered chunk to the robot rate and return it."""
         resampled = resample_poly(src_buf, up, down).astype(np.float32)
         stereo = (
-            np.column_stack([resampled, resampled]).flatten() * 32767 * stream_volume
+            np.column_stack([resampled, resampled]).flatten() * 32767
+            * volume_now(stream_volume)
         ).clip(-32768, 32767).astype(np.int16)
         duration = len(stereo) // 2 / ROBOT_RATE
         return list(stereo.tobytes()), max(0.01, duration - 0.01)

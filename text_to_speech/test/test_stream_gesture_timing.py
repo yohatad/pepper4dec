@@ -17,7 +17,8 @@ import numpy as np
 import pytest
 
 from text_to_speech import text_to_speech_application as app
-from text_to_speech.text_to_speech_implementation import SentenceTimeline, split_into_sentences
+from text_to_speech.text_to_speech_implementation import (
+    LoudnessRamp, SentenceTimeline, split_into_sentences)
 
 
 class FakeNode:
@@ -27,6 +28,7 @@ class FakeNode:
         self.events = []
         self.stream_volume = 1.0
         self._volume_scale = 1.0
+        self.loudness = LoudnessRamp()
         self.state_lock = threading.Lock()
         self.stop_requested = False
         self.send_ok = send_ok
@@ -35,6 +37,7 @@ class FakeNode:
         self.echo_tail_s = 0.0
 
     wait_for_echo = app.TextToSpeechNode.wait_for_echo
+    gain = app.TextToSpeechNode.gain
 
     def set_mic_enabled(self, enabled):
         self.events.append(('mic', enabled))

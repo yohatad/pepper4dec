@@ -17,6 +17,7 @@ import threading
 import pytest
 
 from text_to_speech import text_to_speech_application as app
+from text_to_speech.text_to_speech_implementation import LoudnessRamp
 
 
 class FakeClock:
@@ -43,6 +44,7 @@ class Node:
     """The attributes the speaking methods use; logs mic and playback events with times."""
 
     wait_for_echo = app.TextToSpeechNode.wait_for_echo
+    gain = app.TextToSpeechNode.gain
     stream_elevenlabs_to_robot = app.TextToSpeechNode.stream_elevenlabs_to_robot
     play_via_stream = app.TextToSpeechNode.play_via_stream
     play_via_file = app.TextToSpeechNode.play_via_file
@@ -54,6 +56,7 @@ class Node:
         self.node_name = 'text_to_speech'
         self.stream_volume = 1.0
         self._volume_scale = 1.0
+        self.loudness = LoudnessRamp()
         self.state_lock = threading.Lock()
         self.stop_requested = False
         self.gesture_start_delay_s = 0.4

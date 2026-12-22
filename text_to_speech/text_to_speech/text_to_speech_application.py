@@ -69,6 +69,13 @@ text_to_speech_configuration.yaml at launch or `ros2 param set` at runtime):
     output_device (int, default: -1)
     playback_method (str, default: "stream")
     stream_volume (float, default: 1.0)
+    loudness (float, default: -1): Pepper's loudness, in percent of the
+        configured volume (the vol tag for Pepper's voice, a gain on streamed and
+        local audio); -1 = the culture knowledge base's expression_loudness
+        (100 without it). Can be set while running: the voice ramps to it.
+    loudness_ramp_s (float, default: 0.5): how long that ramp takes
+    culture_knowledge_base (str, default: ""): "" = behavior_controller's
+        data/cultureKnowledgeBase.yaml
     elevenlabs_api_key (str, default: "")
     elevenlabs_voice_id (str, default: "21m00Tcm4TlvDq8ikWAM")
     elevenlabs_model (str, default: "eleven_turbo_v2_5")
@@ -136,6 +143,7 @@ from rclpy.action import ActionServer, ActionClient
 from rclpy.callback_groups import MutuallyExclusiveCallbackGroup
 from rclpy.executors import ExternalShutdownException, MultiThreadedExecutor
 from rclpy.lifecycle import LifecycleNode, TransitionCallbackReturn
+from rcl_interfaces.msg import ParameterDescriptor, SetParametersResult
 from rclpy.signals import SignalHandlerOptions
 
 from std_msgs.msg import Bool, String
@@ -152,8 +160,10 @@ from .text_to_speech_implementation import (
     AudioPlayer,
     audio_to_wav_bytes,
     collect_and_resample,
+    culture_loudness,
     estimate_duration,
     iter_robot_chunks,
+    LoudnessRamp,
     naoqi_volume_tag,
     prepare_stream_audio,
     resample_chunks,
@@ -194,6 +204,12 @@ class TextToSpeechNode(LifecycleNode):
         self._playback_thread = None
         self._no_goal = threading.Event()   # set while no TTS goal is waiting
         self._no_goal.set()
+        # Pepper's loudness (the loudness parameter), ramped when it changes
+        self.loudness = LoudnessRamp()
+        # Also called for each declaration below (with its launch value):
+        # only a set after them, while running, changes the loudness.
+        self._parameters_declared = False
+        self.add_on_set_parameters_callback(self.on_set_parameters)
 
         # Parameters — declared once here so they survive repeated
         # configure/cleanup cycles; on_configure re-reads current values on
@@ -208,6 +224,11 @@ class TextToSpeechNode(LifecycleNode):
         self.declare_parameter("output_device", -1)
         self.declare_parameter("playback_method", "stream")
         self.declare_parameter("stream_volume", 1.0)
+        # Set as 60 or 60.0 with `ros2 param set`: either type is taken.
+        self.declare_parameter(
+            "loudness", -1.0, ParameterDescriptor(dynamic_typing=True))
+        self.declare_parameter("loudness_ramp_s", 0.5)
+        self.declare_parameter("culture_knowledge_base", "")
         self.declare_parameter("elevenlabs_api_key", "")
         self.declare_parameter("elevenlabs_voice_id", "21m00Tcm4TlvDq8ikWAM")
         self.declare_parameter("elevenlabs_model", "eleven_turbo_v2_5")
@@ -232,6 +253,48 @@ class TextToSpeechNode(LifecycleNode):
         # When Pepper has really finished speaking (mic unmute, action result)
         self.declare_parameter("speaker_lag_s", 0.6)
         self.declare_parameter("echo_tail_s", 0.3)
+        self._parameters_declared = True
+
+    # ── Loudness ────────────────────────────────────────────────────────────────
+
+    def loudness_for(self, value) -> float:
+        """The loudness parameter's value in percent: below 0, the culture KB's."""
+        value = float(value)
+        if value >= 0.0:
+            return min(100.0, value)
+        path = self.get_parameter("culture_knowledge_base").value
+        if not path:
+            try:
+                path = os.path.join(get_package_share_directory("behavior_controller"),
+                                    "data", "cultureKnowledgeBase.yaml")
+            except Exception:
+                path = ""
+        loudness = culture_loudness(path) if path else None
+        if loudness is None:
+            self.get_logger().warning(
+                f"{self.node_name}: no expression_loudness in the culture knowledge base "
+                f"('{path}'): full configured volume")
+            return 100.0
+        return loudness
+
+    def on_set_parameters(self, params) -> SetParametersResult:
+        """`ros2 param set` of loudness while running: ramp to it."""
+        if not self._parameters_declared:
+            return SetParametersResult(successful=True)   # on_configure reads them
+        for param in params:
+            if param.name != "loudness":
+                continue
+            if not isinstance(param.value, (int, float)) or isinstance(param.value, bool):
+                return SetParametersResult(
+                    successful=False, reason="loudness is a number: 0-100, or -1")
+            target = self.loudness_for(param.value)
+            self.loudness.set(target)
+            self.get_logger().info(f"{self.node_name}: loudness → {target:.0f}%")
+        return SetParametersResult(successful=True)
+
+    def gain(self) -> float:
+        """The sentence's volume factor (its goal's) times the loudness now."""
+        return self._volume_scale * self.loudness.scale()
 
     # ── Lifecycle callbacks ─────────────────────────────────────────────────────
 
@@ -247,6 +310,10 @@ class TextToSpeechNode(LifecycleNode):
         self.output_device = int(self.get_parameter("output_device").value)
         self.playback_method = self.get_parameter("playback_method").value
         self.stream_volume = float(self.get_parameter("stream_volume").value)
+        self.loudness.ramp_s = max(0.0, float(self.get_parameter("loudness_ramp_s").value))
+        self.loudness.jump(self.loudness_for(self.get_parameter("loudness").value))
+        self.get_logger().info(
+            f"{self.node_name}: loudness {self.loudness.target:.0f}% of the configured volume")
         self.gesture_start_delay_s = max(
             0.0, float(self.get_parameter("gesture_start_delay_s").value))
         self.speaker_lag_s = max(0.0, float(self.get_parameter("speaker_lag_s").value))
@@ -654,7 +721,7 @@ class TextToSpeechNode(LifecycleNode):
                 f"{self.node_name}: [naoqi_ros] {self.naoqi_speech_action} not available")
             return
         goal = SpeechWithFeedback.Goal()
-        goal.say = naoqi_volume_tag(self._volume_scale) + sentence
+        goal.say = naoqi_volume_tag(self.gain()) + sentence
         goal.body_language_mode = "disabled"
 
         accepted = threading.Event()
@@ -719,7 +786,7 @@ class TextToSpeechNode(LifecycleNode):
                 f"{self.node_name}: [kokoro_local] playing {duration_s:.2f}s"
             )
             self.playback_started()
-            completed = self.audio_player.play(audio * self._volume_scale)
+            completed = self.audio_player.play(audio * self.gain())
             if not completed:
                 self.get_logger().info(
                     f"{self.node_name}: [kokoro_local] playback interrupted"
@@ -787,9 +854,8 @@ class TextToSpeechNode(LifecycleNode):
                 speed=self.elevenlabs_speed,
             )
             self.playback_started()
-            scale = self._volume_scale
             completed = self.audio_player.play_chunks(
-                chunk * scale for chunk in resample_chunks(gen, api_rate, self.sample_rate)
+                chunk * self.gain() for chunk in resample_chunks(gen, api_rate, self.sample_rate)
             )
             if not completed:
                 self.get_logger().info(
@@ -877,7 +943,10 @@ class TextToSpeechNode(LifecycleNode):
         recognition, once the last audio has been heard (speaker_lag_s) and
         its echo has died away (echo_tail_s).
         """
-        volume = float(self.stream_volume) * self._volume_scale
+        def volume():
+            """Read for each chunk: a loudness change ramps within the sentence."""
+            return float(self.stream_volume) * self.gain()
+
         delay = self.gesture_start_delay_s
         self.set_mic_enabled(False)
         first_started = False
@@ -954,7 +1023,7 @@ class TextToSpeechNode(LifecycleNode):
 
         goal = PlayAudio.Goal()
         goal.file_id = file_id
-        goal.volume = 0.85 * self._volume_scale
+        goal.volume = 0.85 * self.gain()
         goal.pan = 0.0
         goal.loop = False
 
@@ -973,7 +1042,10 @@ class TextToSpeechNode(LifecycleNode):
 
     def play_via_stream(self, wav_bytes: bytes):
         """Play audio via send_audio_buffer service (low-latency streaming)."""
-        volume = float(self.stream_volume) * self._volume_scale
+        def volume():
+            """Read for each chunk: a loudness change ramps within the sentence."""
+            return float(self.stream_volume) * self.gain()
+
         self.set_mic_enabled(False)
         try:
             self.playback_started()
