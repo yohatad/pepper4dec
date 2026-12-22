@@ -8,6 +8,7 @@
 
 #include <gtest/gtest.h>
 
+#include <cmath>
 #include <cstdint>
 #include <limits>
 #include <string>
@@ -21,6 +22,7 @@
 #include "dec_interfaces/msg/age_gender.hpp"
 #include "dec_interfaces/msg/face_detection.hpp"
 #include "dec_interfaces/msg/person_detection.hpp"
+#include "dec_interfaces/msg/tracked_people.hpp"
 #include "dec_interfaces/srv/get_depth_roi.hpp"
 #include "geometry_msgs/msg/point.hpp"
 #include "rclcpp/serialization.hpp"
@@ -119,6 +121,38 @@ TEST(Serialization, PersonDetectionLargeArrays)
 }
 
 // ---------------------------------------------------------------- services
+
+TEST(Serialization, TrackedPeople)
+{
+  dec_interfaces::msg::TrackedPeople m;
+  m.header.stamp.sec = 1797880000;
+  m.header.frame_id = "map";
+  dec_interfaces::msg::TrackedPerson older;
+  older.id = "3";
+  older.person_label_id = "12";
+  older.pose.x = 2.5;
+  older.pose.y = -1.25;
+  older.pose.theta = -3.0;
+  older.velocity.x = 0.75;
+  older.velocity.y = -0.5;
+  older.facing_known = true;
+  older.age = 71.5f;
+  older.older = true;
+  dec_interfaces::msg::TrackedPerson follower;
+  follower.id = kText;
+  follower.audience = true;
+  m.people = {older, follower};
+  EXPECT_EQ(roundTrip(m), m);
+}
+
+TEST(Serialization, TrackedPersonUnknownAgeStaysNaN)
+{
+  // NaN means "not estimated"; it must survive the wire (NaN != NaN, so
+  // the message cannot be compared with ==).
+  dec_interfaces::msg::TrackedPerson m;
+  m.age = std::numeric_limits<float>::quiet_NaN();
+  EXPECT_TRUE(std::isnan(roundTrip(m).age));
+}
 
 TEST(Serialization, GetDepthROI)
 {

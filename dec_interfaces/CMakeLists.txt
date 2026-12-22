@@ -13,6 +13,8 @@ rosidl_generate_interfaces(${PROJECT_NAME}
   "msg/AgeGender.msg"
   "msg/FaceDetection.msg"
   "msg/PersonDetection.msg"
+  "msg/TrackedPeople.msg"
+  "msg/TrackedPerson.msg"
   "srv/GetDepthROI.srv"
   "action/ConversationManager.action"
   "action/TTS.action"
