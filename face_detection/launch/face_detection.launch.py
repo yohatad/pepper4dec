@@ -18,6 +18,9 @@ Launch arguments:
     age_gender (default: "false")
         Also start age_gender_detection. Its image topic and use_compressed
         follow face_detection's camera and use_compressed.
+    age_require_mutual_gaze (default: "", the configuration's)
+        age_gender_detection's require_mutual_gaze: "false" also estimates
+        people who do not look at Pepper, for social navigation.
     launch_camera (default: "false")
         Start the camera driver as well. Leave false when the frames come
         from a ROS2 bag or from another launch file.
@@ -182,6 +185,10 @@ def launch_setup(context, *args, **kwargs):
 
     if _truthy(LaunchConfiguration('age_gender').perform(context)):
         image_topic, use_compressed = _age_gender_camera(node_params)
+        overrides = {"image_topic": image_topic, "use_compressed": use_compressed}
+        mutual_gaze = LaunchConfiguration('age_require_mutual_gaze', default='').perform(context)
+        if mutual_gaze:
+            overrides["require_mutual_gaze"] = _truthy(mutual_gaze)
         actions.append(
             Node(
                 package="face_detection",
@@ -191,7 +198,7 @@ def launch_setup(context, *args, **kwargs):
                 parameters=[
                     os.path.join(get_package_share_directory("face_detection"),
                                  "config", "age_gender_detection_configuration.yaml"),
-                    {"image_topic": image_topic, "use_compressed": use_compressed},
+                    overrides,
                 ],
             )
         )
@@ -205,6 +212,12 @@ def generate_launch_description():
             'age_gender',
             default_value='false',
             description="Also start age_gender_detection on face_detection's camera topic"
+        ),
+        DeclareLaunchArgument(
+            'age_require_mutual_gaze',
+            default_value='',
+            description="age_gender_detection's require_mutual_gaze (empty = its "
+                        "configuration); false for social navigation"
         ),
         DeclareLaunchArgument(
             'launch_camera',

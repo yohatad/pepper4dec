@@ -399,3 +399,21 @@ TEST(EstimateLog, UnwritableDirectoryFailsWithAReason) {
   log.write("t", "1", 0.0, MiVOLOONNX::Estimate{}, AgeGenderPersonProfile{});
   std::filesystem::remove(blocker);
 }
+
+// faceTriggersEstimate: who gets estimated
+
+TEST(FaceTriggersEstimate, MutualGazeWithinRange) {
+  AgeGenderDetectionConfig config;   // require_mutual_gaze true, max_depth_m 4
+  EXPECT_TRUE(faceTriggersEstimate(true, 2.0, config));
+  EXPECT_FALSE(faceTriggersEstimate(false, 2.0, config));   // not looking at Pepper
+  EXPECT_FALSE(faceTriggersEstimate(true, 4.5, config));    // too far
+  EXPECT_TRUE(faceTriggersEstimate(true, 0.0, config));     // depth unknown: allowed
+}
+
+TEST(FaceTriggersEstimate, WithoutMutualGazeForNavigation) {
+  AgeGenderDetectionConfig config;
+  config.require_mutual_gaze = false;
+  EXPECT_TRUE(faceTriggersEstimate(false, 2.0, config));
+  EXPECT_TRUE(faceTriggersEstimate(true, 2.0, config));
+  EXPECT_FALSE(faceTriggersEstimate(false, 4.5, config));   // still only within range
+}

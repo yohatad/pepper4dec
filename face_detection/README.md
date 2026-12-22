@@ -78,7 +78,9 @@ starts the node and adds it to the lifecycle manager's list.
 ## Age and gender estimation
 
 `age_gender_detection` estimates the age and gender of a person who looks at Pepper (mutual gaze,
-within `max_depth_m`) with MiVOLO, from the face and body crops. It runs only with `age_gender:=true`,
+within `max_depth_m`) with MiVOLO, from the face and body crops. With `require_mutual_gaze: false`
+it estimates anyone whose face it sees within `max_depth_m`, which social navigation
+(`pepper_social_nav`) needs to know who is older among the people Pepper drives past. It runs only with `age_gender:=true`,
 and reads the camera face_detection reads: the launch file sets its `image_topic` and
 `use_compressed` from face_detection's `camera` and `use_compressed`.
 
@@ -104,6 +106,7 @@ estimates all show that value.
 | Parameter | Description | Value |
 |-----------|-------------|-------|
 | `max_depth_m` | Estimate only people closer than this (m) | `4.0` |
+| `require_mutual_gaze` | Estimate only people looking at Pepper | `true` |
 | `re_estimate_interval_sec` | Time between estimates of a person once 5 are in (s) | `30.0` |
 | `estimate_log_directory` | Where the CSV goes; `""` = no log | `~/.ros/age_gender` |
 | `verbose_mode` | Log each new person, inference run and result | `false` |
