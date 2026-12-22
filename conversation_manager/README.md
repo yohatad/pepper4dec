@@ -53,6 +53,9 @@ length, the ChromaDB collection) with comments:
 | `retrieval_mode` | `rag` (vector search) or `full_context` (send the whole knowledge base) | `rag` |
 | `data_default_path` | JSON knowledge base, relative to the package share | `./data/upanzi_data.json` |
 | `max_response_sentences` | Target answer length; sets the LLM token budget | `3` |
+| `answer_sentences` | The sentence limit the system prompt asks for; `0`: none, only "keep it short" | `1` |
+| `cultural_prompt` | A cultural section in the system prompt: greet back, acknowledge thanks, be respectful and formal (CSSR4Africa D1.2), with the culture knowledge base's phrases as examples | `true` |
+| `culture_knowledge_base` | That knowledge base; `""`: behavior_controller's `data/cultureKnowledgeBase.yaml` | `""` |
 | `verbose_mode` | Verbose logging | `true` |
 
 The LLM API key comes from the `LLM_API_KEY` environment variable, never from a ROS parameter.
@@ -86,6 +89,7 @@ result carries the complete text once generation finishes.
 | Field    | Type   | Description                       |
 |----------|--------|-----------------------------------|
 | `prompt` | string | Natural-language question to ask  |
+| `visitor_count` | int32 | Visitors Pepper is talking to (0: unknown); more than one tells the LLM to address a group |
 
 **Feedback Fields:**
 | Field    | Type   | Values                            |
@@ -143,7 +147,7 @@ conversation_manager/
 │   └── conversation_manager_configuration.yaml  # RAG/LLM parameters
 ├── data/
 │   ├── upanzi_data.json                        # knowledge base source
-│   └── system_prompt.txt                       # LLM system prompt
+│   └── system_prompt.txt                       # LLM system prompt; @...@ placeholders filled at start
 ├── launch/
 │   └── conversation_manager.launch.py
 ├── scripts/
@@ -154,6 +158,7 @@ conversation_manager/
 │   ├── __init__.py
 │   ├── conversation_manager_application.py     # node entry point, lifecycle node + action server
 │   ├── conversation_manager_implementation.py  # RAG pipeline (ChromaDB + LLM)
+│   ├── conversation_manager_prompt.py          # sentence limit, cultural section, group note
 │   └── conversation_manager_utilities.py       # prompt/intent/speech-tag helpers
 ├── package.xml
 ├── setup.py

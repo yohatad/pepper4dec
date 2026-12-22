@@ -55,6 +55,11 @@ from .conversation_manager_parsing import (  # noqa: F401
     extract_intent_from_raw,
     parse_json_string_value,
 )
+from .conversation_manager_prompt import (
+    compose_system_prompt,
+    load_culture_values,
+    visitor_note,
+)
 
 logger = rclpy.logging.get_logger('conversation_manager')
 
@@ -83,6 +88,7 @@ DEFAULT_TOP_K = 10
 DEFAULT_MAX_HISTORY_TURNS = 15
 DEFAULT_CONTEXT_TURNS = 10
 DEFAULT_MAX_RESPONSE_SENTENCES = 3
+DEFAULT_ANSWER_SENTENCES = 1
 DEFAULT_DATA_PATH = str(PACKAGE_PATH / 'data' / 'upanzi_data.json')
 DEFAULT_SYSTEM_PROMPT_PATH = str(PACKAGE_PATH / 'data' / 'system_prompt.txt')
 DEFAULT_VERBOSE = False
@@ -128,6 +134,12 @@ class ConversationManagerConfig:
 
     # Response settings
     max_response_sentences: int = DEFAULT_MAX_RESPONSE_SENTENCES
+    # The sentence limit the prompt asks for (0: none, only "keep it short")
+    answer_sentences: int = DEFAULT_ANSWER_SENTENCES
+    # A cultural section in the prompt, from the culture knowledge base
+    cultural_prompt: bool = True
+    # The culture knowledge base; "" = behavior_controller's, when installed
+    culture_knowledge_base: str = ""
 
     # Data settings
     data_default_path: str = DEFAULT_DATA_PATH
@@ -227,13 +239,14 @@ def set_config(config: ConversationManagerConfig) -> None:
         ConfigError: If configuration validation fails
     """
     global global_config, openai_client_instance, chroma_client_instance
-    global embedding_function_instance, full_context_cache
+    global embedding_function_instance, full_context_cache, system_prompt_cache
 
     is_valid, errors = config.validate()
     if not is_valid:
         raise ConfigError(f"Invalid configuration: {'; '.join(errors)}")
 
     global_config = config
+    system_prompt_cache = None   # composed again for this configuration
     openai_client_instance = None
     chroma_client_instance = None
     embedding_function_instance = None
@@ -682,18 +695,42 @@ def retrieve_documents(
 system_prompt_cache: Optional[str] = None
 
 
+def culture_knowledge_base_path(config: 'ConversationManagerConfig') -> str:
+    """The configured culture knowledge base, else behavior_controller's ('' if none)."""
+    if config.culture_knowledge_base:
+        return config.culture_knowledge_base
+    try:
+        share = get_package_share_directory('behavior_controller')
+    except Exception:
+        return ""
+    return str(Path(share) / 'data' / 'cultureKnowledgeBase.yaml')
+
+
 def load_system_prompt() -> str:
-    """Load system prompt from data/system_prompt.txt, caching after first read."""
+    """
+    data/system_prompt.txt with the sentence limit and the cultural section
+    filled in (conversation_manager_prompt), composed once per configuration.
+    """
     global system_prompt_cache
     if system_prompt_cache is not None:
         return system_prompt_cache
     try:
         with open(DEFAULT_SYSTEM_PROMPT_PATH, 'r', encoding='utf-8') as f:
-            system_prompt_cache = f.read().strip()
+            base = f.read()
         logger.debug(f"Loaded system prompt from: {DEFAULT_SYSTEM_PROMPT_PATH}")
     except FileNotFoundError:
         logger.error(f"System prompt file not found: {DEFAULT_SYSTEM_PROMPT_PATH}")
         system_prompt_cache = ""
+        return system_prompt_cache
+    config = get_config()
+    culture = None
+    if config.cultural_prompt:
+        path = culture_knowledge_base_path(config)
+        culture = load_culture_values(path) if path else {}
+        if not culture:
+            logger.warning(
+                "Culture knowledge base not found: the cultural section has no examples")
+    system_prompt_cache = compose_system_prompt(base, config.answer_sentences, culture)
     return system_prompt_cache
 
 
@@ -866,6 +903,7 @@ def generate_response_stream(
     search_results: List[Dict],
     conversation_history: Optional[List[Dict]],
     raw_response_out: List[str],
+    visitor_count: int = 0,
 ) -> Any:  # Iterator[str]
     """
     Stream the LLM response, yielding each answer sentence as soon as it arrives.
@@ -881,6 +919,8 @@ def generate_response_stream(
         raw_response_out:    Single-element mutable list.  The full raw LLM
                              response is appended here when streaming finishes,
                              allowing the caller to parse intent/confidence.
+        visitor_count:       Visitors Pepper is talking to (0: unknown); a
+                             group is mentioned in the question.
 
     Yields:
         Individual answer sentences (str).
@@ -896,6 +936,9 @@ def generate_response_stream(
             messages.append({"role": "assistant", "content": turn.get("response", "")})
 
     user_content = f'Question: "{query}"'
+    note = visitor_note(visitor_count)
+    if note:
+        user_content += f"\n{note}"
     if search_results:
         context_parts = [f"[{r['title']}]\n{r['content']}" for r in search_results]
         user_content += "\n\nRelevant information:\n" + "\n\n".join(context_parts)

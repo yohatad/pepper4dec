@@ -39,6 +39,9 @@ conversation_manager:
     max_history_turns: 15         # Maximum number of turns to store in history
     context_turns: 10             # Number of recent turns included in each LLM request
     max_response_sentences: 3     # Caps max_tokens sent to the LLM (max_response_sentences * 50 + 512)
+    answer_sentences: 1           # The answer's sentence limit in the prompt; 0 = none
+    cultural_prompt: true         # Cultural section in the prompt (greet back, thanks, respect)
+    culture_knowledge_base: ""    # "" = behavior_controller's data/cultureKnowledgeBase.yaml
 
     # =========================================================================
     # Data Settings

@@ -32,6 +32,13 @@ parameters=[...], or `ros2 param set` at runtime):
     max_history_turns (int, default: 15)
     context_turns (int, default: 10)
     max_response_sentences (int, default: 3)
+    answer_sentences (int, default: 1): the answer's sentence limit in the
+        prompt; 0 = none, only "keep it short"
+    cultural_prompt (bool, default: true): a cultural section in the prompt
+        (greet back, acknowledge thanks, be respectful), from the culture
+        knowledge base
+    culture_knowledge_base (str, default: ""): that knowledge base;
+        "" = behavior_controller's data/cultureKnowledgeBase.yaml
     data_default_path (str, default: <package share>/data/upanzi_data.json)
 
     LLM_API_KEY is never a ROS parameter -- it must be exported as an
@@ -79,6 +86,7 @@ from .conversation_manager_implementation import (
     DEFAULT_LLM_MODEL,
     DEFAULT_MAX_HISTORY_TURNS,
     DEFAULT_MAX_RESPONSE_SENTENCES,
+    DEFAULT_ANSWER_SENTENCES,
     DEFAULT_RETRIEVAL_MODE,
     DEFAULT_SIMILARITY_THRESHOLD,
     DEFAULT_TOP_K,
@@ -123,6 +131,9 @@ class ConversationManagerNode(LifecycleNode):
         self.declare_parameter('max_history_turns', DEFAULT_MAX_HISTORY_TURNS)
         self.declare_parameter('context_turns', DEFAULT_CONTEXT_TURNS)
         self.declare_parameter('max_response_sentences', DEFAULT_MAX_RESPONSE_SENTENCES)
+        self.declare_parameter('answer_sentences', DEFAULT_ANSWER_SENTENCES)
+        self.declare_parameter('cultural_prompt', True)
+        self.declare_parameter('culture_knowledge_base', '')
         self.declare_parameter('data_default_path', DEFAULT_DATA_PATH)
 
     # ── Lifecycle callbacks ─────────────────────────────────────────────────────
@@ -143,6 +154,9 @@ class ConversationManagerNode(LifecycleNode):
             max_history_turns=self.get_parameter('max_history_turns').value,
             context_turns=self.get_parameter('context_turns').value,
             max_response_sentences=self.get_parameter('max_response_sentences').value,
+            answer_sentences=self.get_parameter('answer_sentences').value,
+            cultural_prompt=self.get_parameter('cultural_prompt').value,
+            culture_knowledge_base=self.get_parameter('culture_knowledge_base').value,
             data_default_path=self.get_parameter('data_default_path').value,
             verbose=self.get_parameter('verbose_mode').value,
         )
@@ -350,7 +364,8 @@ class ConversationManagerNode(LifecycleNode):
             yielded_sentences: List[str] = []
 
             for sentence in generate_response_stream(
-                query, search_results, self.conversation_history, raw_out
+                query, search_results, self.conversation_history, raw_out,
+                visitor_count=goal_handle.request.visitor_count,
             ):
                 yielded_sentences.append(sentence)
                 self.log_verbose(f"Accumulated: '{sentence}'")
