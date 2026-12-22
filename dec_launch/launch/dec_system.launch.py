@@ -17,7 +17,8 @@ Launch files included:
         conversation_manager, behavior_controller — each package's own launch
         file, unmodified.
     pepper_navigation/<nav_profile> — the selected Nav2 bringup, only when
-        enable_navigation is true.
+        enable_navigation is true; pepper_social_nav/pepper_nav2_social.launch.py
+        (with its people tracker) for nav_profile social.
 
 Nodes started:
     nav2_lifecycle_manager/lifecycle_manager (node: lifecycle_manager_dec_system)
@@ -33,7 +34,7 @@ Nodes started:
 Launch arguments:
     enable_navigation (default: "true")
         Bring up pepper_navigation (the Nav2 navigation/localization stack).
-    nav_profile (default: "fastloc"; choices: amcl, fastloc, odom, pointloc)
+    nav_profile (default: "fastloc"; choices: amcl, fastloc, odom, pointloc, social)
         Which Nav2 bringup to use when enable_navigation is true.
         fastloc = fastlio_localization, FAST-LIO with the prior map inside the
         iEKF; pointloc = the Point-LIO equivalent; amcl = AMCL on FAST-LIO
@@ -46,7 +47,9 @@ Launch arguments:
         Also start age_gender_detection (on face_detection's camera topic).
         Its estimates are logged to ~/.ros/age_gender/, and behavior_controller
         adapts its speech to them (its GetVisitorProfile node); without them
-        Pepper's speech is neutral.
+        Pepper's speech is neutral. With nav_profile social it also estimates
+        people who do not look at Pepper (require_mutual_gaze false), whose
+        ages the social navigation uses.
     behavior_controller_prefix (default: "")
         Run behavior_controller under a debugger, e.g.
         "gdb -batch -ex run -ex bt --args" to get the stack of a crash.
@@ -66,6 +69,8 @@ Configuration:
 Usage:
     ros2 launch dec_launch dec_system.launch.py
     ros2 launch dec_launch dec_system.launch.py nav_profile:=amcl
+    Social navigation, keeping its distance from people by their age:
+        ros2 launch dec_launch dec_system.launch.py nav_profile:=social age_gender:=true
     ros2 launch dec_launch dec_system.launch.py enable_navigation:=false
     Wheel-odometry test of a tour, with Pepper's camera (see
     pepper_nav2_odom.launch.py and behavior_controller's
@@ -107,7 +112,7 @@ from launch.actions import (DeclareLaunchArgument, GroupAction,
                             IncludeLaunchDescription, OpaqueFunction)
 from launch.conditions import IfCondition, UnlessCondition
 from launch.launch_description_sources import PythonLaunchDescriptionSource
-from launch.substitutions import LaunchConfiguration
+from launch.substitutions import LaunchConfiguration, PythonExpression
 from launch_ros.actions import Node
 from ament_index_python.packages import get_package_share_directory
 
@@ -124,6 +129,10 @@ NAV_PROFILES = {
     # TEST profile: wheel odometry from a known start pose, no lidar, no
     # obstacle sensing (see pepper_nav2_odom.launch.py).
     'odom': 'pepper_nav2_odom.launch.py',
+    # fastloc with pepper_social_nav's social costmap layer and social force
+    # critic, and its people tracker; age_gender_detection then also
+    # estimates the ages of people who do not look at Pepper.
+    'social': ('pepper_social_nav', 'pepper_nav2_social.launch.py'),
 }
 
 
@@ -145,8 +154,11 @@ def _nav_stack(context, *args, **kwargs):
     unknown profile before this ever runs.
     """
     profile = LaunchConfiguration('nav_profile').perform(context)
+    package, launch_file = ('pepper_navigation', NAV_PROFILES[profile]) \
+        if isinstance(NAV_PROFILES[profile], str) else NAV_PROFILES[profile]
+    arguments = {'run_tracker': 'true'} if profile == 'social' else {}
     return [
-        _include('pepper_navigation', NAV_PROFILES[profile],
+        _include(package, launch_file, launch_arguments=arguments.items(),
                  condition=IfCondition(LaunchConfiguration('enable_navigation')))
     ]
 
@@ -212,7 +224,8 @@ def generate_launch_description():
                         'true. fastloc = fastlio_localization, FAST-LIO with '
                         'the prior map inside the iEKF (the default); '
                         'pointloc = the Point-LIO equivalent; '
-                        'amcl = AMCL on FAST-LIO odom'
+                        'amcl = AMCL on FAST-LIO odom; '
+                        'social = fastloc with social navigation'
         ),
         DeclareLaunchArgument(
             'record_audio',
@@ -257,7 +270,11 @@ def generate_launch_description():
         _include('overt_attention', 'attention_system.launch.py',
                  launch_arguments={
                      'launch_realsense': LaunchConfiguration('attention_realsense'),
-                     'age_gender': LaunchConfiguration('age_gender')}.items()),
+                     'age_gender': LaunchConfiguration('age_gender'),
+                     # Social navigation needs the ages of passers-by too
+                     'age_require_mutual_gaze': PythonExpression([
+                         "'false' if '", LaunchConfiguration('nav_profile'),
+                         "' == 'social' else ''"])}.items()),
 
         # Localization, only when no nav profile is nesting it already.
         # Owns map -> odom and publishes /localization/pose.

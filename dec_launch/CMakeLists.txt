@@ -51,6 +51,7 @@ if(BUILD_TESTING)
   # dec_system.launch.py's lifecycle manager list with age_gender on and off.
   find_package(ament_cmake_pytest REQUIRED)
   ament_add_pytest_test(test_dec_system_managed_nodes test/test_dec_system_managed_nodes.py)
+  ament_add_pytest_test(test_dec_system_nav_profiles test/test_dec_system_nav_profiles.py)
 endif()
 
 ament_package()

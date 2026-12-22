@@ -23,6 +23,7 @@
   <exec_depend>conversation_manager</exec_depend>
   <exec_depend>behavior_controller</exec_depend>
   <exec_depend>pepper_navigation</exec_depend>
+  <exec_depend>pepper_social_nav</exec_depend>
   <exec_depend>dec_interfaces</exec_depend>
 
   <!-- Sensor/robot bringup: dec_robot.launch.py and the per-driver wrappers
