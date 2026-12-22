@@ -8,6 +8,7 @@
 
 #include <algorithm>
 #include <cmath>
+#include <iterator>
 #include <limits>
 #include <utility>
 
@@ -117,6 +118,25 @@ Eigen::Vector4d Track::stateAt(const rclcpp::Time & to) const
   return transitionMatrix(dt) * x_;
 }
 
+Facing facingOf(
+  double vx, double vy, double walking_speed,
+  double since_face_seen, double face_timeout, double towards_robot,
+  double since_walked, double facing_hold, double last_walking_heading)
+{
+  Facing f;
+  if (std::hypot(vx, vy) >= walking_speed) {
+    f.known = true;
+    f.theta = std::atan2(vy, vx);
+  } else if (since_face_seen >= 0.0 && since_face_seen <= face_timeout) {
+    f.known = true;
+    f.theta = towards_robot;
+  } else if (since_walked >= 0.0 && since_walked <= facing_hold) {
+    f.known = true;
+    f.theta = last_walking_heading;
+  }
+  return f;
+}
+
 // ---------------------------------------------------------------------------
 // PeopleTracker
 // ---------------------------------------------------------------------------
@@ -131,13 +151,21 @@ PeopleTracker::PeopleTracker(const rclcpp::NodeOptions & options)
   tf_buffer_ = std::make_shared<tf2_ros::Buffer>(get_clock(), tf2::durationFromSec(30.0));
   tf_listener_ = std::make_shared<tf2_ros::TransformListener>(*tf_buffer_);
 
-  pub_all_ = create_publisher<social_nav_msgs::msg::Pedestrians>("~/pedestrians", 10);
-  pub_bystanders_ = create_publisher<social_nav_msgs::msg::Pedestrians>("~/bystanders", 10);
+  pub_all_ = create_publisher<dec_interfaces::msg::TrackedPeople>("~/pedestrians", 10);
+  pub_bystanders_ = create_publisher<dec_interfaces::msg::TrackedPeople>("~/bystanders", 10);
   pub_markers_ = create_publisher<visualization_msgs::msg::MarkerArray>("~/markers", 1);
 
   sub_tour_active_ = create_subscription<std_msgs::msg::Bool>(
     "/behavior_controller/tour_active", 10,
     [this](const std_msgs::msg::Bool::SharedPtr msg) {tour_active_ = msg->data;});
+  if (!age_topic_.empty()) {
+    sub_age_ = create_subscription<dec_interfaces::msg::AgeGender>(
+      age_topic_, 10, std::bind(&PeopleTracker::ageCallback, this, std::placeholders::_1));
+  }
+  if (!face_topic_.empty()) {
+    sub_face_ = create_subscription<dec_interfaces::msg::FaceDetection>(
+      face_topic_, 10, std::bind(&PeopleTracker::faceCallback, this, std::placeholders::_1));
+  }
 
   setupSources();
 
@@ -171,6 +199,13 @@ void PeopleTracker::declareParameters()
   border_margin_px_ = declare_parameter<double>("border_margin_px", 6.0);
   audience_radius_ = declare_parameter<double>("audience_radius", 3.0);
   audience_min_bearing_ = declare_parameter<double>("audience_min_bearing", 1.919862);
+  age_topic_ = declare_parameter<std::string>(
+    "age_topic", "/face_detection/age_gender_results");
+  face_topic_ = declare_parameter<std::string>("face_topic", "/face_detection/data");
+  older_age_ = declare_parameter<double>("older_age", 60.0);
+  walking_speed_ = declare_parameter<double>("walking_speed", 0.3);
+  face_timeout_ = declare_parameter<double>("face_timeout", 1.0);
+  facing_hold_ = declare_parameter<double>("facing_hold", 5.0);
 }
 
 void PeopleTracker::setupSources()
@@ -199,6 +234,7 @@ void PeopleTracker::setupSources()
     src.max_range = declare_parameter<double>("source." + name + ".max_range", 8.0);
     src.person_height =
       declare_parameter<double>("source." + name + ".person_height", 1.70);
+    src.age_estimates = declare_parameter<bool>("source." + name + ".age_estimates", false);
 
     if (src.detections_topic.empty() || src.camera_info_topic.empty()) {
       RCLCPP_ERROR(
@@ -227,9 +263,10 @@ void PeopleTracker::setupSources()
       });
 
     RCLCPP_INFO(
-      get_logger(), "  source '%s': %s (depth: %s, trusted %.2f-%.2f m)",
+      get_logger(), "  source '%s': %s (depth: %s, trusted %.2f-%.2f m%s)",
       src.name.c_str(), src.detections_topic.c_str(),
-      src.has_depth ? "yes" : "no", src.min_range, src.max_range);
+      src.has_depth ? "yes" : "no", src.min_range, src.max_range,
+      src.age_estimates ? ", ages and faces by its IDs" : "");
   }
 }
 
@@ -393,6 +430,9 @@ void PeopleTracker::detectionCallback(
         src, msg->centroids[i].x, msg->centroids[i].y, h,
         msg->centroids[i].z, stamp, obs))
     {
+      if (src.age_estimates && i < msg->person_label_id.size()) {
+        obs.label = msg->person_label_id[i];
+      }
       pending_.push_back(obs);
     }
   }
@@ -433,6 +473,9 @@ void PeopleTracker::associateAndUpdate(std::vector<Observation> & observations)
     }
     tracks_[p.track]->predict(observations[p.obs].stamp, process_noise_accel_);
     tracks_[p.track]->update(observations[p.obs]);
+    if (!observations[p.obs].label.empty()) {
+      tracks_[p.track]->setLabel(observations[p.obs].label);
+    }
     obs_used[p.obs] = true;
     track_used[p.track] = true;
   }
@@ -441,12 +484,32 @@ void PeopleTracker::associateAndUpdate(std::vector<Observation> & observations)
     if (!obs_used[oi]) {
       tracks_.push_back(
         std::make_unique<Track>(next_id_++, observations[oi], initial_velocity_variance_));
+      tracks_.back()->setLabel(observations[oi].label);
     }
   }
 
   for (auto & t : tracks_) {
     if (!t->confirmed() && t->hits() >= confirm_hits_) {
       t->setConfirmed(true);
+    }
+  }
+}
+
+void PeopleTracker::ageCallback(const dec_interfaces::msg::AgeGender::SharedPtr msg)
+{
+  if (msg->person_label_id.empty() || !std::isfinite(msg->age)) {
+    return;
+  }
+  ages_[msg->person_label_id] = msg->age;
+}
+
+void PeopleTracker::faceCallback(const dec_interfaces::msg::FaceDetection::SharedPtr msg)
+{
+  // FaceDetection carries no stamp: arrival time is the best there is.
+  const rclcpp::Time t_now = now();
+  for (const auto & label : msg->face_label_id) {
+    if (!label.empty()) {
+      faces_[label] = t_now;
     }
   }
 }
@@ -475,6 +538,25 @@ void PeopleTracker::cycle()
       }),
     tracks_.end());
 
+  for (auto & t : tracks_) {
+    // The age follows the person: kept by the track once estimated, updated
+    // when its current person ID gets a newer estimate.
+    if (!t->label().empty()) {
+      const auto it = ages_.find(t->label());
+      if (it != ages_.end()) {
+        t->setAge(it->second);
+      }
+    }
+    const Eigen::Vector4d s = t->stateAt(t_now);
+    if (std::hypot(s(2), s(3)) >= walking_speed_) {
+      t->setWalking(std::atan2(s(3), s(2)), t_now);
+    }
+  }
+
+  for (auto it = faces_.begin(); it != faces_.end(); ) {
+    it = (t_now - it->second).seconds() > 10.0 ? faces_.erase(it) : std::next(it);
+  }
+
   publish();
 }
 
@@ -497,10 +579,10 @@ void PeopleTracker::publish()
     have_robot = false;
   }
 
-  social_nav_msgs::msg::Pedestrians all;
+  dec_interfaces::msg::TrackedPeople all;
   all.header.stamp = t_now;
   all.header.frame_id = tracking_frame_;
-  social_nav_msgs::msg::Pedestrians bystanders = all;
+  dec_interfaces::msg::TrackedPeople bystanders = all;
 
   visualization_msgs::msg::MarkerArray markers;
   visualization_msgs::msg::Marker clear;
@@ -516,15 +598,33 @@ void PeopleTracker::publish()
     // slow, and offboard detection makes that hundreds of milliseconds.
     const Eigen::Vector4d s = t->stateAt(t_now);
 
-    social_nav_msgs::msg::Pedestrian ped;
-    ped.identifier = std::to_string(t->id());
+    dec_interfaces::msg::TrackedPerson ped;
+    ped.id = std::to_string(t->id());
+    ped.person_label_id = t->label();
     ped.pose.x = s(0);
     ped.pose.y = s(1);
-    ped.pose.theta = std::atan2(s(3), s(2));
     ped.velocity.x = s(2);
     ped.velocity.y = s(3);
-    ped.velocity.theta = 0.0;
-    all.pedestrians.push_back(ped);
+
+    double since_face = -1.0;
+    if (!t->label().empty()) {
+      const auto it = faces_.find(t->label());
+      if (it != faces_.end()) {
+        since_face = (t_now - it->second).seconds();
+      }
+    }
+    const double since_walked =
+      t->walkingHeading() ? (t_now - t->walkedAt()).seconds() : -1.0;
+    const Facing facing = facingOf(
+      s(2), s(3), walking_speed_,
+      have_robot ? since_face : -1.0, face_timeout_, std::atan2(ry - s(1), rx - s(0)),
+      since_walked, facing_hold_, t->walkingHeading().value_or(0.0));
+    ped.facing_known = facing.known;
+    ped.pose.theta = facing.known ? facing.theta : 0.0;
+
+    ped.age = t->age() ? static_cast<float>(*t->age()) :
+      std::numeric_limits<float>::quiet_NaN();
+    ped.older = t->age() && *t->age() >= older_age_;
 
     // Audience = people following the tour: close, and BEHIND the robot.
     // dec_Tour.xml has Pepper say "follow me", so the group is behind it by
@@ -541,8 +641,10 @@ void PeopleTracker::publish()
       while (bearing < -M_PI) {bearing += 2.0 * M_PI;}
       is_audience = dist <= audience_radius_ && std::fabs(bearing) >= audience_min_bearing_;
     }
+    ped.audience = is_audience;
+    all.people.push_back(ped);
     if (!is_audience) {
-      bystanders.pedestrians.push_back(ped);
+      bystanders.people.push_back(ped);
     }
 
     visualization_msgs::msg::Marker m;
@@ -597,6 +699,8 @@ void PeopleTracker::publish()
     label.color.r = label.color.g = label.color.b = 1.0f;
     label.text = "#" + std::to_string(t->id()) +
       (is_audience ? " (audience)" : "") +
+      (t->age() ? " " + std::to_string(static_cast<int>(*t->age())) + " y" : "") +
+      (ped.older ? " (older)" : "") +
       " " + std::to_string(static_cast<int>(std::hypot(s(2), s(3)) * 100)) + " cm/s";
     markers.markers.push_back(label);
   }

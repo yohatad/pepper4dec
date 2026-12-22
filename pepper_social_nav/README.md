@@ -6,191 +6,178 @@
   <img src="../images/upanzi-logo.svg" alt="Upanzi Logo" style="width:70%; height:auto;">
 </div>
 
-The **Pepper Social Navigation** package makes Pepper navigate *around people*
-rather than around obstacles that happen to be people. It contributes three
-things to the existing Nav2 stack: a multi-camera world-frame people tracker, a
-proxemic costmap layer, and a social force model embedded as an MPPI critic.
+The **Pepper Social Navigation** package makes Pepper keep a culturally
+appropriate distance from the people it passes, following the Rwandan social
+norms of CSSR-Nav (D1.2): personal space when passing someone, and more room
+for older people, including the space ahead of them. It adds three things to
+pepper_navigation's fastloc Nav2 profile: a people tracker that also knows each
+person's facing and age, a social costmap layer, and a social force critic for
+the MPPI controller.
 
 ## ✨ Key Features
-- **World-frame people tracking** fusing Pepper's head camera and the body-mounted
-  RealSense into one set of metric tracks with velocity
-- **Range-split cameras**: the head camera works close (0.4-3.5 m), the RealSense
-  works long (2.0-8.0 m), with a deliberate handover band between them
-- **Three-stage ranging** (depth, feet, head plane) with **anisotropic** noise, so a
-  depthless camera still contributes the bearing it measures well
-- **Social force model as an MPPI cost**, using the repulsive *potential* the SFM
-  force is the gradient of — not an ad-hoc penalty
-- **Constant-velocity anticipation**, which removes plain SFM's worst weakness
-- **Audience/bystander split**, so the tour group following Pepper does not repel it
-- **Offboard-ready**: perception runs on a laptop, control stays on the robot
-- **Measurable**: a metrics node that produces numbers, not impressions
+- **People tracker**: world-frame tracks with velocity from Pepper's head
+  camera and the RealSense, each person's facing, and their age from
+  `age_gender_detection`
+- **Social costmap layer** (CSSR-Nav): personal space sized so that passing at
+  about 1 m costs little (D1.2 3-1); for older people a wider personal space
+  and a zone ahead of them (D1.2 2-27)
+- **Social force critic**: MPPI scores its trajectory samples by the social
+  force model's potential, against where people will be
+- **Same navigation as fastloc**: the social launch adds the layer and the
+  critic to `nav2_params_fastloc.yaml` when it starts, so everything else
+  drives as the fastloc profile does
+- **Switches per norm**, Gazebo trials with people of known ages, and metrics
 
 ## ✅ Prerequisites
 
-```bash
-sudo apt install ros-humble-social-nav-msgs ros-humble-nav2-mppi-controller
-```
-
-`social_nav_msgs` is **not** pulled in by nav2 and is the people interface this
-package publishes and both plugins consume. Also required in the workspace:
-`pepper_navigation`, `pepper_slam`, `person_detection`, `dec_interfaces`,
-`image_decompressor`.
+In the workspace: `pepper_navigation`, `person_detection`, `face_detection`
+(for ages), `dec_interfaces`, `image_decompressor`; and
+`ros-humble-nav2-mppi-controller`.
 
 ```bash
 cd ~/ros2_ws
-colcon build --packages-select pepper_social_nav
+colcon build --packages-up-to pepper_social_nav
 source install/setup.bash
 ```
 
-## 🧠 Design rationale
-
-### Why a tracker at all, and why in the world frame
-
-`person_detection` publishes **pixels**: `PersonDetection.msg` carries `u`, `v`
-and an optional depth, with ByteTrack IDs associated in *image* space. A social
-force model needs metric positions and **velocities** in a world frame. Nothing
-in the repo produced those, which is why this package leads with the tracker.
-
-Associating in metres rather than pixels also removes the failure mode that
-would otherwise dominate: `overt_attention` pans the head continuously, so a
-fast pan moves every bounding box far enough that IoU matching fails, the track
-is reborn with a new ID, and its velocity resets to **zero** — precisely when
-the robot is closest to someone. In the world frame TF factors the head
-rotation out and the person's position is continuous through the pan.
-
-### Why there is no person re-identification
-
-ReID answers "is this the same person as before". SFM never asks: it is
-memoryless, and computes forces from current positions and velocities. Two
-pedestrians swapping IDs produces identical forces.
-
-The real motivation for ReID here would be ID churn from head motion — and
-world-frame tracking fixes that at the root, rather than patching it with an
-appearance model. ReID would also cost a second ONNX model running a crop per
-detection, and its embeddings degrade exactly where this deployment needs them:
-across the viewpoint flip that happens every time Pepper turns to lead the tour.
-
-### Why two cameras, split by range
-
-Neither is sufficient alone, and their weaknesses are opposites — so each is
-trusted over the band it is actually good at.
-
-**`front` — close work, 0.4–3.5 m.** Pepper's `CameraTop` sits at ~1.15 m
-(0.333 m above `base_link` per `pepper.urdf`), 55.2°×44.3°, VGA 640×480, panning
-with the head. At conversational range it frames a whole person. It fades with
-distance because VGA runs out of pixels on a small target.
-
-**`realsense` — long work, 2.0–8.0 m.** Better sensor and optics, so it carries
-distance. Computed from `pepper_slam/urdf/sensor_rig.xacro` it sits at
-**z = 0.308 m with the optical axis pitched *down* 2.31°**, so with the D435's
-42.5° colour FOV the tallest thing it can see is `0.308 + 0.343 × range`:
-
-| Range | Sees up to | |
-|---|---|---|
-| 1.0 m | 0.65 m | mid-thigh |
-| 2.0 m | 0.99 m | waist |
-| 3.0 m | 1.34 m | chest |
-| ~4.5 m | 1.85 m | first full body |
-
-Its framing *improves* with range exactly where the front camera's degrades.
-Below ~2 m it is looking at legs, which is where the front camera takes over.
-
-The 2.0–3.5 m overlap is deliberate: it is the handover band, and because
-association happens in metres the handover is a continuation of one track,
-costing neither the ID nor the velocity estimate.
-
-### Why ranging has three methods, and why one is deliberately weak
-
-Ranging degrades gracefully rather than failing:
-
-1. **Depth**, where the camera has it. The box centroid lands on torso or legs —
-   solid geometry — and the RealSense's depth is best inside its band.
-2. **Ground plane through the feet.** Intersects the ray through the box's
-   bottom-centre pixel with the floor. Needs no depth and puts the estimate
-   where the person actually stands. Requires the box bottom to be clear of the
-   image border, or the feet are cropped and the ray lands past the person.
-3. **Head plane through the top of the box.** The close-range case for the front
-   camera.
-
-Method 3 exists because of a hard geometric fact: **with the head level, the
-front camera's lower frame edge does not reach the floor until 2.82 m**, and
-`overt_attention`'s `default_pitch: -0.2` rad tilts it *up*, pushing that to
-~6 m. So in exactly the close band this camera is assigned, the feet are never
-in frame and method 2 cannot run.
-
-Intersecting with `z = person_height` works there, but the range it yields is
-weak: the camera is only ~0.55 m below a standing head, so ordinary height
-variation (1.55–1.90 m) swings range by ~20%. That is not a reason to discard
-the detection — the **bearing is still excellent**.
-
-So measurement noise is **anisotropic**: built along the line of sight
-(`range_stddev`) and across it (`cross_stddev`), then rotated into the tracking
-frame. A head-plane detection enters as effectively **bearing-only** — large
-range sigma, small cross sigma — and the filter sharpens direction while leaving
-distance to depth-bearing sources and the motion model. An isotropic sigma would
-have to be as bad as the worst axis, throwing the good half away.
-
-### Why the SFM lives in the controller
-
-The repulsive force `f(d) = A·exp((r−d)/B)` is the negative gradient of the
-potential `V(d) = A·B·exp((r−d)/B)`. Scoring MPPI trajectories with **V** makes
-the optimum MPPI settles on consistent with SFM dynamics, while keeping MPPI's
-constraint handling, obstacle awareness and goal seeking. A separate SFM
-velocity node bolted onto Nav2 would have to reimplement all of that.
-
-It could not have gone into DWB: that stack weights `BaseObstacle.scale` at
-`0.02` against `PathDist.scale` `24.0`, so any social cost fed to DWB would be
-arithmetically ignored.
-
-### Why the tour group is excluded
-
-`behavior_controller/data/dec_Tour.xml` has Pepper say *"follow me"*. The
-visitors are **behind the robot by design**. Vanilla SFM reads that cluster as a
-large repulsive force and the robot accelerates away from its own audience. The
-tracker therefore publishes two topics: `~/pedestrians` (everyone, for metrics
-and logging) and `~/bystanders` (the avoid set, what both plugins consume).
-Someone close and behind the robot while `/behavior_controller/tour_active` is
-true is audience. With no tour running, everyone is a bystander.
-
 ## 🚀 Running
 
-### On the robot
+### With the whole system
 
 ```bash
-ros2 launch pepper_social_nav pepper_nav2_social.launch.py
+ros2 launch dec_launch dec_system.launch.py nav_profile:=social age_gender:=true
 ```
 
-Same localization, maps and frames as `pepper_nav2_fastlio_loc.launch.py`. It
-does **not** start any camera or detector — perception is offboard.
+`nav_profile:=social` runs `pepper_nav2_social.launch.py` with the people
+tracker, and `age_gender_detection` then also estimates people who do not
+look at Pepper (`require_mutual_gaze: false`): the social navigation needs the
+ages of passers-by, not only of the visitor. Without `age_gender:=true`
+everyone gets the same personal space.
 
-### On the laptop
+### On its own
+
+```bash
+ros2 launch pepper_social_nav pepper_nav2_social.launch.py run_tracker:=true
+```
+
+The fastloc profile with the social layer and critic; every argument of
+`pepper_nav2_fastloc.launch.py` works here too. The switches, all `true` by
+default, turn one norm off at a time:
+
+| Argument | Turns off |
+|---|---|
+| `norm_personal_space:=false` | personal space (D1.2 3-1) |
+| `norm_elder_zone:=false` | older people's wider space and the zone ahead of them (D1.2 2-27) |
+| `social_force:=false` | the social force critic |
+
+### Perception on another computer
 
 ```bash
 ros2 launch pepper_social_nav perception_offboard.launch.py
 ```
 
-Runs decompression, two `person_detection` instances and the tracker. Only
-compressed images go robot→laptop; only `Pedestrians` (a few hundred bytes at
-15 Hz) comes back.
+Decompresses the RealSense images, runs `person_detection` on them and runs
+the tracker; `front:=true` also runs the head camera detector, when dec_launch
+(whose `person_detection` already uses that camera) is not running. Only
+compressed images travel to that computer, and only `TrackedPeople` comes back.
+Both computers need the same `ROS_DOMAIN_ID`, DDS vendor and subnet, and `/tf`,
+`/tf_static` and `/joint_states` must reach the tracker.
 
-Both machines need the same `ROS_DOMAIN_ID`, the same DDS vendor and the same
-subnet, and `/tf`, `/tf_static` and `/joint_states` must reach the laptop — the
-tracker cannot deproject without `map → camera` at the image timestamp.
-
-To run everything on the robot instead:
+### In Gazebo
 
 ```bash
-ros2 launch pepper_social_nav pepper_nav2_social.launch.py run_tracker:=true
-ros2 launch pepper_social_nav perception_offboard.launch.py tracker:=false
+ros2 launch pepper_gazebo pepper_gazebo.launch.py people:=elder social:=true
 ```
 
-### Latency is handled, do not "simplify" it
+`people` places people with known ages on the tour's route: `elder` (72,
+standing beside the route to stop 2, facing across it), `young` (30, in the
+same place), `elder_walking` (68, walking the other way beside that route) or
+`young_walking` (30, the same walk). Gazebo
+publishes them on `/sim/people` as the tracker would, and the social
+navigation reads that topic. The same switches are launch arguments there.
 
-Compress → WiFi → decompress → YOLO is easily 100–300 ms. The tracker filters at
-the **measurement** timestamp (taken from `CameraInfo`, not arrival time) and
-predicts forward to now; the SFM critic starts its extrapolation at the
-message's actual age. Stamping anything with `now()` silently reintroduces the
-error the whole design avoids.
+To drive one goal and measure it, start Gazebo with `tour:=false` and:
+
+```bash
+ros2 launch pepper_gazebo pepper_gazebo.launch.py tour:=false people:=elder social:=true \
+    initial_pose:="0.62 0.02 7"
+ros2 run pepper_social_nav social_trial.py --ros-args -p use_sim_time:=true \
+    -p pedestrians_topic:=/sim/people -p label:=elder_social -p goal:="[4.28, 0.48, 7.0]"
+```
+
+With `elder_walking` or `young_walking`, add `-p sync_period:=68.6` (their
+loop's length) so the goal starts as they set off and they pass Pepper halfway.
+
+## 🧠 How it works
+
+### People tracker
+
+Each camera's `person_detection` publishes people as pixels. The tracker turns
+each into a position on the floor in `map`, using the camera's pose at the
+image's timestamp, then keeps one constant-velocity Kalman filter per person.
+Detections are matched to tracks in metres, so a head pan does not break a
+track, and the head camera and the RealSense hand a person over from one to
+the other in the band where their ranges overlap:
+
+| Source | Topic | Range used |
+|---|---|---|
+| `front` (head camera) | `/person_detection/data` | 0.4-3.5 m |
+| `realsense` | `/person_detection/realsense/data` | 2.0-8.0 m |
+
+A position comes from depth where the camera has it, else from where the ray
+through the feet meets the floor, else from where the ray through the top of
+the box meets head height. The measurement noise is set apart along and
+across the line of sight, so a detection whose range is poor still sharpens
+the person's bearing. Filtering happens at the image's timestamp and the
+track is predicted forward to now, so network and detection delays do not
+shift people.
+
+For each track the tracker also publishes:
+- **facing**: the walking direction when they move at `walking_speed` or more;
+  towards Pepper when `face_detection` has seen their face within
+  `face_timeout`; the last walking direction for `facing_hold` after they stop;
+  otherwise unknown;
+- **age**: the latest estimate from `age_gender_detection` for the person's
+  `person_label_id` (front camera tracks; `age_estimates` in the source),
+  kept for the track's life; `older` when it is `older_age` (60) or more;
+- **audience**: someone close behind Pepper while
+  `/behavior_controller/tour_active` is true, left out of `~/bystanders`, the
+  set the layer and the critic avoid. behavior_controller does not publish
+  that topic yet, so everyone is a bystander.
+
+### Social costmap layer
+
+`pepper_social_nav::ProxemicLayer`, in both costmaps before the inflation
+layer. For every bystander it adds, with the shapes in `cssr_costs.hpp`:
+
+- **Personal space**: `252 · exp(−g² / 2σ²)`, where `g` is the gap between
+  Pepper's outline and the person's (centre distance minus `person_radius` and
+  Pepper's inscribed radius). σ is chosen so the cost is `passing_cost` (10)
+  at a gap of `passing_distance` (1 m): passing at about 1 m costs little,
+  passing closer costs fast. Ahead of someone walking, distances count up to
+  `walking_front_scale` (2) times shorter, reached at 1.2 m/s, so Pepper does
+  not cut across their path.
+- **Older people**: their gap is divided by `elder_space_scale` (1.2), and
+  when their facing is known a rectangle ahead of them, `elder_zone_length`
+  deep and `elder_zone_width` wide (2 m × 2 m), costs `elder_zone_cost` (180)
+  more.
+
+Costs add up to at most 252, `nav2_costmap_2d`'s highest non-obstacle cost:
+people are a cost to avoid, never a wall, so the planner still finds a way
+past someone standing in a doorway. People arrive in `map` and are
+transformed into each costmap's frame.
+
+### Social force critic
+
+`SocialForceCritic` adds to each MPPI trajectory sample the mean, over its
+horizon, of the social force model's potential `A·B·exp((r − d)/B)` at the
+distance `d` from each person, with each person moved along their velocity to
+the sample's time (starting from the age of the message). Positions behind a
+person count `lambda` (0.35) as much as positions ahead of them.
+
+Both the layer and the critic stop adding cost when the people topic is older
+than `message_timeout` (1 s); the lidar-based collision monitor works
+regardless.
 
 ## 🖥️ ROS Interface
 
@@ -198,115 +185,90 @@ error the whole design avoids.
 
 | Topic | Type | Direction | Description |
 |---|---|---|---|
-| `/person_detection/*/data` | `dec_interfaces/PersonDetection` | in | Per-camera detections |
-| `/camera/*/camera_info` | `sensor_msgs/CameraInfo` | in | Intrinsics, frame and **timestamp** |
+| `/person_detection/data`, `/person_detection/realsense/data` | `dec_interfaces/PersonDetection` | in | Detections per camera |
+| `/camera/front/camera_info`, `/camera/color/camera_info` | `sensor_msgs/CameraInfo` | in | Intrinsics, frame and timestamp |
+| `/face_detection/age_gender_results` | `dec_interfaces/AgeGender` | in | Age estimates by person label |
+| `/face_detection/data` | `dec_interfaces/FaceDetection` | in | Faces seen, for facing |
 | `/behavior_controller/tour_active` | `std_msgs/Bool` | in | Enables the audience split |
-| `~/pedestrians` | `social_nav_msgs/Pedestrians` | out | All tracks |
-| `~/bystanders` | `social_nav_msgs/Pedestrians` | out | Avoid set (excludes the tour group) |
-| `~/markers` | `visualization_msgs/MarkerArray` | out | RViz bodies, velocity arrows, labels |
+| `~/pedestrians` | `dec_interfaces/TrackedPeople` | out | Everyone |
+| `~/bystanders` | `dec_interfaces/TrackedPeople` | out | Everyone but the audience |
+| `~/markers` | `visualization_msgs/MarkerArray` | out | People, velocities, ages for RViz |
 
-### Plugins
+Parameters: `config/people_tracker.yaml`.
 
-| Plugin | Loaded by | Consumes |
+### Nav2 plugins
+
+| Plugin | In | Reads |
 |---|---|---|
-| `pepper_social_nav::ProxemicLayer` | `nav2_costmap_2d` | `~/bystanders` |
-| `pepper_social_nav::SocialForceCritic` | `nav2_mppi_controller` | `~/bystanders` |
+| `pepper_social_nav::ProxemicLayer` (`social_layer`) | both costmaps | `/people_tracker/bystanders` |
+| `SocialForceCritic` | MPPI's critics | `/people_tracker/bystanders` |
 
-Both **fail open**: if the people topic goes stale past `message_timeout`, they
-contribute no cost rather than steering on stale data. The on-robot,
-lidar-driven collision monitor remains authoritative regardless of the link.
-
-## 🧪 Validation order
-
-The steps are ordered so a regression is attributable. Do not collapse them.
-
-**0. Record a people bag.** The existing recordings are SLAM runs with people
-only by accident. `scripts/record_people_bag.sh` lists the seven cases to
-capture (crossing, approaching, standing, two people crossing paths, leaving
-and returning, a head pan across a person, and range steps at 1/2/3 m).
-
-**1. Tracker, on that bag.** Confirm a walking person reports ~1 m/s, a standing
-person ~0, and that a head pan does not break the track. Run
-`scripts/social_metrics.py` from here on.
-
-**2. Safety fix.** See below — this must precede any close-range human testing.
-
-**3. MPPI + holonomic at parity, social terms OFF.** Set
-`SocialForceCritic.cost_weight: 0.0` and `proxemic_layer.enabled: false`, and
-confirm the robot drives its tour as well as the DWB stack did. Switching
-controller *and* adding social costs at once makes a regression unattributable.
-
-**4. Enable the proxemic layer.** The global plan should now route around groups.
-
-**5. Enable the SFM critic.** Watch `/controller_server/trajectories` in RViz:
-the candidate bundle should bend away from a person before the base moves.
-
-## ⚠️ The safety fix, and what still needs measuring
-
-`nav2_params_fastlio_loc.yaml` sets `PolygonStop` to 0.40 m, but its only source
-is `/points_safety`, built with `cloud_range_filter` `min_range=0.8` — radial,
-from the lidar. With the L2 at z = 0.2582 and the monitor's `min_height: 0.10`,
-the closest surviving point is `sqrt(0.8² − 0.16²) ≈ 0.78 m` horizontally.
-**Nothing can ever fall inside 0.40 m**, so that stop zone has never fired.
-
-`cloud_range_filter.py` now takes a geometric `self_filter_box` (off by default,
-so the existing stacks are unchanged), which removes Pepper's body by shape
-instead of by radius. `pepper_nav2_social.launch.py` uses it with
-`min_range=0.30`, and both polygons then see real points.
-
-> **The box is a starting point from nominal dimensions, not a measurement.**
-> Pepper's base is ~0.48 m across, but the arms and tablet extend further and
-> the measured self-hit shell reached ~0.6 m from the lidar. Verify before
-> driving: view `/points_safety` in RViz and confirm no returns sit on the
-> robot. If the robot freezes in place, the box is leaking self-hits — widen
-> it, or set `min_range` back to 0.8 and accept the dead zone until it is tuned.
+Their parameters, documented: `config/nav2_social_overlay.yaml`.
+`pepper_social_nav.social_params` adds them to a Nav2 parameter file.
 
 ## 📊 Measuring it
 
+`social_metrics.py` records until Ctrl-C while Pepper is driven;
+`social_trial.py` sends one goal and records until it ends. Both write
+`~/.ros/social_metrics_<label>.json`:
+
+| Metric | Meaning |
+|---|---|
+| `min_distance_m`, `min_distance_older_m` | closest approach (centres) to anyone, to an older person |
+| `intimate_zone_s`, `personal_zone_s` | seconds within 0.45 m and 1.2 m of someone |
+| `elder_zone_s` | seconds in the zone ahead of an older person |
+| `path_length_m`, `duration_s` | from the first motion |
+| `moving_s`, `stopped_s` | turning in place counts as stopped |
+| `collision_monitor_interventions`, `collision_monitor_s` | times the collision monitor started to stop or slow the controller's command, and for how long |
+
 ```bash
-ros2 run pepper_social_nav social_metrics.py --ros-args -p label:=baseline
 ros2 run pepper_social_nav social_metrics.py --ros-args -p label:=social
 ```
 
-Same route, both stacks. Writes `~/.ros/social_metrics_<label>.json`. Expect the
-social stack to improve `min_distance_m` and cut `personal_zone_s` and
-`collision_monitor_interventions`, at some cost in `path_length_m`. Watch
-`stopped_s`: a robot that achieves great proxemics by never moving is not better.
+`social_trial.py` also writes the goal's outcome and the tracks of Pepper and
+the people.
+
+## 🧪 Tests
+
+```bash
+colcon test --packages-select pepper_social_nav
+colcon test-result --verbose --test-result-base build/pepper_social_nav
+```
+
+The cost shapes (`test_cssr_costs`), the tracker's geometry and facing rule,
+the parameter overlay against pepper_navigation's fastloc file, the metrics'
+zone, and lint.
 
 ## 📁 Package Structure
 
 ```
 pepper_social_nav/
 ├── config/
-│   ├── people_tracker.yaml          # camera sources, filter and audience tuning
-│   └── nav2_params_social.yaml      # MPPI + holonomic + proxemic + SFM critic
+│   ├── people_tracker.yaml          # camera sources, filter, facing, ages
+│   └── nav2_social_overlay.yaml     # social_layer and SocialForceCritic
 ├── include/pepper_social_nav/
-│   ├── people_tracker.hpp           # design rationale lives here
+│   ├── cssr_costs.hpp               # the layer's cost shapes
+│   ├── people_tracker.hpp
 │   ├── proxemic_layer.hpp
 │   └── social_force_critic.hpp
 ├── src/
-│   ├── people_tracker.cpp           # deprojection, KF, association, audience split
+│   ├── people_tracker.cpp           # ranging, Kalman filter, facing, ages
 │   ├── people_tracker_node.cpp
-│   ├── proxemic_layer.cpp           # costmap_2d plugin
-│   └── social_force_critic.cpp      # mppi critic plugin
+│   ├── proxemic_layer.cpp           # costmap layer plugin
+│   └── social_force_critic.cpp      # MPPI critic plugin
+├── pepper_social_nav/
+│   ├── social_params.py             # fastloc parameters + the overlay
+│   └── metrics.py                   # what the scripts measure
 ├── launch/
-│   ├── pepper_nav2_social.launch.py # ROBOT: nav2 + safety fix + optional tracker
-│   └── perception_offboard.launch.py# LAPTOP: decompress + 2x detect + track
+│   ├── pepper_nav2_social.launch.py # Nav2 with social navigation
+│   └── perception_offboard.launch.py# decompression, detection, tracker
 ├── rviz/social_nav.rviz
 ├── scripts/
-│   ├── record_people_bag.sh         # the validation bag, and what to capture
-│   └── social_metrics.py            # proxemic + efficiency numbers
-└── test/test_people_tracker_geometry.cpp
+│   ├── record_people_bag.sh         # recording people for the tracker
+│   ├── social_metrics.py
+│   └── social_trial.py
+└── test/
 ```
-
-`nav2_params_social.yaml` lives here rather than in `pepper_navigation` because
-it names `pepper_social_nav::ProxemicLayer`; keeping it there would make
-`pepper_navigation` implicitly depend on this package. The dependency is
-one-way: `pepper_navigation` never depends on `pepper_social_nav`.
-
-It is also deliberately outside `test_shared_nav2_params.py`'s file list — that
-test asserts `controller_server` is byte-identical across the four DWB profiles,
-and this file replaces DWB with MPPI on purpose.
 
 ## 💡 Support
 

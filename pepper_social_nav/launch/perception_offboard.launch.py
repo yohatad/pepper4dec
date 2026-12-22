@@ -2,14 +2,14 @@
 #
 # WHY OFFBOARD. YOLOv11m on two camera streams does not fit the Jetson budget
 # next to FAST-LIO, the costmaps and MPPI. Compressed images go robot ->
-# laptop, and what comes back is social_nav_msgs/Pedestrians: a few hundred
+# laptop, and what comes back is dec_interfaces/TrackedPeople: a few hundred
 # bytes at 15 Hz. The expensive direction is the one that gets compressed.
 #
 # WHAT MUST NOT MOVE HERE. The controller, the costmaps and the collision
 # monitor stay on the robot (pepper_nav2_social.launch.py). A WiFi dropout must
 # never sit between a lidar return and the brakes. Everything this launch feeds
 # degrades to "no social cost" when the link goes stale (message_timeout in
-# nav2_params_social.yaml), leaving the on-robot lidar safety layer intact.
+# nav2_social_overlay.yaml), leaving the on-robot lidar safety layer intact.
 #
 # LATENCY IS REAL AND IS HANDLED. Compress -> WiFi -> decompress -> YOLO is
 # easily 100-300 ms. At a 0.5 m/s robot closing with a 1.4 m/s human that is
@@ -24,7 +24,10 @@
 #              does not frame a whole person until ~4.5 m.
 #   front      Pepper's head camera at ~1.2 m, pans with the head, frames whole
 #              people at social range. No depth: the tracker ranges it by
-#              ground-plane intersection through the feet.
+#              ground-plane intersection through the feet. dec_launch's
+#              person_detection already runs on it, on /person_detection/data,
+#              and its IDs are the ones age_gender_detection estimates ages
+#              for; so front:=true only without dec_launch.
 #
 # PREREQUISITES ON THE ROBOT SIDE:
 #   * ROS_DOMAIN_ID identical on both machines, same DDS vendor, same subnet.
@@ -36,7 +39,7 @@
 #
 # Usage:
 #   ros2 launch pepper_social_nav perception_offboard.launch.py
-#   ros2 launch pepper_social_nav perception_offboard.launch.py front:=false
+#   ros2 launch pepper_social_nav perception_offboard.launch.py front:=true   # without dec_launch
 
 import os
 
@@ -79,8 +82,10 @@ def generate_launch_description():
         'realsense', default_value='true',
         description='Run detection on the body-mounted RealSense stream.')
     declare_front = DeclareLaunchArgument(
-        'front', default_value='true',
-        description="Run detection on Pepper's head camera stream.")
+        'front', default_value='false',
+        description="Run detection on Pepper's head camera stream here, on "
+                    "/person_detection/data. Default false: dec_launch's "
+                    "person_detection does, and ages come by its IDs.")
     declare_tracker = DeclareLaunchArgument(
         'tracker', default_value='true',
         description='Run the people tracker here. Set false only if the robot '
@@ -140,10 +145,6 @@ def generate_launch_description():
         package='person_detection', executable='person_detection',
         name='person_detection_front', output='screen',
         parameters=[detector_params('pepper', use_sim_time)],
-        remappings=[('/person_detection/data', '/person_detection/front/data'),
-                    ('/person_detection/debug', '/person_detection/front/debug'),
-                    ('/person_detection/depth_debug',
-                     '/person_detection/front/depth_debug')],
         condition=IfCondition(LaunchConfiguration('front')),
     )
 

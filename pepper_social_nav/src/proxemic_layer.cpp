@@ -1,19 +1,20 @@
 // Copyright (C) 2026 Upanzi Network. BSD-3-Clause.
-/** Implementation of the proxemic costmap layer. */
+/** Implementation of the CSSR-Nav social costmap layer. */
 
 #include "pepper_social_nav/proxemic_layer.hpp"
 
 #include <algorithm>
 #include <cmath>
+#include <limits>
+#include <string>
+#include <vector>
 
-#include "nav2_costmap_2d/costmap_math.hpp"
+#include "nav2_costmap_2d/cost_values.hpp"
 #include "pluginlib/class_list_macros.hpp"
+#include "tf2/utils.h"
 
 namespace pepper_social_nav
 {
-
-using nav2_costmap_2d::LETHAL_OBSTACLE;
-using nav2_costmap_2d::NO_INFORMATION;
 
 void ProxemicLayer::onInitialize()
 {
@@ -24,174 +25,202 @@ void ProxemicLayer::onInitialize()
 
   declareParameter("enabled", rclcpp::ParameterValue(true));
   declareParameter("topic", rclcpp::ParameterValue(std::string("/people_tracker/bystanders")));
-  declareParameter("amplitude", rclcpp::ParameterValue(200.0));
-  declareParameter("sigma", rclcpp::ParameterValue(0.55));
-  declareParameter("sigma_front", rclcpp::ParameterValue(1.1));
-  declareParameter("cutoff", rclcpp::ParameterValue(2.5));
   declareParameter("message_timeout", rclcpp::ParameterValue(1.0));
+  declareParameter("norm_personal_space", rclcpp::ParameterValue(true));
+  declareParameter("passing_distance", rclcpp::ParameterValue(1.0));
+  declareParameter("passing_cost", rclcpp::ParameterValue(10.0));
+  declareParameter("person_radius", rclcpp::ParameterValue(0.25));
   declareParameter("use_velocity_scaling", rclcpp::ParameterValue(true));
+  declareParameter("walking_front_scale", rclcpp::ParameterValue(2.0));
+  declareParameter("norm_elder_zone", rclcpp::ParameterValue(true));
+  declareParameter("elder_space_scale", rclcpp::ParameterValue(1.2));
+  declareParameter("elder_zone_length", rclcpp::ParameterValue(2.0));
+  declareParameter("elder_zone_width", rclcpp::ParameterValue(2.0));
+  declareParameter("elder_zone_cost", rclcpp::ParameterValue(180.0));
 
-  node->get_parameter(name_ + "." + "enabled", enabled_);
-  node->get_parameter(name_ + "." + "topic", topic_);
-  node->get_parameter(name_ + "." + "amplitude", amplitude_);
-  node->get_parameter(name_ + "." + "sigma", sigma_);
-  node->get_parameter(name_ + "." + "sigma_front", sigma_front_);
-  node->get_parameter(name_ + "." + "cutoff", cutoff_);
-  node->get_parameter(name_ + "." + "message_timeout", message_timeout_);
-  node->get_parameter(name_ + "." + "use_velocity_scaling", use_velocity_scaling_);
+  double passing_distance = 1.0;
+  double passing_cost = 10.0;
+  const auto get = [&](const std::string & name, auto & value) {
+      node->get_parameter(name_ + "." + name, value);
+    };
+  get("enabled", enabled_);
+  get("topic", topic_);
+  get("message_timeout", message_timeout_);
+  get("norm_personal_space", params_.personal_space);
+  get("passing_distance", passing_distance);
+  get("passing_cost", passing_cost);
+  get("person_radius", params_.person_radius);
+  get("use_velocity_scaling", params_.use_velocity_scaling);
+  get("walking_front_scale", params_.walking_front_scale);
+  get("norm_elder_zone", params_.elder_norm);
+  get("elder_space_scale", params_.elder_space_scale);
+  get("elder_zone_length", params_.elder_zone_length);
+  get("elder_zone_width", params_.elder_zone_width);
+  get("elder_zone_cost", params_.elder_zone_cost);
+  params_.sigma = personalSpaceSigma(passing_distance, passing_cost);
 
-  sub_ = node->create_subscription<social_nav_msgs::msg::Pedestrians>(
+  sub_ = node->create_subscription<dec_interfaces::msg::TrackedPeople>(
     topic_, rclcpp::SensorDataQoS(),
-    std::bind(&ProxemicLayer::pedestriansCallback, this, std::placeholders::_1));
+    std::bind(&ProxemicLayer::peopleCallback, this, std::placeholders::_1));
 
   last_msg_time_ = node->now();
   current_ = true;
 
   RCLCPP_INFO(
-    logger_, "ProxemicLayer '%s' subscribed to %s (sigma %.2f / front %.2f, cutoff %.2f)",
-    name_.c_str(), topic_.c_str(), sigma_, sigma_front_, cutoff_);
+    logger_, "ProxemicLayer '%s' on %s: personal space %s (cost %.0f at %.2f m apart), "
+    "elder zone %s", name_.c_str(), topic_.c_str(),
+    params_.personal_space ? "on" : "off", passing_cost, passing_distance,
+    params_.elder_norm ? "on" : "off");
 }
 
-void ProxemicLayer::pedestriansCallback(
-  const social_nav_msgs::msg::Pedestrians::SharedPtr msg)
+void ProxemicLayer::peopleCallback(const dec_interfaces::msg::TrackedPeople::SharedPtr msg)
 {
   std::lock_guard<std::mutex> lock(mutex_);
-  pedestrians_ = *msg;
+  msg_ = *msg;
   auto node = node_.lock();
   last_msg_time_ = node ? node->now() : last_msg_time_;
+}
+
+std::vector<SocialPerson> ProxemicLayer::currentPeople()
+{
+  dec_interfaces::msg::TrackedPeople msg;
+  rclcpp::Time received;
+  {
+    std::lock_guard<std::mutex> lock(mutex_);
+    msg = msg_;
+    received = last_msg_time_;
+  }
+  auto node = node_.lock();
+  if (!node || msg.people.empty()) {
+    return {};
+  }
+  // Stale people are dropped, not frozen in place: a lost link must not leave
+  // Pepper swerving around where someone used to be.
+  if (message_timeout_ > 0.0 && (node->now() - received).seconds() > message_timeout_) {
+    return {};
+  }
+
+  const std::string & costmap_frame = layered_costmap_->getGlobalFrameID();
+  double tx = 0.0, ty = 0.0, yaw = 0.0;
+  if (!msg.header.frame_id.empty() && msg.header.frame_id != costmap_frame) {
+    try {
+      const auto tf = tf_->lookupTransform(
+        costmap_frame, msg.header.frame_id, tf2::TimePointZero);
+      tx = tf.transform.translation.x;
+      ty = tf.transform.translation.y;
+      yaw = tf2::getYaw(tf.transform.rotation);
+    } catch (const tf2::TransformException & ex) {
+      RCLCPP_WARN_THROTTLE(
+        logger_, *node->get_clock(), 5000, "ProxemicLayer: no transform %s <- %s: %s",
+        costmap_frame.c_str(), msg.header.frame_id.c_str(), ex.what());
+      return {};
+    }
+  }
+  const double c = std::cos(yaw);
+  const double s = std::sin(yaw);
+
+  std::vector<SocialPerson> people;
+  people.reserve(msg.people.size());
+  for (const auto & p : msg.people) {
+    SocialPerson sp;
+    sp.x = tx + c * p.pose.x - s * p.pose.y;
+    sp.y = ty + s * p.pose.x + c * p.pose.y;
+    sp.vx = c * p.velocity.x - s * p.velocity.y;
+    sp.vy = s * p.velocity.x + c * p.velocity.y;
+    sp.facing_known = p.facing_known;
+    sp.theta = p.pose.theta + yaw;
+    sp.older = p.older;
+    people.push_back(sp);
+  }
+  return people;
 }
 
 void ProxemicLayer::updateBounds(
   double /*robot_x*/, double /*robot_y*/, double /*robot_yaw*/,
   double * min_x, double * min_y, double * max_x, double * max_y)
 {
-  if (!enabled_) {
+  people_.clear();
+  if (enabled_) {
+    people_ = currentPeople();
+  }
+
+  // Nav2 recomposes the master grid only inside the bounds the layers report:
+  // the area painted last cycle is included so that cost goes away when the
+  // person has moved on.
+  if (have_last_bounds_) {
+    *min_x = std::min(*min_x, last_min_x_);
+    *min_y = std::min(*min_y, last_min_y_);
+    *max_x = std::max(*max_x, last_max_x_);
+    *max_y = std::max(*max_y, last_max_y_);
+  }
+  have_last_bounds_ = false;
+  if (people_.empty()) {
     return;
   }
-  std::lock_guard<std::mutex> lock(mutex_);
-  for (const auto & p : pedestrians_.pedestrians) {
-    *min_x = std::min(*min_x, p.pose.x - cutoff_);
-    *min_y = std::min(*min_y, p.pose.y - cutoff_);
-    *max_x = std::max(*max_x, p.pose.x + cutoff_);
-    *max_y = std::max(*max_y, p.pose.y + cutoff_);
+
+  const double reach = socialReach(params_);
+  last_min_x_ = last_min_y_ = std::numeric_limits<double>::max();
+  last_max_x_ = last_max_y_ = std::numeric_limits<double>::lowest();
+  for (const auto & p : people_) {
+    last_min_x_ = std::min(last_min_x_, p.x - reach);
+    last_min_y_ = std::min(last_min_y_, p.y - reach);
+    last_max_x_ = std::max(last_max_x_, p.x + reach);
+    last_max_y_ = std::max(last_max_y_, p.y + reach);
   }
+  have_last_bounds_ = true;
+  *min_x = std::min(*min_x, last_min_x_);
+  *min_y = std::min(*min_y, last_min_y_);
+  *max_x = std::max(*max_x, last_max_x_);
+  *max_y = std::max(*max_y, last_max_y_);
 }
 
 void ProxemicLayer::updateCosts(
   nav2_costmap_2d::Costmap2D & master_grid,
   int min_i, int min_j, int max_i, int max_j)
 {
-  if (!enabled_) {
+  if (!enabled_ || people_.empty()) {
     return;
   }
-
-  std::lock_guard<std::mutex> lock(mutex_);
-
-  auto node = node_.lock();
-  if (node && message_timeout_ > 0.0) {
-    // Perception may be running offboard over WiFi. If the link drops, the last
-    // known people must NOT stay painted on the costmap forever -- the robot
-    // would swerve around ghosts. Go blind rather than go wrong; the on-robot
-    // collision monitor remains the real safety net either way.
-    if ((node->now() - last_msg_time_).seconds() > message_timeout_) {
-      return;
-    }
+  const double inscribed = layered_costmap_->getInscribedRadius();
+  if (inscribed > 0.0) {
+    params_.robot_radius = inscribed;
   }
+  const double reach = socialReach(params_);
 
-  if (pedestrians_.pedestrians.empty()) {
-    return;
-  }
-
-  // The tracker publishes in its tracking frame (map). A costmap rolling in
-  // odom would need these transformed; rather than silently paint costs in the
-  // wrong place, say so and skip.
-  const std::string & costmap_frame = layered_costmap_->getGlobalFrameID();
-  if (!pedestrians_.header.frame_id.empty() &&
-    pedestrians_.header.frame_id != costmap_frame)
-  {
-    RCLCPP_WARN_THROTTLE(
-      logger_, *node->get_clock(), 5000,
-      "ProxemicLayer: pedestrians are in '%s' but this costmap is '%s'. "
-      "Set the tracker's tracking_frame to match, or add a transform step.",
-      pedestrians_.header.frame_id.c_str(), costmap_frame.c_str());
-    return;
-  }
-
-  const double resolution = master_grid.getResolution();
-
-  for (const auto & p : pedestrians_.pedestrians) {
-    const double speed = std::hypot(p.velocity.x, p.velocity.y);
-    const double heading = speed > 1e-3 ? std::atan2(p.velocity.y, p.velocity.x) : p.pose.theta;
-
-    // A walking person needs more room ahead of them than a standing one.
-    // Standing still, the field collapses to an isotropic bubble.
-    const double front = use_velocity_scaling_
-      ? sigma_ + (sigma_front_ - sigma_) * std::min(1.0, speed / 1.2)
-      : sigma_front_;
-
-    unsigned int mx0, my0, mx1, my1;
-    if (!master_grid.worldToMap(p.pose.x - cutoff_, p.pose.y - cutoff_, mx0, my0)) {
-      continue;
-    }
-    if (!master_grid.worldToMap(p.pose.x + cutoff_, p.pose.y + cutoff_, mx1, my1)) {
-      continue;
-    }
-
-    const int i0 = std::max(min_i, static_cast<int>(mx0));
-    const int j0 = std::max(min_j, static_cast<int>(my0));
-    const int i1 = std::min(max_i, static_cast<int>(mx1));
-    const int j1 = std::min(max_j, static_cast<int>(my1));
+  for (const auto & p : people_) {
+    int i0, j0, i1, j1;
+    master_grid.worldToMapEnforceBounds(p.x - reach, p.y - reach, i0, j0);
+    master_grid.worldToMapEnforceBounds(p.x + reach, p.y + reach, i1, j1);
+    i0 = std::max(i0, min_i);
+    j0 = std::max(j0, min_j);
+    i1 = std::min(i1 + 1, max_i);
+    j1 = std::min(j1 + 1, max_j);
 
     for (int j = j0; j < j1; ++j) {
       for (int i = i0; i < i1; ++i) {
-        double wx, wy;
-        master_grid.mapToWorld(static_cast<unsigned int>(i), static_cast<unsigned int>(j), wx, wy);
-
-        const double dx = wx - p.pose.x;
-        const double dy = wy - p.pose.y;
-        if (std::hypot(dx, dy) > cutoff_) {
+        const auto mi = static_cast<unsigned int>(i);
+        const auto mj = static_cast<unsigned int>(j);
+        const unsigned char old_cost = master_grid.getCost(mi, mj);
+        if (old_cost == nav2_costmap_2d::NO_INFORMATION) {
           continue;
         }
-
-        // Rotate into the pedestrian's own frame so the asymmetry follows them.
-        const double c = std::cos(-heading);
-        const double s = std::sin(-heading);
-        const double fx = dx * c - dy * s;   // along direction of travel
-        const double fy = dx * s + dy * c;   // lateral
-
-        const double sx = fx >= 0.0 ? front : sigma_;
-        const double cost = amplitude_ *
-          std::exp(-((fx * fx) / (2.0 * sx * sx) + (fy * fy) / (2.0 * sigma_ * sigma_)));
-
+        double wx, wy;
+        master_grid.mapToWorld(mi, mj, wx, wy);
+        const double cost = socialCost(p, wx, wy, params_);
         if (cost < 1.0) {
           continue;
         }
-
-        const unsigned char old_cost = master_grid.getCost(
-          static_cast<unsigned int>(i), static_cast<unsigned int>(j));
-        if (old_cost == NO_INFORMATION) {
-          continue;
-        }
-
-        // Never LETHAL. A person is a cost to be preferred against, not a wall:
-        // marking them lethal makes the planner declare failure when someone
-        // stands in a doorway, and recovery behaviours are worse for everyone
-        // than simply waiting or squeezing past politely.
-        const auto capped = static_cast<unsigned char>(
-          std::min<double>(LETHAL_OBSTACLE - 1, cost));
         master_grid.setCost(
-          static_cast<unsigned int>(i), static_cast<unsigned int>(j),
-          std::max(old_cost, capped));
+          mi, mj, std::max(old_cost, static_cast<unsigned char>(std::lround(cost))));
       }
     }
-    (void)resolution;
   }
 }
 
 void ProxemicLayer::reset()
 {
   std::lock_guard<std::mutex> lock(mutex_);
-  pedestrians_.pedestrians.clear();
+  msg_.people.clear();
 }
 
 }  // namespace pepper_social_nav

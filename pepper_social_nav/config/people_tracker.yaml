@@ -101,6 +101,23 @@ people_tracker:
     audience_radius: 3.0
     audience_min_bearing: 1.919862
 
+    # AGE. age_gender_detection's estimates, matched to tracks by
+    # person_detection's ID on the source with age_estimates: true. A track
+    # keeps its age once estimated. At older_age and over it is published as
+    # older, which widens its personal space and adds the zone ahead of it in
+    # the social layer (D1.2 2-27). "" turns the input off.
+    age_topic: "/face_detection/age_gender_results"
+    older_age: 60.0
+
+    # FACING, for that zone: the walking direction above walking_speed (m/s);
+    # towards Pepper for face_timeout s after face_detection saw their face
+    # (same IDs as the ages); the last walking direction for facing_hold s
+    # after stopping; otherwise unknown, and no zone.
+    face_topic: "/face_detection/data"
+    walking_speed: 0.3
+    face_timeout: 1.0
+    facing_hold: 5.0
+
     sources: ["realsense", "front"]
 
     source:
@@ -116,10 +133,14 @@ people_tracker:
       front:
         # Pepper's head camera. naoqi_driver2 publishes camera_info alongside
         # the image and stamps it CameraTop_optical_frame; the head joint chain
-        # from /joint_states is what makes the pan cancel out.
-        detections_topic: "/person_detection/front/data"
+        # from /joint_states is what makes the pan cancel out. These are the
+        # system's person_detection boxes (dec_launch), whose IDs
+        # age_gender_detection and face_detection use: so this source gives
+        # tracks their ages and faces.
+        detections_topic: "/person_detection/data"
         camera_info_topic: "/camera/front/camera_info"
         has_depth: false
+        age_estimates: true
         min_confidence: 0.5
         # CLOSE range. Upper bound is where VGA stops resolving people well;
         # raise it only if you also raise min_confidence, or the far end of

@@ -1,6 +1,9 @@
 <class_libraries>
   <library path="pepper_social_nav_critics">
-    <class type="pepper_social_nav::SocialForceCritic" base_class_type="mppi::critics::CriticFunction">
+    <!-- Humble's MPPI looks each name in its critics list up as
+         mppi::critics::<name>, so the critic is listed under that name. -->
+    <class name="mppi::critics::SocialForceCritic" type="pepper_social_nav::SocialForceCritic"
+           base_class_type="mppi::critics::CriticFunction">
       <description>
         Scores MPPI trajectories by the social force model's repulsive potential
         from tracked pedestrians, with anisotropy and constant-velocity lookahead.

@@ -1,23 +1,16 @@
 // Copyright (C) 2026 Upanzi Network. BSD-3-Clause.
 /**
- * Costmap layer that paints personal space around tracked pedestrians.
+ * CSSR-Nav social costmap layer: the space people need, around the bodies the
+ * lidar already puts into the costmap.
  *
- * WHAT THIS IS *NOT*. It does not put people into the costmap -- the L2 lidar
- * already does that through the voxel layer, and does it better. What it adds
- * is the SOCIAL MARGIN around a person: the region that is physically free but
- * that a robot should not drive through. Without it the planner is perfectly
- * happy to shave past a visitor's elbow.
- *
- * WHERE IT EARNS ITS KEEP. Mostly the GLOBAL costmap, where it makes the
- * planner route around a group instead of aiming through it and leaving the
- * controller to sort out the mess. In the local costmap it mainly stops the
- * controller cutting corners around someone.
- *
- * The cost is an asymmetric Gaussian: wider ahead of the person than behind,
- * because walking into someone's path is more of an intrusion than passing
- * behind them. This is the costmap-side mirror of the anisotropy in the SFM
- * critic. Consumes ~/bystanders, not ~/pedestrians: while a tour is running
- * the visitors following Pepper are not obstacles to be routed around.
+ * It paints, per tracked person (dec_interfaces/TrackedPeople, by default the
+ * tracker's bystanders, so the tour's audience is left out):
+ *   - personal space (norm_personal_space, D1.2 3-1), stretched ahead of
+ *     someone walking (use_velocity_scaling);
+ *   - for an older person (TrackedPerson.older), a wider personal space and a
+ *     zone ahead of them (norm_elder_zone, D1.2 2-27 as in CSSR-Nav).
+ * The shapes are in cssr_costs.hpp. People are transformed into the costmap's
+ * frame, and dropped when the topic is older than message_timeout.
  */
 
 #ifndef PEPPER_SOCIAL_NAV__PROXEMIC_LAYER_HPP_
@@ -27,11 +20,11 @@
 #include <string>
 #include <vector>
 
-#include "rclcpp/rclcpp.hpp"
+#include "dec_interfaces/msg/tracked_people.hpp"
 #include "nav2_costmap_2d/layer.hpp"
 #include "nav2_costmap_2d/layered_costmap.hpp"
-#include "social_nav_msgs/msg/pedestrians.hpp"
-#include "tf2_ros/buffer.h"
+#include "pepper_social_nav/cssr_costs.hpp"
+#include "rclcpp/rclcpp.hpp"
 
 namespace pepper_social_nav
 {
@@ -53,20 +46,22 @@ public:
   bool isClearable() override {return false;}
 
 private:
-  void pedestriansCallback(const social_nav_msgs::msg::Pedestrians::SharedPtr msg);
+  void peopleCallback(const dec_interfaces::msg::TrackedPeople::SharedPtr msg);
+  /// The people to paint now, in the costmap frame: none when stale.
+  std::vector<SocialPerson> currentPeople();
 
-  rclcpp::Subscription<social_nav_msgs::msg::Pedestrians>::SharedPtr sub_;
-  social_nav_msgs::msg::Pedestrians pedestrians_;
+  rclcpp::Subscription<dec_interfaces::msg::TrackedPeople>::SharedPtr sub_;
+  dec_interfaces::msg::TrackedPeople msg_;
   rclcpp::Time last_msg_time_{0, 0, RCL_ROS_TIME};
   std::mutex mutex_;
 
+  std::vector<SocialPerson> people_;   ///< this cycle's, from updateBounds
+  bool have_last_bounds_{false};       ///< last cycle painted, to clear it
+  double last_min_x_{0.0}, last_min_y_{0.0}, last_max_x_{0.0}, last_max_y_{0.0};
+
   std::string topic_;
-  double amplitude_{200.0};
-  double sigma_{0.55};          ///< lateral / behind spread (m)
-  double sigma_front_{1.1};     ///< spread along the direction of travel (m)
-  double cutoff_{2.5};          ///< beyond this many metres, contribute nothing
-  double message_timeout_{1.0}; ///< stale people are dropped, not frozen in place
-  bool use_velocity_scaling_{true};
+  double message_timeout_{1.0};
+  SocialCostParams params_;
 };
 
 }  // namespace pepper_social_nav

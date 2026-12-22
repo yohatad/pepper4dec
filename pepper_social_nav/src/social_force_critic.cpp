@@ -5,6 +5,7 @@
 
 #include <algorithm>
 #include <cmath>
+#include <vector>
 
 #include "pluginlib/class_list_macros.hpp"
 #include "tf2_geometry_msgs/tf2_geometry_msgs.hpp"
@@ -17,7 +18,7 @@ void SocialForceCritic::initialize()
   auto getParam = parameters_handler_->getParamGetter(name_);
   getParam(topic_, "topic", std::string("/people_tracker/bystanders"));
   getParam(weight_, "cost_weight", 12.0f);
-  getParam(power_, "cost_power", 1.0f);
+  getParam(power_, "cost_power", 1);
   getParam(force_a_, "force_a", 2.1);
   getParam(force_b_, "force_b", 0.55);
   getParam(radius_sum_, "radius_sum", 0.55);
@@ -28,7 +29,7 @@ void SocialForceCritic::initialize()
   getParam(consider_footprint_, "consider_footprint", false);
 
   auto node = parent_.lock();
-  sub_ = node->create_subscription<social_nav_msgs::msg::Pedestrians>(
+  sub_ = node->create_subscription<dec_interfaces::msg::TrackedPeople>(
     topic_, rclcpp::SensorDataQoS(),
     std::bind(&SocialForceCritic::pedestriansCallback, this, std::placeholders::_1));
   last_msg_time_ = node->now();
@@ -40,7 +41,7 @@ void SocialForceCritic::initialize()
 }
 
 void SocialForceCritic::pedestriansCallback(
-  const social_nav_msgs::msg::Pedestrians::SharedPtr msg)
+  const dec_interfaces::msg::TrackedPeople::SharedPtr msg)
 {
   std::lock_guard<std::mutex> lock(mutex_);
   pedestrians_ = *msg;
@@ -51,14 +52,14 @@ void SocialForceCritic::pedestriansCallback(
 bool SocialForceCritic::currentPedestrians(
   std::vector<CriticPedestrian> & out, double & message_age)
 {
-  social_nav_msgs::msg::Pedestrians snapshot;
+  dec_interfaces::msg::TrackedPeople snapshot;
   rclcpp::Time stamp;
   {
     std::lock_guard<std::mutex> lock(mutex_);
     snapshot = pedestrians_;
     stamp = last_msg_time_;
   }
-  if (snapshot.pedestrians.empty()) {
+  if (snapshot.people.empty()) {
     return false;
   }
 
@@ -104,16 +105,20 @@ bool SocialForceCritic::currentPedestrians(
   }
 
   out.clear();
-  out.reserve(snapshot.pedestrians.size());
-  for (const auto & p : snapshot.pedestrians) {
+  out.reserve(snapshot.people.size());
+  for (const auto & p : snapshot.people) {
     CriticPedestrian cp;
     cp.x = tx + ctheta * p.pose.x - stheta * p.pose.y;
     cp.y = ty + stheta * p.pose.x + ctheta * p.pose.y;
     cp.vx = ctheta * p.velocity.x - stheta * p.velocity.y;
     cp.vy = stheta * p.velocity.x + ctheta * p.velocity.y;
-    cp.heading = std::hypot(cp.vx, cp.vy) > 1e-3
-      ? std::atan2(cp.vy, cp.vx)
-      : p.pose.theta + std::atan2(stheta, ctheta);
+    if (std::hypot(cp.vx, cp.vy) > 1e-3) {
+      cp.heading = std::atan2(cp.vy, cp.vx);
+      cp.heading_known = true;
+    } else if (p.facing_known) {
+      cp.heading = p.pose.theta + std::atan2(stheta, ctheta);
+      cp.heading_known = true;
+    }
     out.push_back(cp);
   }
   return !out.empty();
@@ -164,7 +169,7 @@ void SocialForceCritic::score(mppi::CriticData & data)
   const double inv_b = 1.0 / force_b_;
   const double scale = force_a_ * force_b_;   // A*B, the potential's amplitude
 
-  xt::xtensor<float, 1> repulsion = xt::zeros<float>({batch_size});
+  std::vector<float> repulsion(batch_size, 0.0f);
 
   for (size_t i = 0; i < batch_size; ++i) {
     double acc = 0.0;
@@ -188,7 +193,8 @@ void SocialForceCritic::score(mppi::CriticData & data)
 
         // Anisotropy: weight by where the robot sits relative to the
         // pedestrian's own heading. cos(phi) = 1 directly ahead of them.
-        if (d > 1e-6) {
+        // Unknown heading: no discount, as if the robot were ahead of them.
+        if (d > 1e-6 && people[p].heading_known) {
           const double cos_phi =
             (std::cos(people[p].heading) * dx + std::sin(people[p].heading) * dy) / d;
           v *= lambda_ + (1.0 - lambda_) * (1.0 + cos_phi) * 0.5;
@@ -198,13 +204,17 @@ void SocialForceCritic::score(mppi::CriticData & data)
     }
     // Mean over the horizon, so the score does not change meaning when
     // time_steps is retuned.
-    repulsion(i) = static_cast<float>(acc / static_cast<double>(time_steps));
+    repulsion[i] = static_cast<float>(acc / static_cast<double>(time_steps));
   }
 
-  if (power_ != 1.0f) {
-    data.costs += xt::pow(repulsion * weight_, power_);
-  } else {
-    data.costs += repulsion * weight_;
+  // Element by element, in place. MPPI builds its tensors with xsimd's
+  // aligned allocator and this plugin's xtensor uses the default one, so an
+  // expression assigned to data.costs (even +=) would put a buffer there
+  // that MPPI's aligned SIMD loads crash on, and free MPPI's with the wrong
+  // allocator.
+  for (size_t i = 0; i < batch_size; ++i) {
+    const float cost = repulsion[i] * weight_;
+    data.costs(i) += power_ > 1 ? std::pow(cost, static_cast<float>(power_)) : cost;
   }
 }
 

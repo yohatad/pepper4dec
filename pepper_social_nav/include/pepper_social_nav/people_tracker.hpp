@@ -12,7 +12,9 @@
  * a fresh ID and ZERO velocity -- exactly when the robot is closest to someone.
  * Associating in metres instead makes head motion a non-event: TF factors the
  * rotation out, so the person's world position is continuous through the pan.
- * This is also why no appearance/ReID model is needed here (see README).
+ * Ages come from age_gender_detection, matched by person_detection's ID (which
+ * its re-identification keeps across lost tracks) on the source flagged
+ * age_estimates, and stay with the world track once estimated.
  *
  * MULTI-CAMERA. Sources are configured as a list, and association happens in
  * the tracking frame, so two cameras with completely different mounts fuse for
@@ -45,12 +47,14 @@
 #ifndef PEPPER_SOCIAL_NAV__PEOPLE_TRACKER_HPP_
 #define PEPPER_SOCIAL_NAV__PEOPLE_TRACKER_HPP_
 
+#include <Eigen/Dense>
+
 #include <deque>
 #include <memory>
+#include <optional>
 #include <string>
+#include <unordered_map>
 #include <vector>
-
-#include <Eigen/Dense>
 
 #include "rclcpp/rclcpp.hpp"
 #include "sensor_msgs/msg/camera_info.hpp"
@@ -59,8 +63,10 @@
 #include "tf2_ros/buffer.h"
 #include "tf2_ros/transform_listener.h"
 
+#include "dec_interfaces/msg/age_gender.hpp"
+#include "dec_interfaces/msg/face_detection.hpp"
 #include "dec_interfaces/msg/person_detection.hpp"
-#include "social_nav_msgs/msg/pedestrians.hpp"
+#include "dec_interfaces/msg/tracked_people.hpp"
 
 namespace pepper_social_nav
 {
@@ -89,6 +95,9 @@ struct Observation
   double cross_stddev{0.05};  ///< uncertainty ACROSS it
   rclcpp::Time stamp;
   std::string source;
+  /// person_detection's ID for this box, when its source's IDs are the ones
+  /// age_gender_detection and face_detection use (age_estimates); else "".
+  std::string label;
 };
 
 /** Per-camera configuration and runtime state. */
@@ -124,6 +133,12 @@ struct CameraSource
    * the feet are out of frame and there is no depth.
    */
   double person_height{1.70};
+  /**
+   * True for the source whose person IDs age_gender_detection and
+   * face_detection use (the system's person_detection, on Pepper's head
+   * camera): its boxes carry the ID that ages and faces are matched by.
+   */
+  bool age_estimates{false};
 
   sensor_msgs::msg::CameraInfo::SharedPtr info;
   rclcpp::Subscription<dec_interfaces::msg::PersonDetection>::SharedPtr det_sub;
@@ -158,6 +173,21 @@ public:
   double y() const {return x_(1);}
   double speed() const {return std::hypot(x_(2), x_(3));}
 
+  /// person_detection ID last matched from the age source ("" if none).
+  const std::string & label() const {return label_;}
+  void setLabel(const std::string & label) {label_ = label;}
+  /// Age in years, kept once estimated, also when the label changes later.
+  std::optional<double> age() const {return age_;}
+  void setAge(double age) {age_ = age;}
+  /// Last walking direction, and when the person was last seen walking.
+  std::optional<double> walkingHeading() const {return walking_heading_;}
+  const rclcpp::Time & walkedAt() const {return walked_at_;}
+  void setWalking(double heading, const rclcpp::Time & at)
+  {
+    walking_heading_ = heading;
+    walked_at_ = at;
+  }
+
 private:
   int id_;
   Eigen::Vector4d x_;
@@ -165,7 +195,34 @@ private:
   rclcpp::Time last_update_;
   int hits_{1};
   bool confirmed_{false};
+  std::string label_;
+  std::optional<double> age_;
+  std::optional<double> walking_heading_;
+  rclcpp::Time walked_at_{0, 0, RCL_ROS_TIME};
 };
+
+/** The direction a person faces, if any cue gives it. */
+struct Facing
+{
+  bool known{false};
+  double theta{0.0};
+};
+
+/**
+ * Which way a person faces, from the cues in order of trust:
+ *   1. walking (speed >= walking_speed): the direction of travel;
+ *   2. their face seen by Pepper's camera within face_timeout: towards the
+ *      robot (the camera is on its head), towards_robot;
+ *   3. walked within the last facing_hold seconds: the last walking direction
+ *      (people mostly stop facing the way they went);
+ *   otherwise unknown.
+ * since_face_seen and since_walked are seconds since the cue; negative means
+ * never.
+ */
+Facing facingOf(
+  double vx, double vy, double walking_speed,
+  double since_face_seen, double face_timeout, double towards_robot,
+  double since_walked, double facing_hold, double last_walking_heading);
 
 class PeopleTracker : public rclcpp::Node
 {
@@ -175,7 +232,10 @@ public:
 private:
   void declareParameters();
   void setupSources();
-  void detectionCallback(const dec_interfaces::msg::PersonDetection::SharedPtr msg, size_t source_index);
+  void detectionCallback(
+    const dec_interfaces::msg::PersonDetection::SharedPtr msg, size_t source_index);
+  void ageCallback(const dec_interfaces::msg::AgeGender::SharedPtr msg);
+  void faceCallback(const dec_interfaces::msg::FaceDetection::SharedPtr msg);
   void cycle();
 
   /**
@@ -215,6 +275,16 @@ private:
   double audience_min_bearing_{1.919862};   ///< rad from robot heading (110 deg)
   bool tour_active_{false};
 
+  // age and facing
+  std::string age_topic_;
+  std::string face_topic_;
+  double older_age_{60.0};       ///< years; at least this is older (D1.2 2-27)
+  double walking_speed_{0.3};    ///< m/s; faster, a person faces where they walk
+  double face_timeout_{1.0};     ///< s a seen face keeps someone facing Pepper
+  double facing_hold_{5.0};      ///< s the walking direction is kept after stopping
+  std::unordered_map<std::string, double> ages_;          ///< years, by person ID
+  std::unordered_map<std::string, rclcpp::Time> faces_;   ///< last seen, by person ID
+
   std::vector<CameraSource> sources_;
   std::vector<std::unique_ptr<Track>> tracks_;
   std::vector<Observation> pending_;
@@ -223,10 +293,12 @@ private:
   std::shared_ptr<tf2_ros::Buffer> tf_buffer_;
   std::shared_ptr<tf2_ros::TransformListener> tf_listener_;
 
-  rclcpp::Publisher<social_nav_msgs::msg::Pedestrians>::SharedPtr pub_all_;
-  rclcpp::Publisher<social_nav_msgs::msg::Pedestrians>::SharedPtr pub_bystanders_;
+  rclcpp::Publisher<dec_interfaces::msg::TrackedPeople>::SharedPtr pub_all_;
+  rclcpp::Publisher<dec_interfaces::msg::TrackedPeople>::SharedPtr pub_bystanders_;
   rclcpp::Publisher<visualization_msgs::msg::MarkerArray>::SharedPtr pub_markers_;
   rclcpp::Subscription<std_msgs::msg::Bool>::SharedPtr sub_tour_active_;
+  rclcpp::Subscription<dec_interfaces::msg::AgeGender>::SharedPtr sub_age_;
+  rclcpp::Subscription<dec_interfaces::msg::FaceDetection>::SharedPtr sub_face_;
   rclcpp::TimerBase::SharedPtr timer_;
 };
 

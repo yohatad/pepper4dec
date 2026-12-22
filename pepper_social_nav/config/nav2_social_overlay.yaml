@@ -1,0 +1,66 @@
+# What social navigation adds to a Nav2 parameter file (pepper_navigation's
+# nav2_params_fastloc.yaml): pepper_social_nav.social_params puts social_layer
+# into both costmaps, before their inflation layer, and SocialForceCritic into
+# the MPPI controller's critics, with the parameters below. Everything else
+# comes from the file it extends.
+#
+# One switch per norm, for ablation runs (CSSR-Nav's conditions):
+#   social_layer.norm_personal_space   D1.2 3-1
+#   social_layer.norm_elder_zone       D1.2 2-27
+#   SocialForceCritic.enabled          social force model in MPPI
+
+local_costmap:
+  local_costmap:
+    ros__parameters:
+      social_layer: &social_layer
+        plugin: "pepper_social_nav::ProxemicLayer"
+        enabled: true
+        topic: "/people_tracker/bystanders"
+        # People older than this many seconds are dropped, not kept in place.
+        message_timeout: 1.0
+        # Personal space, D1.2 3-1: "One should maintain a distance of one
+        # meter or less when passing someone". The cost falls from 252 where
+        # Pepper and the person touch to passing_cost where they are
+        # passing_distance apart (between their outlines; Pepper's from the
+        # costmap's footprint).
+        norm_personal_space: true
+        passing_distance: 1.0     # m
+        passing_cost: 10.0
+        person_radius: 0.25       # m, half a person's shoulder width
+        # Ahead of someone walking the space is up to walking_front_scale
+        # times longer (at 1.2 m/s), so Pepper does not cut across their path.
+        use_velocity_scaling: true
+        walking_front_scale: 2.0
+        # Older people (TrackedPerson.older: 60 and over), D1.2 2-27 as in
+        # CSSR-Nav (Table 3): personal space x1.2, and a zone ahead of them,
+        # elder_zone_length deep and elder_zone_width wide, costing 180. The
+        # zone needs their facing: walking, or their face seen.
+        norm_elder_zone: true
+        elder_space_scale: 1.2
+        elder_zone_length: 2.0    # m
+        elder_zone_width: 2.0     # m
+        elder_zone_cost: 180.0
+
+global_costmap:
+  global_costmap:
+    ros__parameters:
+      social_layer: *social_layer
+
+controller_server:
+  ros__parameters:
+    FollowPath:
+      # Scores MPPI's sampled trajectories by the social force model's
+      # repulsive potential from each person, extrapolated at constant
+      # velocity.
+      SocialForceCritic:
+        enabled: true
+        topic: "/people_tracker/bystanders"
+        cost_weight: 12.0
+        cost_power: 1
+        force_a: 2.1              # interaction strength (Helbing)
+        force_b: 0.55             # interaction range, m
+        radius_sum: 0.55          # m, Pepper's radius + a person's
+        lambda: 0.35              # 1.0 = as strong behind a person as ahead
+        cutoff: 3.0               # m
+        message_timeout: 1.0      # s
+        max_extrapolation: 2.0    # s

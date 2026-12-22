@@ -164,3 +164,37 @@ int main(int argc, char ** argv)
   ::testing::InitGoogleTest(&argc, argv);
   return RUN_ALL_TESTS();
 }
+
+using pepper_social_nav::Facing;
+using pepper_social_nav::facingOf;
+
+/** Someone walking faces where they walk, whatever else is known. */
+TEST(FacingTest, WalkingFacesTheWayTheyGo)
+{
+  const Facing f = facingOf(0.0, -0.8, 0.3, 0.2, 1.0, 1.0, 0.0, 5.0, 2.0);
+  EXPECT_TRUE(f.known);
+  EXPECT_NEAR(f.theta, -M_PI / 2.0, 1e-9);
+}
+
+/** Standing with their face just seen by Pepper's camera: facing Pepper. */
+TEST(FacingTest, SeenFaceMeansFacingPepper)
+{
+  const Facing f = facingOf(0.05, 0.0, 0.3, 0.5, 1.0, 2.5, 1.0, 5.0, 0.0);
+  EXPECT_TRUE(f.known);
+  EXPECT_DOUBLE_EQ(f.theta, 2.5);
+}
+
+/** Face seen too long ago, but walked recently: the last walking direction. */
+TEST(FacingTest, StoppedKeepsTheirLastDirectionForAWhile)
+{
+  const Facing f = facingOf(0.0, 0.0, 0.3, 2.0, 1.0, 2.5, 3.0, 5.0, -1.0);
+  EXPECT_TRUE(f.known);
+  EXPECT_DOUBLE_EQ(f.theta, -1.0);
+  EXPECT_FALSE(facingOf(0.0, 0.0, 0.3, 2.0, 1.0, 2.5, 6.0, 5.0, -1.0).known);
+}
+
+/** No cue at all: unknown, rather than a guess. */
+TEST(FacingTest, NoCueIsUnknown)
+{
+  EXPECT_FALSE(facingOf(0.0, 0.0, 0.3, -1.0, 1.0, 0.0, -1.0, 5.0, 0.0).known);
+}
