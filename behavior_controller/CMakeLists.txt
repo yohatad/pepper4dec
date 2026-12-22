@@ -27,6 +27,7 @@ find_package(naoqi_bridge_msgs REQUIRED)
 find_package(std_srvs REQUIRED)
 find_package(ament_index_cpp REQUIRED)
 find_package(tf2_ros REQUIRED)
+find_package(diagnostic_msgs REQUIRED)
 
 # Library
 add_library(${PROJECT_NAME}_lib
@@ -52,6 +53,7 @@ ament_target_dependencies(${PROJECT_NAME}_lib
   behaviortree_ros2
   ament_index_cpp
   tf2_ros
+  diagnostic_msgs
 )
 target_link_libraries(${PROJECT_NAME}_lib yaml-cpp)
 

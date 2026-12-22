@@ -20,13 +20,17 @@
  *   /face_detection/data (dec_interfaces/msg/FaceDetection)
  *       Latest detected faces — used by CheckFaceDetected, IsVisitorDiscovered,
  *       IsMutualGazeDiscovered and GetVisitorProfile.
+ *   /person_detection/data (dec_interfaces/msg/PersonDetection)
+ *       Someone still there between stops (IsVisitorDiscovered).
+ *   /diagnostics (diagnostic_msgs/msg/DiagnosticArray)
+ *       naoqi_driver's battery charge (IsBatteryOk).
  *   /face_detection/age_gender_results (dec_interfaces/msg/AgeGender)
  *       Age and gender estimates — used by GetVisitorProfile, when
  *       face_detection runs with age_gender:=true.
  *   /speech_event/text (std_msgs/msg/String)
  *       Latest speech transcription — used by ListenForSpeech and GetVisitorResponse.
  *   /tf (remapped to /tf_nav by the launch file), /tf_static
- *       map -> base_footprint, Pepper's pose — used by TurnTo.
+ *       map -> base_footprint, Pepper's pose — used by TurnTo and IsRobotNear.
  *
  * Actions (called by BT action nodes):
  *   /animate_behavior (dec_interfaces/action/AnimateBehavior)
@@ -71,6 +75,18 @@
  *       default: 60.0): the age groups' bounds, in years
  *   older_volume_scale (double, default: 1.0): speech volume for an older
  *       visitor, relative to the configured one (at most 1.0)
+ *   greet_distance (double, default: 2.0): greet only after eye contact
+ *       within this distance (m)
+ *   follow_distance (double, default: 1.5), visitor_wait (double, default:
+ *       10.0): at each stop, wait up to visitor_wait seconds (twice) for
+ *       someone within follow_distance before speaking
+ *   tour_time_limit (double, default: 1200.0), stop_time_limit (double,
+ *       default: 300.0): seconds for a tour and for a stop's questions;
+ *       0 = no limit
+ *   min_battery_percent (int, default: 20): engage no visitor below this
+ *       charge (naoqi_driver's /diagnostics); 0 = no check
+ *   tour_log_directory (string, default: "~/.ros/tours"): tours.csv, one
+ *       line per tour (RecordTour); "" = no record
  *   tree_monitor_enabled (bool, default: true): publish the tree and its node
  *       statuses (/behavior_controller/tree, /behavior_controller/tree_status,
  *       std_msgs/String JSON) for the live viewer, bt_viewer.py
@@ -134,6 +150,14 @@ BehaviorControllerNode::BehaviorControllerNode()
   declare_parameter<double>("child_max_age", adaptation.childMaxAge);
   declare_parameter<double>("older_min_age", adaptation.olderMinAge);
   declare_parameter<double>("older_volume_scale", adaptation.olderVolumeScale);
+  const TourFlow flow;
+  declare_parameter<double>("greet_distance", flow.greetDistance);
+  declare_parameter<double>("follow_distance", flow.followDistance);
+  declare_parameter<double>("visitor_wait", flow.visitorWait);
+  declare_parameter<double>("tour_time_limit", flow.tourTimeLimit);
+  declare_parameter<double>("stop_time_limit", flow.stopTimeLimit);
+  declare_parameter<int>("min_battery_percent", flow.minBatteryPercent);
+  declare_parameter<std::string>("tour_log_directory", flow.tourLogDirectory);
   declare_parameter<bool>("tree_monitor_enabled", true);
 
   // Create the companion BT node immediately so main() can add it to the

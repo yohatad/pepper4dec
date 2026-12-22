@@ -32,6 +32,7 @@
 #include <chrono>
 #include <cmath>
 #include <cstdlib>
+#include <filesystem>
 #include <fstream>
 #include <memory>
 #include <string>
@@ -61,6 +62,8 @@ using TTS = dec_interfaces::action::TTS;
 using SetBool = std_srvs::srv::SetBool;
 using Trigger = std_srvs::srv::Trigger;
 using FaceDetection = dec_interfaces::msg::FaceDetection;
+using PersonDetection = dec_interfaces::msg::PersonDetection;
+using DiagnosticArray = diagnostic_msgs::msg::DiagnosticArray;
 using StringMsg = std_msgs::msg::String;
 
 const char kFixtureDir[] = TEST_FIXTURE_DIR;
@@ -190,7 +193,8 @@ void setGenderedAddress(bool on, double older_volume_scale = 1.0)
 {
   const std::string config = ::testing::TempDir() + "behavior_controller_titles.yaml";
   std::ofstream(config) << "gendered_address: " << (on ? "true" : "false") << "\n"
-                        << "older_volume_scale: " << older_volume_scale << "\n";
+                        << "older_volume_scale: " << older_volume_scale << "\n"
+                        << "tour_log_directory: \"\"\n";
   ASSERT_TRUE(ConfigManager::instance().loadFromFile(config));
 }
 
@@ -1160,6 +1164,268 @@ TEST_F(BtRosTest, BlackboardNodesSetAndCompareStrings) {
        </Sequence>)");
 
   EXPECT_EQ(tickUntilDone(tree), NodeStatus::SUCCESS);
+}
+
+//=============================================================================
+// Tour flow (section 1): the visitor's requests, drive lines, distances,
+// battery, time limits and the tour record
+//=============================================================================
+
+TEST(TourRequest, WhatTheVisitorAsksForBetweenStops) {
+  using behavior_controller::tourRequest;
+  EXPECT_EQ(tourRequest(""), "continue");
+  EXPECT_EQ(tourRequest("No thanks."), "continue");
+  EXPECT_EQ(tourRequest("let's move on"), "continue");
+  EXPECT_EQ(tourRequest("Next!"), "continue");
+  EXPECT_EQ(tourRequest("Stop, please."), "stop");
+  EXPECT_EQ(tourRequest("That's enough, thank you"), "stop");
+  EXPECT_EQ(tourRequest("Sorry, I have to go"), "stop");
+  EXPECT_EQ(tourRequest("don't stop"), "continue");
+  EXPECT_EQ(tourRequest("Skip the next one"), "skip");
+  EXPECT_EQ(tourRequest("Could you repeat that?"), "repeat");
+  EXPECT_EQ(tourRequest("Say that again"), "repeat");
+  EXPECT_EQ(tourRequest("Yes"), "yes");
+  EXPECT_EQ(tourRequest("yes I do"), "yes");
+  EXPECT_EQ(tourRequest("What is it made of?"), "question");
+  EXPECT_EQ(tourRequest("Is that enough?"), "question");
+  EXPECT_EQ(tourRequest("Who built this robot"), "question");
+  // Longer sentences go to conversation_manager, whatever words they hold.
+  EXPECT_EQ(tourRequest("where do I have to go next to see the robots"), "question");
+}
+
+TEST(DriveCommentary, OnTheWayOnceAfterAFewSeconds) {
+  behavior_controller::DriveCommentary commentary;
+  EXPECT_EQ(commentary.update(0.0, 10.0, 0, 0.0, 0.0, 0.0), "");
+  EXPECT_EQ(commentary.update(2.0, 9.0, 0, 1.0, 0.0, 0.0), "");
+  EXPECT_EQ(commentary.update(4.5, 7.0, 0, 3.0, 0.0, 0.0), "on_the_way");
+  EXPECT_EQ(commentary.update(20.0, 4.0, 0, 6.0, 0.0, 0.0), "");
+}
+
+TEST(DriveCommentary, NoLineOnAShortDrive) {
+  behavior_controller::DriveCommentary commentary;
+  commentary.update(0.0, 1.5, 0, 0.0, 0.0, 0.0);
+  EXPECT_EQ(commentary.update(5.0, 1.0, 0, 0.5, 0.0, 0.0), "");
+}
+
+TEST(DriveCommentary, RecoveryAndBlocked) {
+  behavior_controller::DriveCommentary commentary;
+  // A recovery already in the first feedback is announced.
+  EXPECT_EQ(commentary.update(0.0, 1.0, 1, 0.0, 0.0, 0.0), "recovery");
+  // Standing still: blocked after blockedAfter (6 s) of no progress, and
+  // only once minGap (10 s) has passed since the last line.
+  EXPECT_EQ(commentary.update(7.0, 1.0, 1, 0.0, 0.0, 0.0), "");
+  EXPECT_EQ(commentary.update(10.5, 1.0, 1, 0.0, 0.0, 0.0), "blocked");
+}
+
+TEST(DriveCommentary, TurningOnTheSpotIsNotBlocked) {
+  behavior_controller::DriveCommentary commentary;
+  // A short drive, so no "on the way" line either.
+  commentary.update(0.0, 1.5, 0, 0.0, 0.0, 0.0);
+  for (int second = 1; second <= 9; ++second) {
+    // 0.3 rad a second on the spot: no closer, but moving.
+    EXPECT_EQ(commentary.update(second, 1.5, 0, 0.0, 0.0, 0.3 * second), "")
+      << "at " << second << " s";
+  }
+}
+
+TEST(FaceDistance, DepthElseBoxWidth) {
+  auto msg = bt_test::faces({true, true});
+  msg.centroids[1].z = 0.0;
+  EXPECT_DOUBLE_EQ(behavior_controller::faceDistance(msg, 0, 525.0, 0.31), 1.5);
+  EXPECT_DOUBLE_EQ(behavior_controller::faceDistance(msg, 1, 525.0, 0.31), 525.0 * 0.31 / 80.0);
+  EXPECT_DOUBLE_EQ(behavior_controller::faceDistance(msg, 5, 525.0, 0.31), 0.0);
+}
+
+TEST(BatteryPercent, ReadFromNaoqiDriversDiagnostics) {
+  DiagnosticArray diagnostics;
+  EXPECT_FALSE(behavior_controller::batteryPercent(diagnostics));
+  diagnostic_msgs::msg::DiagnosticStatus other;
+  other.name = "naoqi_driver_joints:Status";
+  diagnostics.status.push_back(other);
+  diagnostic_msgs::msg::DiagnosticStatus battery;
+  battery.name = "naoqi_driver_battery:Status";
+  battery.hardware_id = "battery";
+  diagnostic_msgs::msg::KeyValue value;
+  value.key = "Percentage";
+  value.value = "37";
+  battery.values.push_back(value);
+  diagnostics.status.push_back(battery);
+  EXPECT_EQ(behavior_controller::batteryPercent(diagnostics), 37);
+}
+
+TEST(TourRecord, OneLinePerTourWithAHeader) {
+  behavior_controller::TourRecord record;
+  record.start = 1797880000.0;
+  record.duration = 412.4;
+  record.outcome = "stopped";
+  record.exhibitsShown = 2;
+  record.exhibitsSkipped = 1;
+  record.questions = 3;
+  const std::string line = behavior_controller::tourRecordLine(record);
+  EXPECT_NE(line.find(",412,stopped,2,1,0,3"), std::string::npos) << line;
+
+  const std::string dir = ::testing::TempDir() + "tour_record_test";
+  std::filesystem::remove_all(dir);
+  std::string error;
+  ASSERT_TRUE(behavior_controller::appendTourRecord(dir, record, error)) << error;
+  ASSERT_TRUE(behavior_controller::appendTourRecord(dir, record, error)) << error;
+  std::ifstream file(dir + "/tours.csv");
+  std::vector<std::string> lines;
+  for (std::string l; std::getline(file, l); ) {
+    lines.push_back(l);
+  }
+  ASSERT_EQ(lines.size(), 3u);
+  EXPECT_EQ(lines[0], behavior_controller::kTourRecordHeader);
+  EXPECT_EQ(lines[1], line);
+  EXPECT_EQ(lines[2], line);
+}
+
+// The tours' wait at a stop: only someone within max_distance counts; with
+// include_persons a person does too (someone looking at an exhibit shows no
+// face).
+TEST_F(BtRosTest, IsVisitorDiscoveredCountsOnlySomeoneCloseEnough) {
+  // Shared: the timer can outlive the test body.
+  auto distance = std::make_shared<std::atomic<double>>(3.0);
+  publishEvery<FaceDetection>(
+    "/face_detection/data", milliseconds(50), [distance]() {
+      auto msg = bt_test::faces({false});
+      msg.centroids[0].z = *distance;
+      return msg;
+    });
+  auto tree = treeFromText(R"(<IsVisitorDiscovered timeout="0.6" max_distance="1.5"/>)");
+  EXPECT_EQ(tickUntilDone(tree), NodeStatus::FAILURE);
+  *distance = 1.2;
+  EXPECT_EQ(tickUntilDone(tree), NodeStatus::SUCCESS);
+}
+
+TEST_F(BtRosTest, IsVisitorDiscoveredCanCountAPersonWithoutAFace) {
+  publishEvery<FaceDetection>(
+    "/face_detection/data", milliseconds(50), []() {return FaceDetection{};});
+  publishEvery<PersonDetection>(
+    "/person_detection/data", milliseconds(50), []() {
+      PersonDetection msg;
+      msg.person_label_id.push_back("1");
+      geometry_msgs::msg::Point centroid;
+      centroid.z = 2.0;
+      msg.centroids.push_back(centroid);
+      return msg;
+    });
+  auto faces_only = treeFromText(R"(<IsVisitorDiscovered timeout="0.6"/>)");
+  EXPECT_EQ(tickUntilDone(faces_only), NodeStatus::FAILURE);
+  auto with_persons =
+    treeFromText(R"(<IsVisitorDiscovered timeout="2.0" include_persons="true"/>)");
+  EXPECT_EQ(tickUntilDone(with_persons), NodeStatus::SUCCESS);
+}
+
+// Pepper's own camera gives no depth: a body tall in the image is close.
+TEST(PersonIsClose, ByDepthElseByBoxHeight) {
+  PersonDetection msg;
+  geometry_msgs::msg::Point centroid;
+  for (double z : {1.2, 2.5, 0.0, 0.0}) {
+    msg.person_label_id.push_back("p");
+    centroid.z = z;
+    msg.centroids.push_back(centroid);
+  }
+  msg.height = {100.0F, 470.0F, 400.0F, 300.0F};
+  using behavior_controller::personIsClose;
+  EXPECT_TRUE(personIsClose(msg, 0, 1.5, 480.0, 0.8));   // depth 1.2 m, small box
+  EXPECT_FALSE(personIsClose(msg, 1, 1.5, 480.0, 0.8));  // depth 2.5 m, tall box
+  EXPECT_TRUE(personIsClose(msg, 2, 1.5, 480.0, 0.8));   // no depth, 83% of the image
+  EXPECT_FALSE(personIsClose(msg, 3, 1.5, 480.0, 0.8));  // no depth, 63%
+  EXPECT_TRUE(personIsClose(msg, 3, 0.0, 480.0, 0.8));   // no distance limit
+}
+
+// A detector that stops publishing does not leave a visitor behind.
+TEST_F(BtRosTest, IsVisitorDiscoveredIgnoresAnOldDetection) {
+  auto tree = treeFromText(R"(<IsVisitorDiscovered timeout="0.5"/>)");
+  auto publisher = connectedPublisher<FaceDetection>("/face_detection/data");
+  publisher->publish(bt_test::faces({true}));
+  std::this_thread::sleep_for(milliseconds(1500));
+  EXPECT_EQ(tickUntilDone(tree), NodeStatus::FAILURE);
+}
+
+TEST_F(BtRosTest, IsBatteryOkFollowsNaoqiDriversDiagnostics) {
+  auto percent = std::make_shared<std::atomic<int>>(50);
+  publishEvery<DiagnosticArray>(
+    "/diagnostics", milliseconds(50), [percent]() {
+      DiagnosticArray msg;
+      diagnostic_msgs::msg::DiagnosticStatus battery;
+      battery.name = "naoqi_driver_battery:Status";
+      diagnostic_msgs::msg::KeyValue value;
+      value.key = "Percentage";
+      value.value = std::to_string(percent->load());
+      battery.values.push_back(value);
+      msg.status.push_back(battery);
+      return msg;
+    });
+  auto tree = treeFromText(R"(<IsBatteryOk min_percent="20"/>)");
+  // No report yet (or no driver): OK.
+  EXPECT_EQ(tree.tickOnce(), NodeStatus::SUCCESS);
+  *percent = 10;
+  EXPECT_TRUE(waitFor([&]() {return tree.tickOnce() == NodeStatus::FAILURE;}));
+  *percent = 21;
+  EXPECT_TRUE(waitFor([&]() {return tree.tickOnce() == NodeStatus::SUCCESS;}));
+}
+
+TEST_F(BtRosTest, IsTimeLeftUntilTheLimit) {
+  auto tree = treeFromText(
+    R"(<Sequence>
+         <StartTimer time="{start}"/>
+         <IsTimeLeft since="{start}" limit="0"/>
+         <IsTimeLeft since="{start}" limit="60"/>
+         <Sleep msec="50"/>
+         <Inverter><IsTimeLeft since="{start}" limit="0.01"/></Inverter>
+       </Sequence>)");
+  EXPECT_EQ(tickUntilDone(tree), NodeStatus::SUCCESS);
+}
+
+TEST_F(BtRosTest, IsListWithExhibitCanAskForMoreThanOne) {
+  auto tree = treeFromText(
+    R"(<Sequence>
+         <RetrieveListOfExhibits exhibit_list="{exhibit_queue}"/>
+         <IsListWithExhibit min_count="2"/>
+         <Inverter><IsListWithExhibit min_count="1000"/></Inverter>
+       </Sequence>)");
+  EXPECT_EQ(tickUntilDone(tree), NodeStatus::SUCCESS);
+}
+
+TEST_F(BtRosTest, ClassifyTourRequestWritesTheRequest) {
+  auto tree = treeFromText(
+    R"(<ClassifyTourRequest utterance="skip it" request="{request}"/>)");
+  ASSERT_EQ(tickUntilDone(tree), NodeStatus::SUCCESS);
+  EXPECT_EQ(tree.rootBlackboard()->get<std::string>("request"), "skip");
+}
+
+// Pepper turns round to look for a visitor who has gone (FindVisitor).
+TEST_F(TurnToTest, TurnsAroundByTurnDeg) {
+  auto tree = turnTree(R"(turn_deg="180")");
+  ASSERT_EQ(tickUntilDone(tree), NodeStatus::SUCCESS);
+  const auto goals = server_->goals();
+  ASSERT_EQ(goals.size(), 1u);
+  EXPECT_NEAR(goals[0].target_yaw, M_PI, 1e-4);
+}
+
+// Nav2 starts a recovery: Pepper says recovery_speech, and the drive goes on
+// without waiting for it.
+TEST_F(BtRosTest, NavigateSaysALineWhenNav2StartsARecovery) {
+  auto tts = serveAction<TTS>(
+    "/text_to_speech", [](const TTS::Goal &) {return withMessage<TTS>(true, "spoken");});
+  serveAction<NavigateToPose>(
+    "/navigate_to_pose", [](const NavigateToPose::Goal &) {
+      Reply<NavigateToPose> reply;
+      NavigateToPose::Feedback feedback;
+      feedback.number_of_recoveries = 1;
+      feedback.distance_remaining = 3.0f;
+      reply.feedback = feedback;
+      reply.delay = milliseconds(800);
+      return reply;
+    });
+  auto tree = treeFromText(
+    R"(<Navigate goal_x="1.0" goal_y="0.0" recovery_speech="Excuse me, I need to find my way."
+                 drive_speech="Please stay close to me."/>)");
+  ASSERT_EQ(tickUntilDone(tree), NodeStatus::SUCCESS);
+  ASSERT_TRUE(waitFor([&]() {return tts->goals().size() == 1u;}));
+  EXPECT_EQ(tts->goals()[0].text, "Excuse me, I need to find my way.");
 }
 
 int main(int argc, char ** argv)

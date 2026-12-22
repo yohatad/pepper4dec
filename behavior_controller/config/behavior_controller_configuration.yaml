@@ -55,6 +55,28 @@ behavior_controller:
     older_volume_scale: 1.0
 
     # =========================================================================
+    # Tour Flow (dec_Tour, lab_tour)
+    # =========================================================================
+    # Greet only someone who makes eye contact within greet_distance (m).
+    greet_distance: 2.0
+    # At each stop, speak once someone is within follow_distance (m). Wait up
+    # to visitor_wait seconds, ask "Shall I wait for you?", wait again, and
+    # end the tour if nobody comes.
+    follow_distance: 1.5
+    visitor_wait: 10.0
+    # No new stop once a tour has taken tour_time_limit seconds, no more
+    # questions once a stop has taken stop_time_limit seconds (0: no limit).
+    tour_time_limit: 1200.0
+    stop_time_limit: 300.0
+    # Engage no visitor while the battery is below this charge, in percent
+    # (naoqi_driver's /diagnostics; 0: no check).
+    min_battery_percent: 20
+    # One line per tour (start, length, outcome, stops shown, skipped and
+    # not reached, questions; nothing about the visitor) in tours.csv here.
+    # "" turns the record off.
+    tour_log_directory: "~/.ros/tours"
+
+    # =========================================================================
     # Knowledge Base Settings
     # =========================================================================
     # Filenames are resolved relative to the package's data/ directory.

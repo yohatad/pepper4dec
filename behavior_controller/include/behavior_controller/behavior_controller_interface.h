@@ -64,6 +64,8 @@
 // Messages
 #include "dec_interfaces/msg/age_gender.hpp"
 #include "dec_interfaces/msg/face_detection.hpp"
+#include "dec_interfaces/msg/person_detection.hpp"
+#include <diagnostic_msgs/msg/diagnostic_array.hpp>
 // naoqi_bridge_msgs actions
 #include "naoqi_bridge_msgs/action/speech_with_feedback.hpp"
 // Actions
@@ -150,6 +152,29 @@ struct VisitorAdaptation
 };
 
 /**
+ * @brief How the tours treat their visitor (configuration file or ROS
+ *        parameters). createRootBlackboard() puts the values on the tours'
+ *        blackboard; RecordTour reads tourLogDirectory.
+ */
+struct TourFlow
+{
+  /// Greet only a visitor who makes eye contact within this distance (m).
+  double greetDistance = 2.0;
+  /// At each stop, speak once someone is within this distance (m).
+  double followDistance = 1.5;
+  /// Seconds to wait at a stop for the visitor, before asking and again after.
+  double visitorWait = 10.0;
+  /// Seconds a tour may take: no new stop after that (0: no limit).
+  double tourTimeLimit = 1200.0;
+  /// Seconds a stop may take: no more questions after that (0: no limit).
+  double stopTimeLimit = 300.0;
+  /// Engage no visitor below this battery charge, in percent (0: no check).
+  int minBatteryPercent = 20;
+  /// tours.csv, one line per tour, goes here; "" turns the record off.
+  std::string tourLogDirectory = "~/.ros/tours";
+};
+
+/**
  * @class ConfigManager
  * @brief Configuration Manager
  */
@@ -175,6 +200,8 @@ public:
   double getVisitorCooldown() const;
   /// Age and gender adaptation of Pepper's speech.
   const VisitorAdaptation & getVisitorAdaptation() const {return visitorAdaptation;}
+  /// Distances, waits, limits and the tour record.
+  const TourFlow & getTourFlow() const {return tourFlow;}
 
 private:
   ConfigManager() = default;
@@ -184,6 +211,7 @@ private:
   std::string environmentKnowledgeBasePath = "labEnvironmentKnowledgeBase.yaml";
   double visitorCooldown = 15.0;
   VisitorAdaptation visitorAdaptation;
+  TourFlow tourFlow;
 
   // Non-copyable
   ConfigManager(const ConfigManager &) = delete;
@@ -353,9 +381,56 @@ public:
   BT::NodeStatus onFailure(BT::ActionNodeErrorCode error) override;
 };
 
+namespace behavior_controller
+{
+/**
+ * @brief Which line Pepper says during a drive, from Nav2's feedback.
+ *
+ * update() takes each feedback and returns the line to say now, or "":
+ * "recovery" when Nav2 has started another recovery; "blocked" when Pepper
+ * has neither come closer to the goal nor moved for blockedAfter seconds;
+ * "on_the_way" once per drive, onTheWayAfter seconds in, with at least
+ * onTheWayMinDistance still to go. Lines are at least minGap seconds apart.
+ * Turning on the spot counts as moving, so the turn at the start of a drive
+ * is not taken for being blocked.
+ */
+class DriveCommentary
+{
+public:
+  double onTheWayAfter = 4.0;
+  double onTheWayMinDistance = 2.0;
+  double blockedAfter = 6.0;
+  double minGap = 10.0;
+
+  /// A new drive: forget the last one.
+  void reset() {started_ = false;}
+
+  /// @p time in seconds, @p distance the path still to go (m, 0 when Nav2
+  /// has no path yet), @p recoveries Nav2's count so far, the robot's pose.
+  std::string update(
+    double time, double distance, int recoveries, double x, double y, double yaw);
+
+private:
+  bool started_ = false;
+  bool saidOnTheWay_ = false;
+  double start_ = 0.0;
+  double lastProgress_ = 0.0;
+  double lastSaid_ = 0.0;
+  double bestDistance_ = 0.0;
+  int recoveries_ = 0;
+  double x_ = 0.0;
+  double y_ = 0.0;
+  double yaw_ = 0.0;
+};
+}  // namespace behavior_controller
+
 /**
  * @class Navigate
  * @brief Wraps nav2_msgs::action::NavigateToPose  →  Nav2 /navigate_to_pose server
+ *
+ * With drive_speech, recovery_speech and blocked_speech set, Pepper says
+ * them while it drives (DriveCommentary), through /text_to_speech, without
+ * waiting for them: the drive goes on.
  */
 class Navigate
   : public BT::RosActionNode<nav2_msgs::action::NavigateToPose>
@@ -372,6 +447,14 @@ public:
   BT::NodeStatus onFeedback(const std::shared_ptr<const Feedback> feedback) override;
   BT::NodeStatus onResultReceived(const WrappedResult & result) override;
   BT::NodeStatus onFailure(BT::ActionNodeErrorCode error) override;
+
+private:
+  /// Sends @p text to /text_to_speech and does not wait for it.
+  void say(const std::string & text);
+
+  behavior_controller::DriveCommentary commentary_;
+  std::chrono::steady_clock::time_point driveStart_;
+  rclcpp_action::Client<dec_interfaces::action::TTS>::SharedPtr ttsClient_;
 };
 
 /**
@@ -390,6 +473,8 @@ double turnNeeded(double heading, double bearing, double within);
  * at most "within_deg" to one side. The turn starts from where Pepper stands
  * now (TF map -> base_footprint), so a turn cut short does not add up with the
  * next one. SUCCESS at once, without a goal, when no turn is needed.
+ * "turn_deg" turns by that much from the current heading instead (positive:
+ * counter-clockwise; 180: turn around).
  */
 class TurnTo
   : public BT::RosActionNode<nav2_msgs::action::Spin>
@@ -655,6 +740,11 @@ private:
  * @brief Blocks (RUNNING) until at least one face appears on /face_detection/data.
  *
  * Returns FAILURE when the "timeout" port (seconds) expires without a face.
+ * With "max_distance", only a face that close counts (its depth, else the
+ * size of its box). With "include_persons", a person on
+ * /person_detection/data counts too (only with a known depth when
+ * max_distance is set): someone looking at an exhibit shows no face.
+ * A detection older than a second counts as nobody.
  */
 class IsVisitorDiscovered : public BT::StatefulActionNode
 {
@@ -670,9 +760,16 @@ public:
   void onHalted() override;
 
 private:
+  /// Whether the latest detections show someone, by the ports.
+  bool someoneThere();
+
   std::shared_ptr<rclcpp::Node> node_;
   rclcpp::Subscription<dec_interfaces::msg::FaceDetection>::SharedPtr sub_;
+  rclcpp::Subscription<dec_interfaces::msg::PersonDetection>::SharedPtr personSub_;
   dec_interfaces::msg::FaceDetection::SharedPtr latestMsg_;
+  dec_interfaces::msg::PersonDetection::SharedPtr latestPersons_;
+  std::chrono::steady_clock::time_point faceTime_;
+  std::chrono::steady_clock::time_point personTime_;
   rclcpp::Time deadline_;
   std::mutex mutex_;
 };
@@ -809,7 +906,7 @@ public:
  *        otherwise.
  *
  * Reads the queue via the "exhibit_list" input port (default key:
- * exhibit_queue).
+ * exhibit_queue). "min_count": SUCCESS only with at least that many.
  */
 class IsListWithExhibit : public BT::SyncActionNode
 {
@@ -964,7 +1061,161 @@ std::string fillTitle(const std::string & text, const std::string & title);
 std::string phraseForAgeGroup(
   const std::unordered_map<std::string, std::string> & phrases, const std::string & phraseId,
   const std::string & ageGroup);
+
+/**
+ * @brief What the visitor asks for between two stops, from their words:
+ * "stop" (end the tour), "skip" (the next stop), "repeat" (the description),
+ * "continue" (no, go on, or nothing heard), "yes" (a bare yes: they have a
+ * question) or "question" (anything else, for conversation_manager).
+ */
+std::string tourRequest(const std::string & utterance);
+
+/// Distance (m) of face @p i: its depth, else focal * real width / box width;
+/// 0 when neither is known.
+double faceDistance(
+  const dec_interfaces::msg::FaceDetection & faces, size_t i, double focalLengthPx,
+  double faceWidthM);
+
+/// Whether person @p i is within @p maxDistance (m; 0 = no limit). With a
+/// depth it is measured; without one (Pepper's own camera) its box must be at
+/// least @p closeHeight of @p imageHeightPx tall: close up a body fills the
+/// image height, so this stands in for the distance. On RealSense recordings
+/// (same image height, 43 deg vs Pepper's 44 deg) a box 75% of the height was
+/// within 1.5 m in 92% of frames and beyond 1.5 m in 4%; 0.73 is that scaled
+/// to Pepper's front camera.
+bool personIsClose(
+  const dec_interfaces::msg::PersonDetection & persons, size_t i, double maxDistance,
+  double imageHeightPx, double closeHeight);
+
+/// Battery charge in percent from naoqi_driver's /diagnostics, if it is there.
+std::optional<int> batteryPercent(const diagnostic_msgs::msg::DiagnosticArray & diagnostics);
+
+/// One tour, as RecordTour writes it.
+struct TourRecord
+{
+  double start = 0.0;       ///< seconds since the epoch
+  double duration = 0.0;    ///< seconds
+  /// The tours' {tour_end}: "declined", "failed", "visitor_left", "stopped",
+  /// "time_up", or "completed".
+  std::string outcome;
+  int exhibitsShown = 0;
+  int exhibitsSkipped = 0;  ///< skipped at the visitor's request
+  int exhibitsFailed = 0;   ///< not reached
+  int questions = 0;
+};
+
+/// tours.csv's header line, without its newline.
+extern const char kTourRecordHeader[];
+
+/// @p record as a tours.csv line, without its newline.
+std::string tourRecordLine(const TourRecord & record);
+
+/// Appends @p record to @p directory/tours.csv ("~" is the home directory),
+/// with the header when the file is new. False with @p error on failure.
+bool appendTourRecord(
+  const std::string & directory, const TourRecord & record, std::string & error);
 }  // namespace behavior_controller
+
+/**
+ * @class IsRobotNear
+ * @brief SUCCESS when Pepper stands within "within" metres of (x, y) on the
+ *        map (TF map -> base_footprint); FAILURE otherwise or when unknown.
+ */
+class IsRobotNear : public BT::SyncActionNode
+{
+public:
+  IsRobotNear(
+    const std::string & name, const BT::NodeConfig & config,
+    std::shared_ptr<tf2_ros::Buffer> tf_buffer)
+  : BT::SyncActionNode(name, config), tf_buffer_(std::move(tf_buffer)) {}
+
+  static BT::PortsList providedPorts();
+  BT::NodeStatus tick() override;
+
+private:
+  std::shared_ptr<tf2_ros::Buffer> tf_buffer_;
+};
+
+/**
+ * @class ClassifyTourRequest
+ * @brief Sets "request" to tourRequest() of "utterance". Always SUCCESS.
+ */
+class ClassifyTourRequest : public BT::SyncActionNode
+{
+public:
+  ClassifyTourRequest(const std::string & name, const BT::NodeConfig & config)
+  : BT::SyncActionNode(name, config) {}
+
+  static BT::PortsList providedPorts();
+  BT::NodeStatus tick() override;
+};
+
+/**
+ * @class StartTimer
+ * @brief Writes the time now (seconds since the epoch) to "time". SUCCESS.
+ */
+class StartTimer : public BT::SyncActionNode
+{
+public:
+  StartTimer(const std::string & name, const BT::NodeConfig & config)
+  : BT::SyncActionNode(name, config) {}
+
+  static BT::PortsList providedPorts();
+  BT::NodeStatus tick() override;
+};
+
+/**
+ * @class IsTimeLeft
+ * @brief SUCCESS while less than "limit" seconds have passed since "since"
+ *        (a StartTimer time); always with a limit of 0.
+ */
+class IsTimeLeft : public BT::SyncActionNode
+{
+public:
+  IsTimeLeft(const std::string & name, const BT::NodeConfig & config)
+  : BT::SyncActionNode(name, config) {}
+
+  static BT::PortsList providedPorts();
+  BT::NodeStatus tick() override;
+};
+
+/**
+ * @class IsBatteryOk
+ * @brief FAILURE when naoqi_driver's /diagnostics report a charge below
+ *        "min_percent"; SUCCESS otherwise, also with no report in the last
+ *        10 s (no driver: the simulation) or min_percent 0.
+ */
+class IsBatteryOk : public BT::SyncActionNode
+{
+public:
+  IsBatteryOk(
+    const std::string & name, const BT::NodeConfig & config, std::shared_ptr<rclcpp::Node> node);
+
+  static BT::PortsList providedPorts();
+  BT::NodeStatus tick() override;
+
+private:
+  rclcpp::Subscription<diagnostic_msgs::msg::DiagnosticArray>::SharedPtr sub_;
+  std::optional<int> percent_;
+  std::chrono::steady_clock::time_point received_;
+  std::mutex mutex_;
+};
+
+/**
+ * @class RecordTour
+ * @brief Appends the tour that ends now to tours.csv (TourFlow's
+ *        tourLogDirectory): its start, length, outcome and counts, from the
+ *        blackboard. Numbers only, nothing about the visitor. Always SUCCESS.
+ */
+class RecordTour : public BT::SyncActionNode
+{
+public:
+  RecordTour(const std::string & name, const BT::NodeConfig & config)
+  : BT::SyncActionNode(name, config) {}
+
+  static BT::PortsList providedPorts();
+  BT::NodeStatus tick() override;
+};
 
 /**
  * @class IsVisitorResponseYes

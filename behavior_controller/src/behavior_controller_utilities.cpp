@@ -61,6 +61,15 @@ bool ConfigManager::loadFromFile(const std::string & configPath)
     visitorAdaptation.olderMinAge = config["older_min_age"].as<double>(defaults.olderMinAge);
     visitorAdaptation.olderVolumeScale =
       config["older_volume_scale"].as<double>(defaults.olderVolumeScale);
+    const TourFlow flow;
+    tourFlow.greetDistance = config["greet_distance"].as<double>(flow.greetDistance);
+    tourFlow.followDistance = config["follow_distance"].as<double>(flow.followDistance);
+    tourFlow.visitorWait = config["visitor_wait"].as<double>(flow.visitorWait);
+    tourFlow.tourTimeLimit = config["tour_time_limit"].as<double>(flow.tourTimeLimit);
+    tourFlow.stopTimeLimit = config["stop_time_limit"].as<double>(flow.stopTimeLimit);
+    tourFlow.minBatteryPercent = config["min_battery_percent"].as<int>(flow.minBatteryPercent);
+    tourFlow.tourLogDirectory =
+      config["tour_log_directory"].as<std::string>(flow.tourLogDirectory);
 
     if (verbose) {
       RCLCPP_INFO(
@@ -90,6 +99,14 @@ void ConfigManager::loadFromParameters(rclcpp_lifecycle::LifecycleNode & node)
   visitorAdaptation.childMaxAge = node.get_parameter("child_max_age").as_double();
   visitorAdaptation.olderMinAge = node.get_parameter("older_min_age").as_double();
   visitorAdaptation.olderVolumeScale = node.get_parameter("older_volume_scale").as_double();
+  tourFlow.greetDistance = node.get_parameter("greet_distance").as_double();
+  tourFlow.followDistance = node.get_parameter("follow_distance").as_double();
+  tourFlow.visitorWait = node.get_parameter("visitor_wait").as_double();
+  tourFlow.tourTimeLimit = node.get_parameter("tour_time_limit").as_double();
+  tourFlow.stopTimeLimit = node.get_parameter("stop_time_limit").as_double();
+  tourFlow.minBatteryPercent =
+    static_cast<int>(node.get_parameter("min_battery_percent").as_int());
+  tourFlow.tourLogDirectory = node.get_parameter("tour_log_directory").as_string();
 }
 
 std::string ConfigManager::getScenarioSpecification()           const

@@ -17,6 +17,8 @@
  * within the DEC project.
  */
 
+#include <ctime>
+#include <filesystem>
 #include <limits>
 
 #include "behavior_controller/behavior_controller_interface.h"
@@ -328,6 +330,12 @@ BT::PortsList Navigate::providedPorts()
     BT::InputPort<std::string>("frame_id", "map", "Coordinate frame for the goal pose"),
     BT::OutputPort<float>("distance_remaining", "Feedback: metres remaining to goal"),
     BT::OutputPort<int>("recoveries", "Feedback: number of recovery attempts"),
+    BT::InputPort<std::string>(
+      "drive_speech", "", "Said once a few seconds into a longer drive (empty: nothing)"),
+    BT::InputPort<std::string>(
+      "recovery_speech", "", "Said when Nav2 starts a recovery (empty: nothing)"),
+    BT::InputPort<std::string>(
+      "blocked_speech", "", "Said when Pepper has not moved for a while (empty: nothing)"),
   };
 }
 
@@ -364,6 +372,20 @@ bool Navigate::setGoal(Goal & goal)
   // Empty string → Nav2 uses its default navigation BT
   goal.behavior_tree = "";
 
+  // A new drive for the lines said on the way. The speech client is made
+  // now, so it has found text_to_speech by the time the first line is due.
+  commentary_.reset();
+  driveStart_ = std::chrono::steady_clock::now();
+  const bool talks = !getInput<std::string>("drive_speech").value_or("").empty() ||
+    !getInput<std::string>("recovery_speech").value_or("").empty() ||
+    !getInput<std::string>("blocked_speech").value_or("").empty();
+  if (talks && !ttsClient_) {
+    if (auto node = node_.lock()) {
+      ttsClient_ = rclcpp_action::create_client<dec_interfaces::action::TTS>(
+        node, "/text_to_speech");
+    }
+  }
+
   if (ConfigManager::instance().isVerbose()) {
     RCLCPP_INFO(
       rclcpp::get_logger("behavior_controller"),
@@ -377,6 +399,21 @@ BT::NodeStatus Navigate::onFeedback(const std::shared_ptr<const Feedback> feedba
 {
   setOutput("distance_remaining", feedback->distance_remaining);
   setOutput("recoveries", static_cast<int>(feedback->number_of_recoveries));
+
+  const auto & pose = feedback->current_pose.pose;
+  const auto & q = pose.orientation;
+  const std::string line = commentary_.update(
+    std::chrono::duration<double>(std::chrono::steady_clock::now() - driveStart_).count(),
+    feedback->distance_remaining, feedback->number_of_recoveries, pose.position.x,
+    pose.position.y,
+    std::atan2(2.0 * (q.w * q.z + q.x * q.y), 1.0 - 2.0 * (q.y * q.y + q.z * q.z)));
+  if (line == "on_the_way") {
+    say(getInput<std::string>("drive_speech").value_or(""));
+  } else if (line == "recovery") {
+    say(getInput<std::string>("recovery_speech").value_or(""));
+  } else if (line == "blocked") {
+    say(getInput<std::string>("blocked_speech").value_or(""));
+  }
 
   if (ConfigManager::instance().isVerbose()) {
     RCLCPP_INFO(
@@ -413,6 +450,97 @@ BT::NodeStatus Navigate::onFailure(BT::ActionNodeErrorCode error)
   return BT::NodeStatus::FAILURE;
 }
 
+void Navigate::say(const std::string & text)
+{
+  if (text.empty() || !ttsClient_) {
+    return;
+  }
+  // Found by now at drive start, but not when a line is due at once.
+  if (!ttsClient_->action_server_is_ready() &&
+    !ttsClient_->wait_for_action_server(std::chrono::milliseconds(200)))
+  {
+    RCLCPP_WARN(
+      rclcpp::get_logger("behavior_controller"),
+      "[Navigate] text_to_speech is not there: not saying \"%s\"", text.c_str());
+    return;
+  }
+  // As the TTS node says it: the visitor's title and volume (GetVisitorProfile).
+  std::string title;
+  double volume = 1.0;
+  try {
+    config().blackboard->get("visitor_title", title);
+    config().blackboard->get("visitor_volume_scale", volume);
+  } catch (const std::exception &) {
+    // Not set, or not of that type: neutral, the configured volume.
+  }
+  dec_interfaces::action::TTS::Goal goal;
+  goal.text = behavior_controller::fillTitle(text, title);
+  goal.volume_scale = static_cast<float>(volume);
+  RCLCPP_INFO(
+    rclcpp::get_logger("behavior_controller"), "[Navigate] Saying \"%s\" on the way",
+    goal.text.c_str());
+  ttsClient_->async_send_goal(goal);
+}
+
+namespace behavior_controller
+{
+std::string DriveCommentary::update(
+  double time, double distance, int recoveries, double x, double y, double yaw)
+{
+  if (!started_) {
+    started_ = true;
+    saidOnTheWay_ = false;
+    start_ = time;
+    lastProgress_ = time;
+    lastSaid_ = time - minGap;
+    bestDistance_ = distance;
+    recoveries_ = 0;   // a drive starts without recoveries
+    x_ = x;
+    y_ = y;
+    yaw_ = yaw;
+  }
+  // Coming 15 cm closer, or moving 10 cm or 10 degrees, is progress.
+  constexpr double kCloser = 0.15;
+  constexpr double kMoved = 0.10;
+  constexpr double kTurned = 10.0 * M_PI / 180.0;
+  const bool quiet = time - lastSaid_ >= minGap;
+
+  if (recoveries > recoveries_) {
+    recoveries_ = recoveries;
+    lastProgress_ = time;   // the recovery is Nav2 at work, not Pepper stuck
+    if (quiet) {
+      lastSaid_ = time;
+      return "recovery";
+    }
+  }
+  if (distance > 0.0 && (bestDistance_ <= 0.0 || distance < bestDistance_ - kCloser)) {
+    bestDistance_ = distance;
+    lastProgress_ = time;
+  }
+  if (std::hypot(x - x_, y - y_) >= kMoved ||
+    std::abs(std::remainder(yaw - yaw_, 2.0 * M_PI)) >= kTurned)
+  {
+    x_ = x;
+    y_ = y;
+    yaw_ = yaw;
+    lastProgress_ = time;
+  }
+  if (time - lastProgress_ >= blockedAfter && quiet) {
+    lastProgress_ = time;
+    lastSaid_ = time;
+    return "blocked";
+  }
+  if (!saidOnTheWay_ && time - start_ >= onTheWayAfter && distance >= onTheWayMinDistance &&
+    quiet)
+  {
+    saidOnTheWay_ = true;
+    lastSaid_ = time;
+    return "on_the_way";
+  }
+  return "";
+}
+}  // namespace behavior_controller
+
 //=============================================================================
 // TurnTo
 // Action: nav2_msgs::action::Spin
@@ -447,6 +575,8 @@ BT::PortsList TurnTo::providedPorts()
     BT::InputPort<double>(
       "within_deg", 0.0,
       "Stop turning once the direction is this far to the side of Pepper's heading (degrees)"),
+    BT::InputPort<double>(
+      "turn_deg", "Turn by this much instead, counter-clockwise positive (degrees)"),
   };
 }
 
@@ -455,11 +585,31 @@ bool TurnTo::setGoal(Goal & goal)
   const auto logger = rclcpp::get_logger("behavior_controller");
   no_turn_needed_ = false;
 
+  if (const auto by = getInput<double>("turn_deg")) {
+    // 180 stays 180 (std::remainder would give -180: the same turn).
+    double turn = std::fmod(by.value(), 360.0);
+    if (turn > 180.0) {
+      turn -= 360.0;
+    } else if (turn < -180.0) {
+      turn += 360.0;
+    }
+    turn *= M_PI / 180.0;
+    if (std::abs(turn) < 3.0 * M_PI / 180.0) {
+      no_turn_needed_ = true;
+      return false;
+    }
+    goal.target_yaw = static_cast<float>(turn);
+    goal.time_allowance = rclcpp::Duration::from_seconds(5.0 + std::abs(turn) / 0.075);
+    RCLCPP_INFO(logger, "[TurnTo] Turning %+.0f deg", turn * 180.0 / M_PI);
+    return true;
+  }
+
   const auto heading = getInput<double>("heading");
   const auto target_x = getInput<double>("target_x");
   const auto target_y = getInput<double>("target_y");
   if (!heading && !(target_x && target_y)) {
-    RCLCPP_ERROR(logger, "[TurnTo] Missing input port(s): heading, or target_x and target_y");
+    RCLCPP_ERROR(
+      logger, "[TurnTo] Missing input port(s): heading, target_x and target_y, or turn_deg");
     return false;
   }
 
@@ -1174,11 +1324,19 @@ void ListenForSpeech::onHalted()
 
 //=============================================================================
 // IsVisitorDiscovered
-// Topic: /face_detection/data  (dec_interfaces::msg::FaceDetection)
+// Topics: /face_detection/data      (dec_interfaces::msg::FaceDetection)
+//         /person_detection/data    (dec_interfaces::msg::PersonDetection)
 //
-// Blocks (RUNNING) until at least one face appears. Returns FAILURE if the
-// "timeout" port (seconds) expires before any face is detected.
+// Blocks (RUNNING) until someone is there: a face, within max_distance when
+// that is set, or with include_persons also a person. FAILURE when the
+// "timeout" port (seconds) expires first.
 //=============================================================================
+
+namespace
+{
+// A detection older than this shows nobody: its detector has stopped.
+constexpr std::chrono::seconds kDetectionMaxAge{1};
+}  // namespace
 
 IsVisitorDiscovered::IsVisitorDiscovered(
   const std::string & name,
@@ -1191,6 +1349,14 @@ IsVisitorDiscovered::IsVisitorDiscovered(
     [this](const dec_interfaces::msg::FaceDetection::SharedPtr msg) {
       std::lock_guard<std::mutex> lock(mutex_);
       latestMsg_ = msg;
+      faceTime_ = std::chrono::steady_clock::now();
+    });
+  personSub_ = node_->create_subscription<dec_interfaces::msg::PersonDetection>(
+    "/person_detection/data", 10,
+    [this](const dec_interfaces::msg::PersonDetection::SharedPtr msg) {
+      std::lock_guard<std::mutex> lock(mutex_);
+      latestPersons_ = msg;
+      personTime_ = std::chrono::steady_clock::now();
     });
 }
 
@@ -1198,6 +1364,25 @@ BT::PortsList IsVisitorDiscovered::providedPorts()
 {
   return {
     BT::InputPort<double>("timeout", 30.0, "Discovery timeout in seconds"),
+    BT::InputPort<double>(
+      "max_distance", 0.0,
+      "Only someone this close counts (m); 0 = no limit. A face without depth is "
+      "measured by its box width"),
+    BT::InputPort<bool>(
+      "include_persons", false,
+      "A person from person_detection counts too (with max_distance: by depth, else by box "
+      "height)"),
+    BT::InputPort<double>(
+      "focal_length_px", 525.0, "Camera focal length in pixels, for the size estimate"),
+    BT::InputPort<double>(
+      "face_width_m", 0.31,
+      "Face box width at focal_length_px (calibrated on Pepper: 82 px at 2 m)"),
+    BT::InputPort<double>(
+      "image_height_px", 480.0, "Height of person_detection's images (Pepper's front camera)"),
+    BT::InputPort<double>(
+      "close_body_height", 0.73,
+      "With max_distance, a person without depth counts when its box is this share of the "
+      "image height (0.73: about 1.5 m on Pepper's front camera)"),
   };
 }
 
@@ -1209,37 +1394,60 @@ BT::NodeStatus IsVisitorDiscovered::onStart()
   if (ConfigManager::instance().isVerbose()) {
     RCLCPP_INFO(
       rclcpp::get_logger("behavior_controller"),
-      "[IsVisitorDiscovered] Started – timeout=%.1fs", timeout);
+      "[IsVisitorDiscovered] Started – timeout=%.1fs, max_distance=%.1fm", timeout,
+      getInput<double>("max_distance").value_or(0.0));
   }
   return onRunning();
 }
 
+bool IsVisitorDiscovered::someoneThere()
+{
+  const double maxDistance = getInput<double>("max_distance").value_or(0.0);
+  const bool persons = getInput<bool>("include_persons").value_or(false);
+  const double focal = getInput<double>("focal_length_px").value_or(525.0);
+  const double faceWidth = getInput<double>("face_width_m").value_or(0.31);
+  const double imageHeight = getInput<double>("image_height_px").value_or(480.0);
+  const double closeHeight = getInput<double>("close_body_height").value_or(0.73);
+  auto close = [maxDistance](double distance) {
+      return maxDistance <= 0.0 || (distance > 0.0 && distance <= maxDistance);
+    };
+
+  std::lock_guard<std::mutex> lock(mutex_);
+  const auto now = std::chrono::steady_clock::now();
+  if (latestMsg_ && now - faceTime_ <= kDetectionMaxAge) {
+    for (size_t i = 0; i < latestMsg_->face_label_id.size(); ++i) {
+      if (close(behavior_controller::faceDistance(*latestMsg_, i, focal, faceWidth))) {
+        return true;
+      }
+    }
+  }
+  if (persons && latestPersons_ && now - personTime_ <= kDetectionMaxAge) {
+    for (size_t i = 0; i < latestPersons_->person_label_id.size(); ++i) {
+      if (behavior_controller::personIsClose(
+          *latestPersons_, i, maxDistance, imageHeight, closeHeight))
+      {
+        return true;
+      }
+    }
+  }
+  return false;
+}
+
 BT::NodeStatus IsVisitorDiscovered::onRunning()
 {
+  if (someoneThere()) {
+    if (ConfigManager::instance().isVerbose()) {
+      RCLCPP_INFO(rclcpp::get_logger("behavior_controller"), "[IsVisitorDiscovered] SUCCESS");
+    }
+    return BT::NodeStatus::SUCCESS;
+  }
   if (node_->now() > deadline_) {
     RCLCPP_WARN(
       rclcpp::get_logger("behavior_controller"),
       "[IsVisitorDiscovered] Timeout – no visitor detected");
     return BT::NodeStatus::FAILURE;
   }
-
-  dec_interfaces::msg::FaceDetection::SharedPtr msg;
-  {
-    std::lock_guard<std::mutex> lock(mutex_);
-    msg = latestMsg_;
-  }
-
-  if (!msg || msg->face_label_id.empty()) {
-    return BT::NodeStatus::RUNNING;
-  }
-
-  if (ConfigManager::instance().isVerbose()) {
-    RCLCPP_INFO(
-      rclcpp::get_logger("behavior_controller"),
-      "[IsVisitorDiscovered] SUCCESS – %zu face(s) detected",
-      msg->face_label_id.size());
-  }
-  return BT::NodeStatus::SUCCESS;
+  return BT::NodeStatus::RUNNING;
 }
 
 void IsVisitorDiscovered::onHalted()
@@ -1250,6 +1458,35 @@ void IsVisitorDiscovered::onHalted()
       "[IsVisitorDiscovered] Halted");
   }
 }
+
+namespace behavior_controller
+{
+bool personIsClose(
+  const dec_interfaces::msg::PersonDetection & persons, size_t i, double maxDistance,
+  double imageHeightPx, double closeHeight)
+{
+  if (maxDistance <= 0.0) {
+    return true;
+  }
+  const double depth = i < persons.centroids.size() ? persons.centroids[i].z : 0.0;
+  if (depth > 0.0) {
+    return depth <= maxDistance;
+  }
+  const double height = i < persons.height.size() ? persons.height[i] : 0.0;
+  return imageHeightPx > 0.0 && height >= closeHeight * imageHeightPx;
+}
+
+double faceDistance(
+  const dec_interfaces::msg::FaceDetection & faces, size_t i, double focalLengthPx,
+  double faceWidthM)
+{
+  double distance = i < faces.centroids.size() ? faces.centroids[i].z : 0.0;
+  if (distance <= 0.0 && i < faces.width.size() && faces.width[i] > 0.0f) {
+    distance = focalLengthPx * faceWidthM / faces.width[i];
+  }
+  return std::max(0.0, distance);
+}
+}  // namespace behavior_controller
 
 //=============================================================================
 // IsMutualGazeDiscovered
@@ -1333,15 +1570,11 @@ BT::NodeStatus IsMutualGazeDiscovered::onRunning()
     if (!msg->mutual_gaze[i]) {
       continue;
     }
-    if (maxDistance > 0.0) {
-      // Depth when known, else focal * real width / box width; unknown: keep.
-      double distance = i < msg->centroids.size() ? msg->centroids[i].z : 0.0;
-      if (distance <= 0.0 && i < msg->width.size() && msg->width[i] > 0.0f) {
-        distance = focal * faceWidth / msg->width[i];
-      }
-      if (distance > maxDistance) {
-        continue;  // eye contact from too far away to be the visitor
-      }
+    // Depth when known, else focal * real width / box width; unknown (0): keep.
+    if (maxDistance > 0.0 &&
+      behavior_controller::faceDistance(*msg, i, focal, faceWidth) > maxDistance)
+    {
+      continue;  // eye contact from too far away to be the visitor
     }
     anyMutualGaze = true;
     break;
@@ -1725,13 +1958,15 @@ BT::PortsList IsListWithExhibit::providedPorts()
     BT::InputPort<std::vector<std::string>>(
       "exhibit_list", "{exhibit_queue}",
       "Queue of remaining location IDs"),
+    BT::InputPort<unsigned>("min_count", 1, "SUCCESS only with at least this many left"),
   };
 }
 
 BT::NodeStatus IsListWithExhibit::tick()
 {
   auto queue = getInput<std::vector<std::string>>("exhibit_list");
-  if (!queue || queue->empty()) {
+  const unsigned minCount = std::max(1u, getInput<unsigned>("min_count").value_or(1));
+  if (!queue || queue->size() < minCount) {
     return BT::NodeStatus::FAILURE;
   }
   return BT::NodeStatus::SUCCESS;
@@ -2115,7 +2350,325 @@ std::string phraseForAgeGroup(
   auto it = phrases.find(phraseId);
   return it != phrases.end() ? it->second : std::string();
 }
+
+namespace
+{
+/// " lower case words ", punctuation gone, apostrophes dropped ("that's"
+/// becomes "thats"), as plainVisitorAnswer() reads an utterance.
+std::string spokenWords(const std::string & utterance)
+{
+  std::string text = TextUtils::toLowerCase(utterance);
+  for (size_t at; (at = text.find("\u2019")) != std::string::npos; ) {
+    text.erase(at, std::string("\u2019").size());
+  }
+  std::string words = " ";
+  for (const unsigned char c : text) {
+    if (std::isalnum(c)) {
+      words += static_cast<char>(c);
+    } else if (c != '\'' && words.back() != ' ') {
+      words += ' ';
+    }
+  }
+  if (words.back() != ' ') {
+    words += ' ';
+  }
+  return words;
+}
+}  // namespace
+
+std::string tourRequest(const std::string & utterance)
+{
+  const std::string words = spokenWords(utterance);
+  const auto count = std::count(words.begin(), words.end(), ' ') - 1;
+  if (count <= 0) {
+    return "continue";   // nothing heard: go on
+  }
+  // A longer sentence is a question or a remark for conversation_manager,
+  // even when it holds "go" or "next" ("Where do I have to go next?").
+  constexpr int kMaxWords = 6;
+  if (count > kMaxWords) {
+    return "question";
+  }
+  auto has_any = [&words](const std::vector<std::string> & phrases) {
+      return std::any_of(
+        phrases.begin(), phrases.end(), [&words](const std::string & phrase) {
+          return words.find(" " + phrase + " ") != std::string::npos;
+        });
+    };
+  if (has_any({"dont stop", "keep going", "go on", "carry on"})) {
+    return "continue";
+  }
+  if (has_any({"repeat", "again", "pardon", "come again", "what did you say"})) {
+    return "repeat";
+  }
+  if (utterance.find('?') != std::string::npos) {
+    return "question";
+  }
+  if (has_any(
+      {"stop", "enough", "thats enough", "end the tour", "finish the tour",
+        "i have to go", "i need to go", "i must go", "i have to leave", "i need to leave",
+        "im done", "i am done", "no more"}))
+  {
+    return "stop";
+  }
+  if (has_any({"skip"})) {
+    return "skip";
+  }
+  if (has_any(
+      {"move on", "continue", "lets go", "lets move", "next", "nothing",
+        "no questions", "no question"}))
+  {
+    return "continue";
+  }
+  const std::string plain = plainVisitorAnswer(utterance);
+  constexpr int kMaxBareWords = 3;
+  if (count <= kMaxBareWords && plain == "no") {
+    return "continue";
+  }
+  if (count <= kMaxBareWords && plain == "yes") {
+    return "yes";
+  }
+  return "question";
+}
+
+std::optional<int> batteryPercent(const diagnostic_msgs::msg::DiagnosticArray & diagnostics)
+{
+  for (const auto & status : diagnostics.status) {
+    if (status.name != "naoqi_driver_battery:Status" && status.hardware_id != "battery") {
+      continue;
+    }
+    for (const auto & value : status.values) {
+      if (value.key != "Percentage") {
+        continue;
+      }
+      try {
+        return std::stoi(value.value);
+      } catch (const std::exception &) {
+        return std::nullopt;
+      }
+    }
+  }
+  return std::nullopt;
+}
+
+const char kTourRecordHeader[] =
+  "start,duration_s,outcome,exhibits_shown,exhibits_skipped,exhibits_failed,questions";
+
+std::string tourRecordLine(const TourRecord & record)
+{
+  const std::time_t start = static_cast<std::time_t>(record.start);
+  std::tm local{};
+  localtime_r(&start, &local);
+  char when[32];
+  std::strftime(when, sizeof(when), "%Y-%m-%dT%H:%M:%S", &local);
+  std::ostringstream line;
+  line << when << ',' << std::lround(record.duration) << ',' << record.outcome << ',' <<
+    record.exhibitsShown << ',' << record.exhibitsSkipped << ',' << record.exhibitsFailed <<
+    ',' << record.questions;
+  return line.str();
+}
+
+bool appendTourRecord(
+  const std::string & directory, const TourRecord & record, std::string & error)
+{
+  std::string dir = directory;
+  if (!dir.empty() && dir[0] == '~') {
+    const char * home = std::getenv("HOME");
+    dir = std::string(home ? home : "") + dir.substr(1);
+  }
+  std::error_code ec;
+  std::filesystem::create_directories(dir, ec);
+  if (ec) {
+    error = "cannot create " + dir + ": " + ec.message();
+    return false;
+  }
+  const std::filesystem::path file = std::filesystem::path(dir) / "tours.csv";
+  const bool fresh = !std::filesystem::exists(file, ec) ||
+    std::filesystem::file_size(file, ec) == 0;
+  std::ofstream out(file, std::ios::app);
+  if (!out) {
+    error = "cannot write " + file.string();
+    return false;
+  }
+  if (fresh) {
+    out << kTourRecordHeader << '\n';
+  }
+  out << tourRecordLine(record) << '\n';
+  return static_cast<bool>(out);
+}
 }  // namespace behavior_controller
+
+//=============================================================================
+// IsRobotNear, ClassifyTourRequest, StartTimer, IsTimeLeft, IsBatteryOk,
+// RecordTour: the tours' checks between and around the stops.
+//=============================================================================
+
+BT::PortsList IsRobotNear::providedPorts()
+{
+  return {
+    BT::InputPort<double>("x", "Map x (metres)"),
+    BT::InputPort<double>("y", "Map y (metres)"),
+    BT::InputPort<double>("within", 0.5, "Distance that counts as there (metres)"),
+  };
+}
+
+BT::NodeStatus IsRobotNear::tick()
+{
+  const auto x = getInput<double>("x");
+  const auto y = getInput<double>("y");
+  if (!x || !y) {
+    return BT::NodeStatus::FAILURE;
+  }
+  try {
+    const auto t =
+      tf_buffer_->lookupTransform("map", "base_footprint", tf2::TimePointZero).transform;
+    const double distance = std::hypot(t.translation.x - x.value(), t.translation.y - y.value());
+    return distance <= getInput<double>("within").value_or(0.5) ?
+           BT::NodeStatus::SUCCESS : BT::NodeStatus::FAILURE;
+  } catch (const tf2::TransformException &) {
+    return BT::NodeStatus::FAILURE;
+  }
+}
+
+BT::PortsList ClassifyTourRequest::providedPorts()
+{
+  return {
+    BT::InputPort<std::string>("utterance", "", "What the visitor said (empty: nothing)"),
+    BT::OutputPort<std::string>(
+      "request", "stop, skip, repeat, continue, yes or question (tourRequest())"),
+  };
+}
+
+BT::NodeStatus ClassifyTourRequest::tick()
+{
+  const std::string utterance = getInput<std::string>("utterance").value_or("");
+  const std::string request = behavior_controller::tourRequest(utterance);
+  RCLCPP_INFO(
+    rclcpp::get_logger("behavior_controller"), "[ClassifyTourRequest] \"%s\" -> %s",
+    utterance.c_str(), request.c_str());
+  setOutput("request", request);
+  return BT::NodeStatus::SUCCESS;
+}
+
+namespace
+{
+double secondsSinceEpoch()
+{
+  return std::chrono::duration<double>(
+    std::chrono::system_clock::now().time_since_epoch()).count();
+}
+}  // namespace
+
+BT::PortsList StartTimer::providedPorts()
+{
+  return {BT::OutputPort<double>("time", "Now, in seconds since the epoch")};
+}
+
+BT::NodeStatus StartTimer::tick()
+{
+  setOutput("time", secondsSinceEpoch());
+  return BT::NodeStatus::SUCCESS;
+}
+
+BT::PortsList IsTimeLeft::providedPorts()
+{
+  return {
+    BT::InputPort<double>("since", "A StartTimer time"),
+    BT::InputPort<double>("limit", 0.0, "Seconds allowed; 0 = no limit"),
+  };
+}
+
+BT::NodeStatus IsTimeLeft::tick()
+{
+  const double limit = getInput<double>("limit").value_or(0.0);
+  const auto since = getInput<double>("since");
+  if (limit <= 0.0 || !since) {
+    return BT::NodeStatus::SUCCESS;
+  }
+  return secondsSinceEpoch() - since.value() < limit ?
+         BT::NodeStatus::SUCCESS : BT::NodeStatus::FAILURE;
+}
+
+IsBatteryOk::IsBatteryOk(
+  const std::string & name, const BT::NodeConfig & config, std::shared_ptr<rclcpp::Node> node)
+: BT::SyncActionNode(name, config)
+{
+  sub_ = node->create_subscription<diagnostic_msgs::msg::DiagnosticArray>(
+    "/diagnostics", 10, [this](const diagnostic_msgs::msg::DiagnosticArray::SharedPtr msg) {
+      if (const auto percent = behavior_controller::batteryPercent(*msg)) {
+        std::lock_guard<std::mutex> lock(mutex_);
+        percent_ = percent;
+        received_ = std::chrono::steady_clock::now();
+      }
+    });
+}
+
+BT::PortsList IsBatteryOk::providedPorts()
+{
+  return {BT::InputPort<int>("min_percent", 20, "Lowest charge that is OK (%); 0 = no check")};
+}
+
+BT::NodeStatus IsBatteryOk::tick()
+{
+  const int minPercent = getInput<int>("min_percent").value_or(20);
+  std::lock_guard<std::mutex> lock(mutex_);
+  // naoqi_driver reports once a second: a report 10 s old means no driver.
+  if (minPercent <= 0 || !percent_ ||
+    std::chrono::steady_clock::now() - received_ > std::chrono::seconds(10))
+  {
+    return BT::NodeStatus::SUCCESS;
+  }
+  if (percent_.value() < minPercent) {
+    RCLCPP_WARN(
+      rclcpp::get_logger("behavior_controller"),
+      "[IsBatteryOk] Battery at %d%%, below %d%%: not engaging visitors", percent_.value(),
+      minPercent);
+    return BT::NodeStatus::FAILURE;
+  }
+  return BT::NodeStatus::SUCCESS;
+}
+
+BT::PortsList RecordTour::providedPorts()
+{
+  return {
+    BT::InputPort<double>("start", "{tour_start}", "The tour's StartTimer time"),
+    BT::InputPort<std::string>(
+      "outcome", "{tour_end}", "How it ended; empty: completed"),
+    BT::InputPort<double>("exhibits_shown", "{exhibits_shown}", "Stops presented"),
+    BT::InputPort<double>(
+      "exhibits_skipped", "{exhibits_skipped}", "Stops skipped at the visitor's request"),
+    BT::InputPort<double>("exhibits_failed", "{exhibits_failed}", "Stops not reached"),
+    BT::InputPort<double>("questions", "{questions_asked}", "Questions answered"),
+  };
+}
+
+BT::NodeStatus RecordTour::tick()
+{
+  behavior_controller::TourRecord record;
+  record.start = getInput<double>("start").value_or(0.0);
+  record.duration = record.start > 0.0 ? secondsSinceEpoch() - record.start : 0.0;
+  record.outcome = getInput<std::string>("outcome").value_or("");
+  if (record.outcome.empty()) {
+    record.outcome = "completed";
+  }
+  auto count = [this](const char * port) {
+      return static_cast<int>(std::lround(getInput<double>(port).value_or(0.0)));
+    };
+  record.exhibitsShown = count("exhibits_shown");
+  record.exhibitsSkipped = count("exhibits_skipped");
+  record.exhibitsFailed = count("exhibits_failed");
+  record.questions = count("questions");
+
+  const auto logger = rclcpp::get_logger("behavior_controller");
+  RCLCPP_INFO(
+    logger, "[RecordTour] %s", behavior_controller::tourRecordLine(record).c_str());
+  const std::string directory = ConfigManager::instance().getTourFlow().tourLogDirectory;
+  std::string error;
+  if (!directory.empty() && !behavior_controller::appendTourRecord(directory, record, error)) {
+    RCLCPP_WARN(logger, "[RecordTour] Tour not recorded: %s", error.c_str());
+  }
+  return BT::NodeStatus::SUCCESS;
+}
 
 bool IsVisitorResponseYes::setGoal(Goal & goal)
 {
@@ -2215,6 +2768,10 @@ void registerNodes(BT::BehaviorTreeFactory & factory, const BT::RosNodeParams & 
   factory.registerNodeType<LogEvent>("LogEvent");
   factory.registerNodeType<SetBlackboardValue>("SetBlackboardValue");
   factory.registerNodeType<CheckBlackboard>("CheckBlackboard");
+  factory.registerNodeType<ClassifyTourRequest>("ClassifyTourRequest");
+  factory.registerNodeType<StartTimer>("StartTimer");
+  factory.registerNodeType<IsTimeLeft>("IsTimeLeft");
+  factory.registerNodeType<RecordTour>("RecordTour");
   factory.registerNodeType<IsVisitorResponseYes>("IsVisitorResponseYes", params);
 
   factory.registerNodeType<AnimateBehaviorNode>("AnimateBehavior", params);
@@ -2229,26 +2786,38 @@ void registerNodes(BT::BehaviorTreeFactory & factory, const BT::RosNodeParams & 
   factory.registerNodeType<SpeechWithFeedbackNode>("SpeechWithFeedback", params);
   factory.registerNodeType<TTSNode>("TTS", params);
 
-  // TurnTo needs Pepper's pose: one TF listener for all of a tree's TurnTo
-  // nodes, started with the first, so trees without one do not listen.
+  // TurnTo and IsRobotNear need Pepper's pose: one TF listener for all of a
+  // tree's TurnTo and IsRobotNear nodes, started with the first, so trees
+  // without one do not listen.
   struct Tf
   {
     std::shared_ptr<tf2_ros::Buffer> buffer;
     std::unique_ptr<tf2_ros::TransformListener> listener;
   };
-  factory.registerBuilder<TurnTo>(
-    "TurnTo",
-    [params, node_handle, tf = std::make_shared<Tf>()](
-      const std::string & name, const BT::NodeConfig & config) {
+  // The node keeps the listener alive with the buffer: the factory, and these
+  // builders with it, are gone once the tree is built.
+  auto tfBuffer = [node_handle, tf = std::make_shared<Tf>()]() {
       if (!tf->buffer) {
         tf->buffer = std::make_shared<tf2_ros::Buffer>(node_handle->get_clock());
         tf->listener =
-        std::make_unique<tf2_ros::TransformListener>(*tf->buffer, node_handle, true);
+          std::make_unique<tf2_ros::TransformListener>(*tf->buffer, node_handle, true);
       }
-      // The node keeps the listener alive with the buffer: the factory, and
-      // this builder with it, is gone once the tree is built.
-      return std::make_unique<TurnTo>(
-        name, config, params, std::shared_ptr<tf2_ros::Buffer>(tf, tf->buffer.get()));
+      return std::shared_ptr<tf2_ros::Buffer>(tf, tf->buffer.get());
+    };
+  factory.registerBuilder<TurnTo>(
+    "TurnTo",
+    [params, tfBuffer](const std::string & name, const BT::NodeConfig & config) {
+      return std::make_unique<TurnTo>(name, config, params, tfBuffer());
+    });
+  factory.registerBuilder<IsRobotNear>(
+    "IsRobotNear",
+    [tfBuffer](const std::string & name, const BT::NodeConfig & config) {
+      return std::make_unique<IsRobotNear>(name, config, tfBuffer());
+    });
+  factory.registerBuilder<IsBatteryOk>(
+    "IsBatteryOk",
+    [node_handle](const std::string & name, const BT::NodeConfig & config) {
+      return std::make_unique<IsBatteryOk>(name, config, node_handle);
     });
 
   // Nodes that require the node handle at construction time
@@ -2307,6 +2876,14 @@ BT::Blackboard::Ptr createRootBlackboard()
   const double cooldown = std::max(0.0, ConfigManager::instance().getVisitorCooldown());
   blackboard->set<unsigned>(
     "visitor_cooldown_msec", static_cast<unsigned>(std::lround(cooldown * 1000.0)));
+  // Distances, waits and limits of the tours (TourFlow).
+  const TourFlow & flow = ConfigManager::instance().getTourFlow();
+  blackboard->set<double>("greet_distance", flow.greetDistance);
+  blackboard->set<double>("follow_distance", flow.followDistance);
+  blackboard->set<double>("visitor_wait", flow.visitorWait);
+  blackboard->set<double>("tour_time_limit", flow.tourTimeLimit);
+  blackboard->set<double>("stop_time_limit", flow.stopTimeLimit);
+  blackboard->set<int>("min_battery_percent", flow.minBatteryPercent);
   // No visitor yet: neutral speech at the configured volume (GetVisitorProfile).
   blackboard->set<std::string>("visitor_age_group", "");
   blackboard->set<std::string>("visitor_title", "");

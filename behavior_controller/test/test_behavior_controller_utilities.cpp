@@ -307,3 +307,30 @@ TEST(ConfigManager, VisitorAdaptationDefaultsAndOverrides) {
   std::ofstream(config) << "verbose_mode: false\n";
   ASSERT_TRUE(ConfigManager::instance().loadFromFile(config));
 }
+
+TEST(ConfigManager, TourFlowDefaultsAndOverrides) {
+  const std::string config = ::testing::TempDir() + "behavior_controller_tour_flow.yaml";
+  std::ofstream(config) << "verbose_mode: false\n";
+  ASSERT_TRUE(ConfigManager::instance().loadFromFile(config));
+  const auto & loaded = ConfigManager::instance().getTourFlow();
+  EXPECT_DOUBLE_EQ(loaded.greetDistance, 2.0);
+  EXPECT_DOUBLE_EQ(loaded.followDistance, 1.5);
+  EXPECT_DOUBLE_EQ(loaded.visitorWait, 10.0);
+  EXPECT_DOUBLE_EQ(loaded.tourTimeLimit, 1200.0);
+  EXPECT_DOUBLE_EQ(loaded.stopTimeLimit, 300.0);
+  EXPECT_EQ(loaded.minBatteryPercent, 20);
+  EXPECT_EQ(loaded.tourLogDirectory, "~/.ros/tours");
+
+  std::ofstream(config) <<
+    "greet_distance: 2.5\nfollow_distance: 1.0\nvisitor_wait: 5.0\ntour_time_limit: 0.0\n"
+    "stop_time_limit: 60.0\nmin_battery_percent: 0\ntour_log_directory: \"\"\n";
+  ASSERT_TRUE(ConfigManager::instance().loadFromFile(config));
+  const auto & set = ConfigManager::instance().getTourFlow();
+  EXPECT_DOUBLE_EQ(set.greetDistance, 2.5);
+  EXPECT_DOUBLE_EQ(set.followDistance, 1.0);
+  EXPECT_DOUBLE_EQ(set.visitorWait, 5.0);
+  EXPECT_DOUBLE_EQ(set.tourTimeLimit, 0.0);
+  EXPECT_DOUBLE_EQ(set.stopTimeLimit, 60.0);
+  EXPECT_EQ(set.minBatteryPercent, 0);
+  EXPECT_EQ(set.tourLogDirectory, "");
+}
