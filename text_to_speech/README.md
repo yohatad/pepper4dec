@@ -90,6 +90,7 @@ settings, gesture topics and actions, the end-of-speech timing) with comments.
 | `co_speech_gestures_enabled` | Gesture while talking (below) | `true` |
 | `speaker_lag_s` | How long Pepper still plays streamed audio after its play time | `0.6` |
 | `echo_tail_s` | Echo time after the sound ends, before speech recognition listens again | `0.3` |
+| `reference_audio_topic` | Every chunk streamed to Pepper is also published here, for speech_event to cancel Pepper's voice (`kokoro_pepper`/`elevenlabs_pepper` with `stream`); `""` = off | `/text_to_speech/reference_audio` |
 | `verbose_mode` | Log each sentence as it is synthesised and played | `false` |
 
 ## 🙌 Co-speech Gestures
@@ -149,6 +150,13 @@ Then `echo_tail_s` (0.3 s) more for the room's echo. Without this, speech_event
 transcribed the last word or two of Pepper's replies (all of them with
 `naoqi_ros`).
 
+To hear a visitor *while* Pepper speaks, speech_event cancels Pepper's voice
+from its microphones with the exact audio it was given: with `stream`
+playback, every chunk sent to Pepper is also published on
+`/text_to_speech/reference_audio` (see speech_event's README, *Voice
+activity*). `naoqi_ros` and `file` playback publish nothing there, so with them
+Pepper's own voice counts as someone speaking.
+
 ## 🚀 Running
 
 ```bash
@@ -184,6 +192,7 @@ ros2 action send_goal /text_to_speech dec_interfaces/action/TTS "{text: 'Hello, 
 | Topic | Type | Description |
 |-------|------|-------------|
 | `/text_to_speech/speaking` | `std_msgs/Bool` | `True` while Pepper is speaking |
+| `/text_to_speech/reference_audio` | `naoqi_bridge_msgs/AudioBuffer` | Each audio chunk streamed to Pepper, as sent (48 kHz, one channel, stamped when sent); `kokoro_pepper`/`elevenlabs_pepper` with `stream` only |
 | `/naoqi_driver/tablet/display` | `std_msgs/String` | `{"subtitle": ...}`: the sentence heard now, `""` when speech ends (`tablet_subtitles`) |
 | `/joint_angles` | `naoqi_bridge_msgs/JointAnglesWithSpeed` | Arms' home pose after speech (co-speech gestures) |
 

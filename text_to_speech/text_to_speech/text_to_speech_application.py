@@ -26,6 +26,12 @@ Publishers:
         True while Pepper is actively speaking, false otherwise.
     /joint_angles (naoqi_bridge_msgs/JointAnglesWithSpeed)
         The arms' home pose once speech ends (co-speech gestures).
+    /text_to_speech/reference_audio (naoqi_bridge_msgs/AudioBuffer)
+        Every chunk streamed to Pepper's speakers (send_audio_buffer), as
+        sent, one channel at 48 kHz, once the robot has taken it.
+        speech_event cancels Pepper's own voice from its microphones with it,
+        so it can hear a visitor while Pepper talks. kokoro_pepper and
+        elevenlabs_pepper with playback_method "stream" only.
 
 Services:
     /text_to_speech/set_gestures_enabled (std_srvs/SetBool)
@@ -111,6 +117,9 @@ text_to_speech_configuration.yaml at launch or `ros2 param set` at runtime):
     echo_tail_s (float, default: 0.3)
         Speech recognition stays muted this much longer once the sound has
         ended, for the room's echo. Every engine.
+    reference_audio_topic (str, default: "/text_to_speech/reference_audio")
+        Where the streamed audio is published for speech_event; "" = not
+        published.
 
 Lifecycle:
     configure  -> read parameters, initialize the selected TTS backend, and
@@ -134,12 +143,14 @@ This software is provided 'as-is' for research and educational purposes
 within the DEC project.
 """
 
+from array import array
 import os
 import queue
 import signal
 import threading
 import time
 
+import numpy as np
 import rclpy
 import rclpy.logging
 from rclpy.action import ActionServer, ActionClient
@@ -154,6 +165,7 @@ from std_srvs.srv import SetBool
 
 from dec_interfaces.action import TTS
 from naoqi_bridge_msgs.action import PlayAudio, SpeechWithFeedback
+from naoqi_bridge_msgs.msg import AudioBuffer
 from naoqi_bridge_msgs.srv import LoadAudioFile, UnloadAudioFile, SendAudioBuffer
 
 from ament_index_python.packages import get_package_share_directory
@@ -259,6 +271,7 @@ class TextToSpeechNode(LifecycleNode):
         # When Pepper has really finished speaking (mic unmute, action result)
         self.declare_parameter("speaker_lag_s", 0.6)
         self.declare_parameter("echo_tail_s", 0.3)
+        self.declare_parameter("reference_audio_topic", "/text_to_speech/reference_audio")
         self._parameters_declared = True
 
     # ── Loudness ────────────────────────────────────────────────────────────────
@@ -393,6 +406,13 @@ class TextToSpeechNode(LifecycleNode):
             SetBool, "/text_to_speech/set_gestures_enabled", self._set_gestures_callback,
             callback_group=self._gesture_cb_group)
 
+        self.reference_pub = None
+        reference_topic = str(self.get_parameter("reference_audio_topic").value).strip()
+        if self.engine in ("kokoro_pepper", "elevenlabs_pepper") and reference_topic:
+            # Every chunk, in order: a lost one would misplace the rest of the
+            # sentence for speech_event's echo canceller.
+            self.reference_pub = self.create_lifecycle_publisher(
+                AudioBuffer, reference_topic, 50)
         if self.engine in ("kokoro_pepper", "elevenlabs_pepper"):
             self.load_client = self.create_client(LoadAudioFile, "/naoqi_driver/load_audio_file")
             self.unload_client = self.create_client(
@@ -444,6 +464,9 @@ class TextToSpeechNode(LifecycleNode):
     def on_cleanup(self, _state) -> TransitionCallbackReturn:
         """Destroy publishers, service clients, the action server, and release the audio player."""
         self.destroy_lifecycle_publisher(self.speaking_pub)
+        if self.reference_pub is not None:
+            self.destroy_lifecycle_publisher(self.reference_pub)
+            self.reference_pub = None
         if self.subtitle_pub is not None:
             self.destroy_lifecycle_publisher(self.subtitle_pub)
             self.subtitle_pub = None
@@ -1101,6 +1124,7 @@ class TextToSpeechNode(LifecycleNode):
 
         req = SendAudioBuffer.Request()
         req.audio_data = audio_data
+        sent = self.get_clock().now()
         future = self._send_buffer_client.call_async(req)
 
         # Wait without spinning — the MultiThreadedExecutor resolves the future.
@@ -1117,7 +1141,31 @@ class TextToSpeechNode(LifecycleNode):
             )
             return False
 
+        self.publish_reference(audio_data, sent)
         return True
+
+    def publish_reference(self, audio_data: list, sent=None):
+        """Publish a chunk Pepper has taken, for speech_event's echo canceller.
+
+        *audio_data* is the request's bytes: interleaved stereo int16 at
+        ROBOT_RATE, both channels the same. One channel is published,
+        stamped *sent*: when it went to naoqi_driver (now if None).
+        speech_event places it by that stamp against the microphones'
+        own (naoqi_driver stamps each as it receives it).
+        """
+        pub = getattr(self, "reference_pub", None)
+        if pub is None or self.shutdown:
+            return
+        try:
+            samples = np.frombuffer(bytes(audio_data), dtype=np.int16)[0::2]
+            msg = AudioBuffer()
+            msg.header.stamp = (sent or self.get_clock().now()).to_msg()
+            msg.frequency = ROBOT_RATE
+            msg.channel_map = [AudioBuffer.CHANNEL_FRONT_LEFT]
+            msg.data = array("h", samples.tobytes())
+            pub.publish(msg)
+        except Exception as e:
+            self.get_logger().warn(f"{self.node_name}: reference audio not published: {e}")
 
     def on_play_goal_response(self, future):
         """Called when the play_audio server accepts or rejects the goal."""

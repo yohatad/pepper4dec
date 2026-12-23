@@ -23,6 +23,10 @@ text_to_speech:
     #              With elevenlabs_pepper, audio plays as it arrives and co-speech
     #              gestures start with the first chunk on the speaker.
     playback_method: "stream"
+    # Every chunk streamed to Pepper is also published here, exactly as sent,
+    # for speech_event to cancel Pepper's own voice from its microphones (so
+    # it can hear a visitor while Pepper talks). "" = not published.
+    reference_audio_topic: "/text_to_speech/reference_audio"
 
     # naoqi_ros backend settings
     naoqi_speech_action: "/naoqi_driver/speech_with_feedback"
