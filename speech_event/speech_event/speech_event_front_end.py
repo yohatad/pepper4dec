@@ -513,14 +513,18 @@ class Pipeline:
             beamformer_weights(beamformer, self.channel_map, azimuth_deg, min_wng_db),
             postfilter)
         self.hum_remover = hum_remover
+        self.beam = np.zeros(0)
 
     def process(self, frames):
         """Map an (n, M) int16 or float block at 48 kHz to float mono at 16 kHz.
 
         Input and output are on the same scale (int16 in, int16-range float out).
+        The beam before hum removal is kept in `beam`: a fixed filter of the
+        microphones, unlike the notches, which change with the hum lines found.
         """
         x = np.asarray(frames, dtype=np.float64)
         y = self.enhancer.process(self.decimator.process(x))
+        self.beam = y
         if self.hum_remover is not None and y.size:
             y = self.hum_remover.process(y)
         return y
@@ -574,6 +578,12 @@ class FrontEnd:
         if self.pipeline is None or self.pipeline.hum_remover is None:
             return []
         return self.pipeline.hum_remover.frequencies()
+
+    def beam(self):
+        """The last message's beam before hum removal, float32, +-1 (None if it bypassed)."""
+        if self.pipeline is None:
+            return None
+        return (self.pipeline.beam / 32768.0).astype(np.float32)
 
     def process(self, data, channel_map, frequency):
         """Enhance one message: int16 interleaved samples -> float32 mono, 16 kHz, +-1.

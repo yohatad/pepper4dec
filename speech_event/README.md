@@ -13,6 +13,7 @@ The **Speech Event Recognition and Localization** package provides real-time spe
 - **Whisper ASR**: State-of-the-art speech recognition with low latency
 - **Silero VAD**: Voice activity detection with two-threshold hysteresis
 - **Front end**: superdirective beamforming over the four head microphones and removal of the fan and mains hum, before VAD and Whisper (see [Front end](#-front-end))
+- **Voice activity while Pepper speaks**: Pepper's own voice cancelled from its microphones with the audio `text_to_speech` streams to it; `/speech_event/voice_activity` (someone is speaking) and `/speech_event/addressed` (and was looking at Pepper) (see [Voice activity](#-voice-activity-someone-speaking-to-pepper))
 - **Sound Localization**: SRP-PHAT beamforming for azimuth estimation
 - **Action Server Interface**: Synchronous transcription requests with feedback
 - **Multi-microphone Array**: 4-channel audio processing for localization
@@ -65,6 +66,10 @@ front end's beamformer and hum-removal tuning, and the `sound_localization` and
 | `verbose_mode` | Log VAD start/end and Whisper timing for every segment | `false` |
 | `transcription_timeout_s` | How long to wait for the transcript once the utterance has ended (s) | `5.0` |
 | `save_utterances_dir` | Save every utterance passed to Whisper (filtered 16 kHz WAV + `.txt` transcript) here; `""` = off | `""` |
+| `voice_activity_enabled` | Publish `/speech_event/voice_activity` and `/speech_event/addressed` (see [Voice activity](#-voice-activity-someone-speaking-to-pepper)) | `true` |
+| `reference_audio_topic` | What `text_to_speech` streamed to Pepper, to cancel its voice with | `/text_to_speech/reference_audio` |
+| `gaze_topic` / `gaze_window_s` | Mutual gaze, and how recent a look counts for `addressed` (s) | `/face_detection/data` / `1.5` |
+| `echo_speech_threshold` / `echo_margin_db` / `echo_min_reduction_db` | While Pepper speaks: Silero threshold on what the canceller leaves, how much louder it must be than what usually remains of Pepper's voice, and how much of Pepper's voice the canceller must remove before anything is decided | `0.8` / `0` / `12` |
 
 ## 🎚️ Front end
 
@@ -174,6 +179,93 @@ it in the sound venv:
     --wav-dir <dir with sound_angle.wav, sound_distance.wav, sound_noise.wav>
 ```
 
+## 🗣️ Voice activity: someone speaking to Pepper
+
+Two topics say, on every microphone message (about 12 a second), whether
+someone other than Pepper is speaking, also while Pepper itself talks and
+speech recognition is muted:
+
+- `/speech_event/voice_activity` (`std_msgs/Bool`): someone is speaking now.
+- `/speech_event/addressed` (`std_msgs/Bool`): someone is speaking and was
+  looking at Pepper when they started (mutual gaze on `/face_detection/data`
+  within `gaze_window_s`); it stays true until they stop, even if they look
+  away meanwhile.
+
+While Pepper is silent this is Silero VAD on the front end's output, as for
+speech recognition. While Pepper speaks, its microphones hear it far louder
+than any visitor, so its voice is first cancelled with the exact audio
+`text_to_speech` streamed to it (`/text_to_speech/reference_audio`):
+
+1. Each chunk of Pepper's speech is placed on the microphones' timeline by
+   its header stamp: `text_to_speech` stamps a chunk when it sends it,
+   naoqi_driver a microphone message when it receives it, both on this
+   computer's clock (without stamps, by when speech_event receives them).
+   Pepper's voice reaches the microphones about 0.7 s later, and a few
+   milliseconds differently for each utterance, so the delay is measured on
+   each utterance about 1.6 s into it (GCC-PHAT, to 1/32 of a sample).
+2. An adaptive filter (`EchoCanceller` in `speech_event_echo.py`, 256 ms of
+   echo path) predicts what the microphones hear of Pepper and subtracts it.
+   It works on the beam before hum removal; the same hum notches are then
+   applied to what is left.
+3. A 32 ms frame counts as speech when what is left sounds like speech to
+   Silero (`echo_speech_threshold`), is at least `echo_margin_db` louder than
+   what usually remains of Pepper's voice, and does not look like Pepper's
+   voice. Nothing is decided until the canceller removes at least
+   `echo_min_reduction_db` of the current utterance.
+4. `voice_activity` turns on after `voice_min_speech_s` of speech frames and
+   off after `voice_hangover_s` without.
+
+It needs `text_to_speech` with engine `kokoro_pepper` or `elevenlabs_pepper`
+and `playback_method: stream`. With `naoqi_ros` (the default engine) there is
+no audio to cancel with, and Pepper's own voice counts as someone speaking.
+
+Limits: nothing is decided in the first 1.6 s or so of each of Pepper's
+utterances, and a visitor is heard over Pepper only when louder than what is
+left of Pepper's voice: cancelling removes around 20 dB of it, less where
+Pepper's speakers distort, so someone speaking up at about a metre, not a
+quiet remark. The thresholds above still have to be tuned on recordings from
+the robot (below).
+
+### Recording a test session on the robot
+
+`tools/record_voice_session.py` runs a set of trials and records everything
+the detector needs into one bag. In each trial Pepper reads a text and the
+tester stays silent or speaks when the terminal shows SPEAK NOW: loudly at
+1 m, normally at 1.5 m, looking away, a short "mm-hmm", or with Pepper
+silent. About 12 minutes and 300 MB. The tester has to see the terminal.
+
+```bash
+# naoqi_driver with the microphones on, and text_to_speech with Kokoro, active:
+ros2 launch dec_launch naoqi_driver.launch.py nao_ip:=<PEPPER_IP>
+ros2 launch text_to_speech text_to_speech.launch.py tts_engine:=kokoro_pepper
+ros2 lifecycle set /text_to_speech configure && ros2 lifecycle set /text_to_speech activate
+# optional: face_detection (for addressed) and speech_event (its live decisions are recorded too)
+
+python3 ~/ros2_ws/src/pepper4dec/speech_event/tools/record_voice_session.py
+```
+
+`--only loud_1m quiet` runs only some kinds of trial, `--repeat 2` runs the set
+twice; the bag goes to `~/ros2_ws/bags/voice_session_<date>_<time>` unless
+`--out` says otherwise.
+
+### Evaluating
+
+`tools/evaluate_voice_activity.py` replays a bag through the node's own code
+and settings (from the configuration file) and reports how much of Pepper's
+voice was removed, which prompted interruptions were caught and how soon,
+and false stops: someone "speaking" over Pepper with no prompt to explain it,
+per minute of Pepper's speech. `--sweep` tries other values of
+`echo_speech_threshold`, `echo_margin_db` and `echo_min_reduction_db`;
+`--set name=value` changes one setting; `--labels FILE` scores against
+hand-marked speech (`start_s end_s` per line), for any bag with `/audio` and
+`/text_to_speech/reference_audio`, e.g. a tour. In the sound venv, with ROS
+sourced:
+
+```bash
+~/ros2_ws/.venvs/sound/bin/python3 ~/ros2_ws/src/pepper4dec/speech_event/tools/evaluate_voice_activity.py \
+    ~/ros2_ws/bags/voice_session_<date>_<time> --sweep
+```
+
 ## 🚀 Running
 
 ```bash
@@ -207,6 +299,8 @@ The recorder is off unless asked for: `speech_event.launch.py` (and `dec_system.
 | Topic | Type | Description |
 |-------|------|-------------|
 | `/audio` | `naoqi_bridge_msgs/AudioBuffer` | Raw multi-channel audio from robot microphone (48 kHz, 4 channels) |
+| `/text_to_speech/reference_audio` | `naoqi_bridge_msgs/AudioBuffer` | What `text_to_speech` streamed to Pepper, to cancel Pepper's voice (voice activity) |
+| `/face_detection/data` | `dec_interfaces/FaceDetection` | Mutual gaze, for `/speech_event/addressed` |
 
 ### Published Topics
 
@@ -214,6 +308,8 @@ The recorder is off unless asked for: `speech_event.launch.py` (and `dec_system.
 |-------|------|-------------|
 | `/speech_event/vad_speech_prob` | `std_msgs/Float32` | Real-time VAD probability (0–1) |
 | `/speech_event/text` | `std_msgs/String` | Recognized speech text (standalone mode only) |
+| `/speech_event/voice_activity` | `std_msgs/Bool` | Someone other than Pepper is speaking, also while Pepper speaks (every microphone message) |
+| `/speech_event/addressed` | `std_msgs/Bool` | ... and was looking at Pepper when they started |
 
 ### Action Servers
 
@@ -290,12 +386,16 @@ speech_event/
 ├── speech_event/
 │   ├── __init__.py
 │   ├── speech_event_application.py           # node entry point, lifecycle node
+│   ├── speech_event_echo.py                  # Pepper's voice cancelled; someone else speaking?
 │   ├── speech_event_front_end.py             # beamforming + hum removal, before VAD
 │   ├── speech_event_implementation.py        # VAD + Whisper transcription
+│   ├── speech_event_voice.py                 # voice activity topics, mutual-gaze latch
 │   ├── speech_event_localization.py          # SRP-PHAT sound-source localization node
 │   └── speech_event_recorder.py              # standalone audio recorder (debugging)
 ├── tools/
-│   └── evaluate_front_ends.py                # SNR and word error rate per front end
+│   ├── evaluate_front_ends.py                # SNR and word error rate per front end
+│   ├── evaluate_voice_activity.py            # replay a bag through the voice activity detector
+│   └── record_voice_session.py               # trials on the robot, recorded for the above
 ├── package.xml
 ├── setup.py
 ├── setup.cfg
@@ -315,6 +415,14 @@ flowchart TD
     G --> H{"action_server mode?"}
     H -- "true (default): gated,\nonly while a goal is active" --> I(["/speech_recognition\naction result"])
     H -- "false: standalone,\nalways listening" --> J(["/speech_event/text"])
+
+    B -- "beam before hum removal" --> V["Echo canceller\n(Pepper's voice out)"]
+    R["/text_to_speech/reference_audio"] --> V
+    V --> W{"Silero VAD,\nstricter while Pepper speaks"}
+    W --> X(["/speech_event/voice_activity"])
+    W --> Y["Mutual-gaze latch"]
+    F["/face_detection/data"] --> Y
+    Y --> Z(["/speech_event/addressed"])
 
     A --> K["speech_event_localization node\n(SRP-PHAT beamforming)"]
     K --> L(["/sound_localization/direction"])
@@ -342,7 +450,7 @@ colcon test --packages-select speech_event
 colcon test-result --verbose
 ```
 
-Besides the linters, this runs unit tests for the front end (`test_front_end.py`: a distortionless beam toward the look direction, the white-noise-gain bound, side rejection, block-size independence, the decimator's bands, hum lines found and removed without notching a moving voice, and the fallback for audio it cannot beamform), the audio-gap watchdog, the localization angle helpers, and the recorder's output path and recording limit.
+Besides the linters, this runs unit tests for the voice activity detector (`test_echo.py`: the canceller on a synthetic echo, the delay to a fraction of a sample, each utterance cancelled at its own delay, Pepper alone never taken for a visitor, a visitor over Pepper heard, the mutual-gaze latch), the front end (`test_front_end.py`: a distortionless beam toward the look direction, the white-noise-gain bound, side rejection, block-size independence, the decimator's bands, hum lines found and removed without notching a moving voice, and the fallback for audio it cannot beamform), the audio-gap watchdog, the localization angle helpers, and the recorder's output path and recording limit.
 
 ## 💡 Support
 
