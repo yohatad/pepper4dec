@@ -137,6 +137,41 @@ speech_recognition:
     # -------------------------------------------------------------------------
     vad_always_active: true
 
+    # -------------------------------------------------------------------------
+    # Voice activity: someone other than Pepper is speaking
+    # (speech_event_voice.py, speech_event_echo.py)
+    #   /speech_event/voice_activity (Bool): someone is speaking now
+    #   /speech_event/addressed      (Bool): ... and was looking at Pepper
+    #                                        when they started (mutual gaze)
+    # Runs on every microphone message, also while text_to_speech has muted
+    # speech recognition. While Pepper speaks, its voice is cancelled with the
+    # audio text_to_speech streamed to it (reference_audio_topic: kokoro_pepper
+    # or elevenlabs_pepper, playback_method "stream"); with naoqi_ros there is
+    # no such audio, and Pepper's own voice counts as speech.
+    # -------------------------------------------------------------------------
+    voice_activity_enabled: true
+    reference_audio_topic: "/text_to_speech/reference_audio"
+    gaze_topic: "/face_detection/data"
+    gaze_window_s: 1.5            # a look this recent counts for /speech_event/addressed
+    gaze_required: true           # false: any speech counts as addressed
+    voice_min_speech_s: 0.25      # speech this long before voice_activity turns on
+    voice_hangover_s: 0.4         # ... and this long without it before it turns off
+
+    # Echo cancelling (Pepper's voice, while it speaks)
+    echo_initial_delay_s: 0.7     # send -> heard, until measured (GCC-PHAT, each sentence)
+    echo_delay_min_s: 0.1         # range of the first measurement
+    echo_delay_max_s: 1.5
+    echo_filter_ms: 256.0         # echo path modelled (room echo after it stays)
+    echo_tail_s: 0.3              # Pepper's voice still echoes this long after it ends
+    # Stricter decision while Pepper speaks: the VAD on what the canceller
+    # leaves, which must also be at least echo_margin_db louder than what
+    # usually remains of Pepper's voice. No decision until the canceller
+    # removes echo_min_reduction_db. Tune on the robot:
+    # tools/evaluate_voice_activity.py
+    echo_speech_threshold: 0.8
+    echo_margin_db: 0.0
+    echo_min_reduction_db: 12.0
+
 # =============================================================================
 # speech_event_localization (sound_localization node)
 # =============================================================================

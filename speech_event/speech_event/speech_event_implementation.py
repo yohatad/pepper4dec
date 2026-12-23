@@ -56,6 +56,8 @@ from naoqi_bridge_msgs.msg import AudioBuffer
 from faster_whisper import WhisperModel
 from scipy.signal import resample_poly
 from .speech_event_front_end import BEAMFORMERS, FrontEnd
+from .speech_event_voice import (
+    ACTIVITY_PARAMETERS, activity_settings, stamp_seconds, VoiceActivityMonitor)
 
 
 def save_utterance(directory, audio, text, rate=16000, when=None):
@@ -265,6 +267,23 @@ class SpeechRecognitionNode(LifecycleNode):
         # Comma-separated Hz; empty = detect. A string, because an empty list
         # in a Humble parameter file has no type and fails to load.
         self.declare_parameter("hum_frequencies_hz", "")
+        # Voice activity (speech_event_voice.py): someone other than Pepper is
+        # speaking, with Pepper's own voice cancelled; and to Pepper.
+        self.declare_parameter("voice_activity_enabled", True)
+        self.declare_parameter("reference_audio_topic", "/text_to_speech/reference_audio")
+        self.declare_parameter("gaze_topic", "/face_detection/data")
+        self.declare_parameter("gaze_window_s", 1.5)
+        self.declare_parameter("gaze_required", True)
+        self.declare_parameter("voice_min_speech_s", 0.25)
+        self.declare_parameter("voice_hangover_s", 0.4)
+        self.declare_parameter("echo_initial_delay_s", 0.7)
+        self.declare_parameter("echo_delay_min_s", 0.1)
+        self.declare_parameter("echo_delay_max_s", 1.5)
+        self.declare_parameter("echo_filter_ms", 256.0)
+        self.declare_parameter("echo_tail_s", 0.3)
+        self.declare_parameter("echo_speech_threshold", 0.8)
+        self.declare_parameter("echo_margin_db", 0.0)
+        self.declare_parameter("echo_min_reduction_db", 12.0)
 
         # Set by stop_for_shutdown() on Ctrl+C; a running goal then aborts.
         self._shutting_down = False
@@ -305,6 +324,7 @@ class SpeechRecognitionNode(LifecycleNode):
                     "utterances are not saved")
                 self.save_utterances_dir = ""
         self.vad_always_active = bool(self.get_parameter("vad_always_active").value)
+        self.voice_activity_enabled = bool(self.get_parameter("voice_activity_enabled").value)
         p = self.get_parameter
         self.front_end_enabled = bool(p("front_end_enabled").value)
         self.beamformer = p("beamformer").value
@@ -414,6 +434,20 @@ class SpeechRecognitionNode(LifecycleNode):
         else:
             self.get_logger().info("Front end: off (front-left microphone, resampled per message)")
 
+        # ── Voice activity: Pepper's voice cancelled, any time ────────────────
+        self.voice_monitor = None
+        if self.voice_activity_enabled:
+            try:
+                self.voice_monitor = VoiceActivityMonitor(
+                    self, OnnxWrapper(silero_path), self.voice_activity_settings(),
+                    hum=(self.front_end.hum if self.front_end is not None else None))
+            except Exception as e:
+                self.get_logger().error(f"Failed to set up voice activity: {e}")
+                return TransitionCallbackReturn.FAILURE
+            self.get_logger().info(
+                "Voice activity: /speech_event/voice_activity and /speech_event/addressed, "
+                f"Pepper's voice from {self.voice_monitor.reference_topic} cancelled")
+
         # ── VAD / speech buffers ──────────────────────────────────────────────
         self.vad_chunk_size = 512
         self.vad_pending_buffer = np.zeros(0, dtype=np.float32)
@@ -481,6 +515,18 @@ class SpeechRecognitionNode(LifecycleNode):
         )
         return TransitionCallbackReturn.SUCCESS
 
+    def voice_activity_settings(self) -> dict:
+        """Return the settings of the VoiceActivityMonitor, from the parameters."""
+        p = self.get_parameter
+        return dict(
+            reference_topic=str(p("reference_audio_topic").value),
+            gaze_topic=str(p("gaze_topic").value),
+            gaze_window_s=float(p("gaze_window_s").value),
+            gaze_required=bool(p("gaze_required").value),
+            verbose=self.verbose_mode,
+            activity=activity_settings(
+                {name: p(name).value for name in ACTIVITY_PARAMETERS}))
+
     def on_activate(self, _state) -> TransitionCallbackReturn:
         """Activate the managed publishers and subscribe to the microphone topic."""
         super().on_activate(_state)
@@ -498,6 +544,8 @@ class SpeechRecognitionNode(LifecycleNode):
         if self.audio_gap_timeout_s > 0:
             self.gap_timer = self.create_timer(
                 0.1, self.check_audio_gap, callback_group=self._audio_cb_group)
+        if self.voice_monitor is not None:
+            self.voice_monitor.activate()
         self.get_logger().info(
             f"SpeechRecognitionNode activated — listening on {self.microphone_topic}"
         )
@@ -506,6 +554,8 @@ class SpeechRecognitionNode(LifecycleNode):
     def on_deactivate(self, _state) -> TransitionCallbackReturn:
         """Unsubscribe from the microphone topic and deactivate the managed publishers."""
         self.destroy_subscription(self.audio_sub)
+        if self.voice_monitor is not None:
+            self.voice_monitor.deactivate()
         if self.gap_timer is not None:
             self.destroy_timer(self.gap_timer)
             self.gap_timer = None
@@ -517,6 +567,9 @@ class SpeechRecognitionNode(LifecycleNode):
         """Destroy the publishers, service, and action server, and release the loaded models."""
         self.destroy_lifecycle_publisher(self.vad_prob_pub)
         self.destroy_lifecycle_publisher(self.asr_pub)
+        if self.voice_monitor is not None:
+            self.voice_monitor.cleanup()
+            self.voice_monitor = None
         self.destroy_service(self.set_enabled_service)
         if self.asr_action_server is not None:
             self.asr_action_server.destroy()
@@ -858,11 +911,18 @@ class SpeechRecognitionNode(LifecycleNode):
         3. Update pre-speech ring buffer (always)
         4. Intensity gate (bypassed during active speech collection)
         5. VAD + speech collection
+        Voice activity (someone other than Pepper speaking) runs on every
+        message too, before the gate: it must hear visitors while Pepper
+        talks, when speech recognition is muted.
         """
+        arrived = time.monotonic()
         enhanced = None
         if self.front_end is not None:
             enhanced = self.front_end.process(msg.data, msg.channel_map, int(msg.frequency))
             self.log_hum_lines()
+
+        if self.voice_monitor is not None:
+            self.process_voice_activity(msg, enhanced, arrived)
 
         if not self.should_process_audio():
             return
@@ -883,6 +943,22 @@ class SpeechRecognitionNode(LifecycleNode):
         # would start skipping pauses.
         intense = self.speech_active or self.is_intense_enough(audio_48k)
         self.feed_vad(resampled_audio, intense)
+
+    def process_voice_activity(self, msg: AudioBuffer, enhanced, arrived: float):
+        """Feed the voice activity monitor this message's beam, before hum removal.
+
+        Without the front end (or when the message bypassed it), the
+        front-left microphone resampled to 16 kHz instead, and no notches.
+        """
+        stamp = stamp_seconds(msg.header)
+        if enhanced is not None:
+            self.voice_monitor.process(self.front_end.beam(),
+                                       self.front_end.hum_frequencies(), arrived, stamp)
+            return
+        audio_48k, freq_in = self.parse_audio_buffer(msg)
+        if audio_48k is not None:
+            self.voice_monitor.process(self.resample_to_16k(audio_48k, freq_in), [], arrived,
+                                       stamp)
 
     def feed_vad(self, audio: np.ndarray, intense: bool):
         """Run 16 kHz audio through the VAD in 512-sample chunks, keeping the lookback.
@@ -941,6 +1017,8 @@ class SpeechRecognitionNode(LifecycleNode):
         else:
             self._vlog(f"No audio for {gap_s:.1f}s")
             self.reset_vad_state()
+        if getattr(self, "voice_monitor", None) is not None:
+            self.voice_monitor.reset()
         self.pre_speech_ring.clear()
         self.vad_pending_buffer = np.zeros(0, dtype=np.float32)
 
