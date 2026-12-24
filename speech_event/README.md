@@ -69,7 +69,10 @@ front end's beamformer and hum-removal tuning, and the `sound_localization` and
 | `voice_activity_enabled` | Publish `/speech_event/voice_activity` and `/speech_event/addressed` (see [Voice activity](#-voice-activity-someone-speaking-to-pepper)) | `true` |
 | `reference_audio_topic` | What `text_to_speech` streamed to Pepper, to cancel its voice with | `/text_to_speech/reference_audio` |
 | `gaze_topic` / `gaze_window_s` | Mutual gaze, and how recent a look counts for `addressed` (s) | `/face_detection/data` / `1.5` |
-| `echo_speech_threshold` / `echo_margin_db` / `echo_min_reduction_db` | While Pepper speaks: Silero threshold on what the canceller leaves, how much louder it must be than what usually remains of Pepper's voice, and how much of Pepper's voice the canceller must remove before anything is decided | `0.8` / `0` / `12` |
+| `echo_speech_threshold` / `echo_margin_db` / `echo_min_reduction_db` | While Pepper speaks: Silero threshold on what the canceller leaves, how much louder it must be than what usually remains of Pepper's voice, and how much of Pepper's voice the canceller must remove before anything is decided | `0.8` / `-3` / `12` |
+| `echo_microphones` | `all`: an echo canceller on each microphone, the four residuals delay-and-summed toward the front; `front_left`: one canceller on the front-left microphone | `all` |
+| `echo_suppressor_enabled` / `echo_suppressor_floor_db` / `echo_suppressor_overestimate` | Residual echo suppressor after the cancellers: on/off, lowest gain (dB), and the factor on the estimated remaining echo | `true` / `-30` / `4` |
+| `voice_vad_reset_s` | The voice-activity Silero's recurrent state is reset this often (two copies, half a period apart); `0` = never | `2.0` |
 
 ## 🎚️ Front end
 
@@ -203,16 +206,22 @@ than any visitor, so its voice is first cancelled with the exact audio
    Pepper's voice reaches the microphones about 0.7 s later, and a few
    milliseconds differently for each utterance, so the delay is measured on
    each utterance about 1.6 s into it (GCC-PHAT, to 1/32 of a sample).
-2. An adaptive filter (`EchoCanceller` in `speech_event_echo.py`, 256 ms of
-   echo path) predicts what the microphones hear of Pepper and subtracts it.
-   It works on the beam before hum removal; the same hum notches are then
-   applied to what is left.
-3. A 32 ms frame counts as speech when what is left sounds like speech to
+2. An adaptive filter on each of the four raw microphones (`EchoCanceller`
+   in `speech_event_echo.py`, 256 ms of echo path) predicts what that
+   microphone hears of Pepper and subtracts it; the four residuals are then
+   delay-and-summed toward the front (`echo_microphones`).
+3. A residual echo suppressor (`ResidualEchoSuppressor`) turns down, per
+   frequency, what the cancellers still leave of Pepper's voice, learnt from
+   their echo estimate and Pepper's reference. Silero hears its output, with
+   the front end's hum notches; its recurrent state is reset every
+   `voice_vad_reset_s` (two staggered copies), because after minutes of
+   Pepper's voice it stops reacting to a visitor.
+4. A 32 ms frame counts as speech when what is left sounds like speech to
    Silero (`echo_speech_threshold`), is at least `echo_margin_db` louder than
    what usually remains of Pepper's voice, and does not look like Pepper's
    voice. Nothing is decided until the canceller removes at least
    `echo_min_reduction_db` of the current utterance.
-4. `voice_activity` turns on after `voice_min_speech_s` of speech frames and
+5. `voice_activity` turns on after `voice_min_speech_s` of speech frames and
    off after `voice_hangover_s` without.
 
 It needs `text_to_speech` with engine `kokoro_pepper` or `elevenlabs_pepper`
@@ -221,10 +230,11 @@ no audio to cancel with, and Pepper's own voice counts as someone speaking.
 
 Limits: nothing is decided in the first 1.6 s or so of each of Pepper's
 utterances, and a visitor is heard over Pepper only when louder than what is
-left of Pepper's voice: cancelling removes around 20 dB of it, less where
-Pepper's speakers distort, so someone speaking up at about a metre, not a
-quiet remark. The thresholds above still have to be tuned on recordings from
-the robot (below).
+left of Pepper's voice: the cancellers remove about 18 dB of it on the robot,
+the suppressor more for the detector. On one 17-trial robot session the
+settings above caught 9 of 10 visitors who spoke over Pepper (normal voice at
+1.5 m, loud at 1 m, looking away) with no false stops; check them on more
+recordings from the robot (below).
 
 ### Recording a test session on the robot
 
@@ -416,9 +426,10 @@ flowchart TD
     H -- "true (default): gated,\nonly while a goal is active" --> I(["/speech_recognition\naction result"])
     H -- "false: standalone,\nalways listening" --> J(["/speech_event/text"])
 
-    B -- "beam before hum removal" --> V["Echo canceller\n(Pepper's voice out)"]
+    A -- "four microphones" --> V["Echo canceller per microphone,\ndelay-and-sum (Pepper's voice out)"]
     R["/text_to_speech/reference_audio"] --> V
-    V --> W{"Silero VAD,\nstricter while Pepper speaks"}
+    V --> S2["Residual echo suppressor"]
+    S2 --> W{"Silero VAD,\nstricter while Pepper speaks"}
     W --> X(["/speech_event/voice_activity"])
     W --> Y["Mutual-gaze latch"]
     F["/face_detection/data"] --> Y
@@ -450,7 +461,7 @@ colcon test --packages-select speech_event
 colcon test-result --verbose
 ```
 
-Besides the linters, this runs unit tests for the voice activity detector (`test_echo.py`: the canceller on a synthetic echo, the delay to a fraction of a sample, each utterance cancelled at its own delay, Pepper alone never taken for a visitor, a visitor over Pepper heard, the mutual-gaze latch), the front end (`test_front_end.py`: a distortionless beam toward the look direction, the white-noise-gain bound, side rejection, block-size independence, the decimator's bands, hum lines found and removed without notching a moving voice, and the fallback for audio it cannot beamform), the audio-gap watchdog, the localization angle helpers, and the recorder's output path and recording limit.
+Besides the linters, this runs unit tests for the voice activity detector (`test_echo.py`: the canceller on a synthetic echo, the delay to a fraction of a sample, each utterance cancelled at its own delay, Pepper alone never taken for a visitor, a visitor over Pepper heard, also with four microphones and the residual echo suppressor, the suppressor keeping a visitor, the staggered Silero resets, the mutual-gaze latch), the front end (`test_front_end.py`: a distortionless beam toward the look direction, the white-noise-gain bound, side rejection, block-size independence, the decimator's bands, hum lines found and removed without notching a moving voice, and the fallback for audio it cannot beamform), the audio-gap watchdog, the localization angle helpers, and the recorder's output path and recording limit.
 
 ## 💡 Support
 

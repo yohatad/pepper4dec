@@ -10,9 +10,11 @@ Pepper's voice after cancelling and the visitor's voice.
 import numpy as np
 from scipy.signal import butter, lfilter, resample_poly
 from speech_event.speech_event_echo import (
-    EchoCanceller, estimate_delay, ReferenceTimeline, VoiceActivity)
+    EchoCanceller, estimate_delay, ReferenceTimeline, RefreshedVad, ResidualEchoSuppressor,
+    VoiceActivity)
+from speech_event.speech_event_front_end import beamformer_weights
 from speech_event.speech_event_voice import (
-    activity_settings, AddressedLatch, MicrophoneClock, VoiceTracker)
+    activity_settings, AddressedLatch, MicrophoneClock, voice_vad, VoiceTracker)
 
 RATE = 16000
 # The reference's 48 -> 16 kHz decimation filter delays it by 2 ms.
@@ -212,30 +214,34 @@ class LoudnessVad:
         return 1.0 if np.sqrt(np.mean(np.square(frame))) > self.threshold else 0.0
 
 
-def stream(activity, utterances, seconds, visitor=None, seed=2):
+def stream(activity, utterances, seconds, visitor=None, seed=2, channels=1):
     """Stream Pepper's speech to *activity* as text_to_speech and Pepper do.
 
     utterances: (speech at 48 kHz, sent at s, heard delay_s later), each.
     The reference goes out in 16384-sample chunks, each 10 ms before the
     previous one has played; the microphones get it through echo_path(seed),
     with the delay to any fraction of a sample, plus *visitor*. Returns
-    (sample count, VoiceState) after every 85 ms microphone message.
+    (sample count, VoiceState) after every 85 ms microphone message. With
+    *channels* > 1 each microphone has its own echo path (seed + channel).
     """
     total = int(seconds * RATE)
-    microphone = np.zeros(total)
+    microphone = np.zeros((total, channels))
     sends = []
     for pepper_48k, start_s, delay_s in utterances:
         pepper = resample_poly(pepper_48k, 1, 3)
-        echo = np.convolve(pepper, echo_path(seed))[:len(pepper)]
         at = (start_s + delay_s) * RATE
         whole = int(at)
-        echo = delayed(np.concatenate([echo, np.zeros(64)]), at - whole)
-        microphone[whole:whole + len(echo)] += echo[:total - whole]
+        for c in range(channels):
+            echo = np.convolve(pepper, echo_path(seed + c))[:len(pepper)]
+            echo = delayed(np.concatenate([echo, np.zeros(64)]), at - whole)
+            microphone[whole:whole + len(echo), c] += echo[:total - whole]
         chunks = [pepper_48k[i:i + 16384] for i in range(0, len(pepper_48k), 16384)]
         times = start_s + np.cumsum([0.0] + [len(c) / 48000 - 0.01 for c in chunks[:-1]])
         sends += list(zip(times, chunks))
     if visitor is not None:
-        microphone[:len(visitor)] += visitor[:total]
+        microphone[:len(visitor)] += visitor[:total, None]
+    if channels == 1:
+        microphone = microphone[:, 0]
     sends.sort(key=lambda c: c[0])
     states, sent = [], 0
     for m in range(0, total - 1365, 1365):
@@ -364,15 +370,146 @@ def test_tracker_places_queued_chunks_before_the_next_message():
     # they only queue, and the next microphone message takes the queue first
     tracker = VoiceTracker(LoudnessVad(0.012), activity_settings({}))
     message = np.zeros(1365, np.float32)
-    tracker.microphone(message, [], now=0.0, stamp=10.0)
+    tracker.microphone(message, RATE, [], now=0.0, stamp=10.0)
     tracker.reference(np.full(1600, 0.1, np.float32), RATE, now=0.05, stamp=10.5)
     tracker.gaze(0.05)
     assert not tracker.activity.timeline.utterances and tracker.latch.last_gaze is None
-    tracker.microphone(message, [], now=0.1, stamp=10.085)
+    tracker.microphone(message, RATE, [], now=0.1, stamp=10.085)
     (utterance,) = tracker.activity.timeline.utterances
     assert utterance.arrival == 1365 + RATE // 2      # 0.5 s after stamp 10.0, by the stamps
     assert tracker.latch.last_gaze == 0.05
     tracker.reference(np.full(1600, 0.1, np.float32), RATE, now=0.15, stamp=10.6)
     tracker.reset()                                   # a gap: what was queued is stale
-    tracker.microphone(message, [], now=2.0, stamp=12.0)
+    tracker.microphone(message, RATE, [], now=2.0, stamp=12.0)
     assert not tracker.activity.timeline.utterances
+
+
+def test_tracker_decimates_pepper_48k_microphone():
+    # The node passes the front-left microphone at 48 kHz: one decimator
+    # carries across messages, so 4096-sample messages give 16 kHz without gaps.
+    tracker = VoiceTracker(LoudnessVad(0.012), activity_settings({}))
+    message = np.zeros(4096, np.float32)
+    for i in range(30):
+        tracker.microphone(message, 3 * RATE, [], now=0.1 * i)
+    assert abs(tracker.activity.count - 30 * 4096 / 3) <= 1
+
+
+class AgeVad:
+    """Returns how many frames it has seen since its last reset."""
+
+    def __init__(self):
+        self.seen = 0
+        self.resets = 0
+
+    def __call__(self, frame):
+        self.seen += 1
+        return float(self.seen)
+
+    def reset_states(self):
+        self.seen = 0
+        self.resets += 1
+
+
+def test_refreshed_vad_answers_from_the_older_state():
+    made = []
+
+    def make():
+        made.append(AgeVad())
+        return made[-1]
+
+    vad = RefreshedVad(make, 8)
+    frame = np.zeros(512, np.float32)
+    answers = [vad(frame) for _ in range(40)]
+    assert len(made) == 2
+    assert all(v.seen <= 8 for v in made)            # both reset every period
+    assert min(answers[8:]) >= 5                      # never a fresh state: half a period or more
+    assert max(answers) <= 8
+    vad.reset_states()
+    assert vad(frame) == 1.0                          # both forgotten after a reset
+
+
+def test_voice_vad_without_resets_is_a_single_instance():
+    single = voice_vad(AgeVad, 0.0)
+    assert isinstance(single, AgeVad)
+    refreshed = voice_vad(AgeVad, 2.0)
+    assert isinstance(refreshed, RefreshedVad) and refreshed.period == 62
+
+
+# ── Several microphones and the residual echo suppressor ─────────────────────
+
+PEPPER_CHANNEL_MAP = [3, 5, 0, 2]      # rear-left, rear-right, front-left, front-right
+
+
+def test_suppressor_turns_down_what_is_left_of_pepper_but_keeps_a_visitor():
+    rng = np.random.default_rng(3)
+    n = 12 * RATE
+    reference = voice(12.0, 1)
+    echo = np.convolve(reference, echo_path(2))[:n]
+    leftover = 0.2 * np.convolve(reference, echo_path(5))[:n]    # what the canceller missed
+    visitor = np.zeros(n)
+    visitor[9 * RATE:11 * RATE] = voice(2.0, 7, level=0.01, bursts=(0.5, 0.8))
+    residual = leftover + visitor + 1e-4 * rng.standard_normal(n)
+    suppressor = ResidualEchoSuppressor()
+    hop = suppressor.HOP
+    out = np.concatenate([suppressor.process(residual[i:i + hop], echo[i:i + hop],
+                                             reference[i:i + hop])
+                          for i in range(0, n - hop + 1, hop)])
+    late = suppressor.LATENCY
+    out = out[late:]
+
+    def level(x, a, b):
+        return 10 * np.log10(np.mean(x[int(a * RATE):int(b * RATE)] ** 2))
+
+    # Pepper alone, once learnt: at least 10 dB more removed
+    assert level(residual, 6, 9) - level(out, 6, 9) > 10
+    # The visitor over Pepper: most of it kept
+    assert level(out, 9, 11) > level(visitor, 9, 11) - 6
+
+
+def test_four_microphones_hear_a_visitor_over_pepper():
+    pepper = voice(12.0, 1, rate=48000)
+    visitor = np.zeros(int(14 * RATE))
+    visitor[int(9.0 * RATE):int(10.5 * RATE)] = voice(1.5, 7, level=0.03, bursts=(0.5, 0.8))
+    weights = beamformer_weights('delay_and_sum', PEPPER_CHANNEL_MAP)
+    for suppressor in (None, {}):
+        activity = VoiceActivity(LoudnessVad(0.012), channels=4, beam_weights=weights,
+                                 front_channel=2, suppressor=suppressor, record=True)
+        states = stream(activity, [(pepper, 1.0, 0.7)], 14.0, visitor, channels=4)
+        onsets = [n / RATE for n, s in states if s.speaking]
+        assert onsets and 9.0 <= onsets[0] < 9.7, (suppressor, onsets[:3])
+        assert not any(s.speaking for n, s in states if n / RATE < 9.0)
+        assert removed_db(activity, 4.0, 9.0) > 15
+
+
+def test_four_microphones_need_weights_for_each():
+    try:
+        VoiceActivity(LoudnessVad(0.012), channels=4)
+    except ValueError:
+        return
+    raise AssertionError('four channels without beam weights were accepted')
+
+
+def test_tracker_uses_all_four_microphones_when_asked():
+    message = np.zeros((4096, 4), np.float32)
+    tracker = VoiceTracker(LoudnessVad(0.012), activity_settings({}))
+    tracker.reference(np.full(1600, 0.1, np.float32), RATE, now=0.0, stamp=None)
+    for i in range(10):
+        tracker.microphone(message, 3 * RATE, [], now=0.1 * i, channel_map=PEPPER_CHANNEL_MAP)
+    assert tracker.activity.channels == 4 and tracker.activity.front_channel == 2
+    assert tracker.activity.suppressor is not None
+    assert abs(tracker.activity.count - 10 * 4096 / 3) <= 1
+    assert len(tracker.activity.timeline.utterances) == 1    # queued before the rebuild
+    one = VoiceTracker(LoudnessVad(0.012), activity_settings({'echo_microphones': 'front_left',
+                                                              'echo_suppressor_enabled': False}))
+    one.microphone(message, 3 * RATE, [], now=0.0, channel_map=PEPPER_CHANNEL_MAP)
+    assert one.activity.channels == 1 and one.activity.suppressor is None
+
+
+def test_tracker_falls_back_to_one_microphone_without_head_channels():
+    tracker = VoiceTracker(LoudnessVad(0.012), activity_settings({}))
+    tracker.microphone(np.zeros((4096, 2), np.float32), 3 * RATE, [], now=0.0,
+                       channel_map=[0, 99])
+    assert tracker.activity.channels == 1 and tracker.layout_note
+    tracker.microphone(np.zeros((4096, 2), np.float32), 3 * RATE, [], now=0.1,
+                       channel_map=[0, 99])
+    assert abs(tracker.activity.count - 2 * 4096 / 3) <= 1

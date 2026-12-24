@@ -267,7 +267,8 @@ def main():
     os.makedirs(os.path.dirname(args.out) or '.', exist_ok=True)
     log = open(args.out + '.log', 'w')
     bag = subprocess.Popen(['ros2', 'bag', 'record', '-o', args.out] + TOPICS,
-                           stdout=log, stderr=subprocess.STDOUT, start_new_session=True)
+                           stdin=subprocess.DEVNULL, stdout=log, stderr=subprocess.STDOUT,
+                           start_new_session=True)
     time.sleep(3.0)
     if bag.poll() is not None:
         sys.exit(f'ros2 bag record stopped; see {args.out}.log')

@@ -7,11 +7,14 @@ than any visitor. Knowing what was played, EchoCanceller predicts what the
 microphones hear of it and subtracts that; VoiceActivity decides from what is
 left whether someone other than Pepper is speaking.
 
-Everything runs at 16 kHz on the front end's beam, before its hum removal
-(speech_event_front_end). The beamformer is a fixed linear filter, so to
-the canceller it is just part of the path from the speakers to its input;
-the hum notches change every few seconds, so they go on what the canceller
-leaves instead (VoiceActivity's residual_filter).
+Everything runs at 16 kHz. Each raw microphone gets its own canceller
+(EchoCancellers) and the residuals are delay-and-summed toward the front;
+on Pepper one canceller on the front end's beam kept failing, while each
+raw microphone cancels well (2026-12-23). A ResidualEchoSuppressor then
+turns down what the cancellers leave of Pepper's voice before the detector
+hears it. The front end's hum notches change every few seconds, so they go
+on that output too (VoiceActivity's residual_filter), not before the
+cancellers.
 
 Each of Pepper's utterances reaches the microphones with its own delay, a
 few milliseconds different each time (when Pepper starts playing it, when
@@ -30,9 +33,13 @@ Pepper's voice, and not look like Pepper's voice itself.
 Classes:
     EchoCanceller      two-path partitioned-block frequency-domain adaptive
                        filter.
+    EchoCancellers     one EchoCanceller per microphone.
+    ResidualEchoSuppressor  spectral post-filter after the cancellers.
     ReferenceTimeline  Pepper's speech placed on the microphones' sample
                        count.
-    VoiceActivity      delay tracking, the canceller and the decision.
+    RefreshedVad       Silero with its recurrent state reset in turn.
+    VoiceActivity      delay tracking, the cancellers, the suppressor and
+                       the decision.
 Function:
     estimate_delay     the lag of the reference in the microphone signal
                        (GCC-PHAT).
@@ -43,7 +50,7 @@ from collections import deque, namedtuple
 
 import numpy as np
 
-from speech_event.speech_event_front_end import Decimator
+from speech_event.speech_event_front_end import Decimator, StreamingEnhancer
 
 RATE = 16000
 REFERENCE_RATE = 48000
@@ -244,6 +251,203 @@ class EchoCanceller:
             self.error_bg = self.error_fg
 
 
+class EchoCancellers:
+    """One EchoCanceller per microphone, all driven by the same reference.
+
+    On Pepper each raw microphone cancels Pepper's voice well, while one
+    canceller on a beam of them kept failing (2026-12-23); delay-and-sum of
+    four cancelled microphones removed 3 dB more than one alone.
+    """
+
+    def __init__(self, channels, block=256, partitions=16, step=0.5):
+        """Create *channels* cancellers."""
+        self.items = [EchoCanceller(block, partitions, step) for _ in range(int(channels))]
+        self.block = int(block)
+        self.partitions = int(partitions)
+
+    @property
+    def adapting(self):
+        """Whether the background filters learn."""
+        return self.items[0].adapting
+
+    @adapting.setter
+    def adapting(self, value):
+        for canceller in self.items:
+            canceller.adapting = value
+
+    def process(self, reference, microphones):
+        """Cancel one block: (block,) reference, (block, channels) microphones.
+
+        Returns:
+            (residual, echo), each (block, channels).
+        """
+        out = [c.process(reference, microphones[:, i]) for i, c in enumerate(self.items)]
+        return (np.stack([o[0] for o in out], axis=1), np.stack([o[1] for o in out], axis=1))
+
+    def realign(self, reference):
+        """EchoCanceller.realign for each."""
+        for canceller in self.items:
+            canceller.realign(reference)
+
+    def shift(self, samples):
+        """EchoCanceller.shift for each."""
+        for canceller in self.items:
+            canceller.shift(samples)
+
+    def reset(self):
+        """EchoCanceller.reset for each."""
+        for canceller in self.items:
+            canceller.reset()
+
+
+class Delay:
+    """A fixed delay of *samples* for blocks of any shape (n, ...)."""
+
+    def __init__(self, samples):
+        """Start with *samples* of silence."""
+        self.samples = int(samples)
+        self.buffer = None
+
+    def process(self, x):
+        """Return the block *x*, *samples* late."""
+        x = np.asarray(x)
+        if self.buffer is None:
+            self.buffer = np.zeros((self.samples,) + x.shape[1:], x.dtype)
+        joined = np.concatenate([self.buffer, x], axis=0)
+        self.buffer = joined[len(x):]
+        return joined[:len(x)]
+
+
+class ResidualEchoSuppressor:
+    """Turn down what the linear canceller leaves of Pepper's voice, per frequency.
+
+    A spectral post-filter, as Speex and WebRTC's AEC3 put after their
+    linear filters: STFT 512 / hop 256 with square-root Hann windows (the
+    output is LATENCY samples late). In each bin the remaining echo is
+    estimated as a leak factor times the canceller's echo estimate, plus a
+    coupling factor times Pepper's reference with a slowly fading tail
+    (reverberation and the speaker's distortion, which a linear filter
+    cannot follow); both are learnt by least squares, causally, from frames
+    where Pepper's echo is strong and the residual is not much louder than
+    it (so a visitor speaking is left out), and only while the canceller
+    works (process()). The gain is Wiener with a
+    decision-directed a-priori ratio, the estimate over-weighted by
+    *overestimate*, and never below *floor_db*. It distorts a visitor's
+    voice a little; it is there for the detector, not to be listened to.
+    Offline on the robot session of 2026-12-23 it took the removal from 17
+    to 28 dB, and Silero caught 9 of 10 visitors over Pepper instead of 1.
+
+    Args:
+        floor_db: lowest gain (dB).
+        overestimate: factor on the estimated remaining echo.
+        reference_term: also use Pepper's reference (the fading-tail term).
+        smoothing: decision-directed smoothing of the a-priori ratio.
+        reference_delay_frames: the reference's lead on the echo, in hops
+            (VoiceActivity gives it 32 ms early, plus the path).
+        tail_decay_db: how fast the reference's tail fades, dB per hop.
+        memory_frames: about how many frames of Pepper speaking the factors
+            are learnt over.
+    """
+
+    N = 512
+    HOP = 256
+    LATENCY = N - HOP
+
+    def __init__(self, floor_db=-30.0, overestimate=4.0, reference_term=True, smoothing=0.9,
+                 reference_delay_frames=3, tail_decay_db=4.0, memory_frames=600):
+        """Store the settings; start with nothing learnt."""
+        self.floor = 10.0 ** (float(floor_db) / 20.0)
+        self.overestimate = float(overestimate)
+        self.reference_term = bool(reference_term)
+        self.smoothing = float(smoothing)
+        self.delay_frames = int(reference_delay_frames)
+        self.decay = 10.0 ** (-float(tail_decay_db) / 10.0)
+        self.forget = 1.0 - 1.0 / float(memory_frames)
+        self.window = np.sqrt(np.hanning(self.N + 1)[:self.N])
+        self.reset()
+
+    def reset(self):
+        """Forget the factors learnt and all buffered audio."""
+        bins = self.N // 2 + 1
+        eps = 1e-10
+        self.s_re = np.full(bins, eps)
+        self.s_ee = np.full(bins, eps)
+        self.s_rx = np.full(bins, eps)
+        self.s_xx = np.full(bins, eps)
+        self.leak = np.full(bins, 0.1)
+        self.coupling = np.zeros(bins)
+        self.echo_level = None
+        self.clear()
+
+    def clear(self):
+        """Forget the buffered audio (after a gap), keeping what was learnt."""
+        bins = self.N // 2 + 1
+        self.frames = np.zeros((3, self.N))
+        self.overlap = np.zeros(self.N)
+        self.history = deque(maxlen=self.delay_frames + 1)
+        self.tail = np.zeros(bins)
+        self.noise = np.full(bins, 1e-8)
+        self.gain_prev = np.ones(bins)
+        self.ratio_prev = np.zeros(bins)
+
+    def process(self, residual, echo, reference, learn=True):
+        """Take one hop of each signal; return one hop of the suppressed residual.
+
+        *learn*: the factors may learn from this hop. VoiceActivity allows it
+        only while the canceller is doing its job and nobody is speaking:
+        while the canceller is still learning, what it leaves is most of
+        Pepper's voice, and the suppressor would learn to turn down
+        anything like it, a visitor included.
+        """
+        h = self.HOP
+        for i, x in enumerate((residual, echo, reference)):
+            self.frames[i, :-h] = self.frames[i, h:]
+            self.frames[i, -h:] = x
+        spectra = np.fft.rfft(self.frames * self.window, axis=1)
+        p_res, p_echo, p_ref = np.abs(spectra) ** 2
+        self.history.append(p_ref)
+        current = self.history[0] if len(self.history) > self.delay_frames else 0.0
+        self.tail = np.maximum(current, self.decay * self.tail)
+        self.noise = np.where(p_res < self.noise, 0.9 * self.noise + 0.1 * p_res,
+                              self.noise * 1.002 + 1e-13)
+        total = float(p_echo.sum())
+        if total > 1e-9:
+            # A running (geometric) level of Pepper's echo, to tell strong frames
+            self.echo_level = (total if self.echo_level is None
+                               else float(np.exp(0.99 * np.log(self.echo_level)
+                                                 + 0.01 * np.log(total))))
+        if learn and self.echo_level is not None and total > 0.05 * self.echo_level:
+            self._learn(p_res, p_echo)
+        estimate = self.leak * p_echo
+        if self.reference_term:
+            estimate = estimate + self.coupling * self.tail
+        estimate = self.overestimate * estimate
+        ratio = p_res / (estimate + 1e-12)
+        prior = (self.smoothing * self.gain_prev ** 2 * self.ratio_prev
+                 + (1.0 - self.smoothing) * np.maximum(ratio - 1.0, 0.0))
+        gain = np.maximum(prior / (1.0 + prior), self.floor)
+        self.gain_prev, self.ratio_prev = gain, ratio
+        self.overlap += np.fft.irfft(spectra[0] * gain, self.N) * self.window
+        out = self.overlap[:h].copy()
+        self.overlap[:-h] = self.overlap[h:]
+        self.overlap[-h:] = 0.0
+        return out
+
+    def _learn(self, p_res, p_echo):
+        """Update the leak and coupling factors from one frame with Pepper's echo."""
+        a, b = self.forget, 1.0 - self.forget
+        w = (p_res < 4.0 * p_echo + self.noise).astype(float)    # not a visitor
+        self.s_re = a * self.s_re + b * w * p_res * p_echo
+        self.s_ee = a * self.s_ee + b * w * p_echo * p_echo
+        self.leak = np.clip(self.s_re / self.s_ee, 0.005, 1.0)
+        if self.reference_term:
+            rest = np.maximum(p_res - self.leak * p_echo, 0.0)
+            w2 = w * (self.tail > 0)
+            self.s_rx = a * self.s_rx + b * w2 * rest * self.tail
+            self.s_xx = a * self.s_xx + b * w2 * self.tail * self.tail
+            self.coupling = np.clip(self.s_rx / self.s_xx, 0.0, 0.5)
+
+
 class _Utterance:
     """One stretch of Pepper's speech, played without a gap."""
 
@@ -370,6 +574,49 @@ class SpeechRule:
         return frame.probability >= (self.neg_threshold if speaking else self.speech_threshold)
 
 
+class RefreshedVad:
+    """A voice activity detector whose recurrent state never gets old.
+
+    Silero VAD carries a recurrent state from frame to frame. Run for
+    minutes on what the canceller leaves of Pepper's voice, that state goes
+    deaf: on the robot (2026-12-23) a visitor clearly audible in the
+    residual never reached 0.25, while a fresh instance on the same frames
+    reached 0.95. Two instances run on every frame, each reset every
+    *period* frames, half a period apart; the answer comes from the one
+    reset longer ago, so it always has between half a period and a period
+    of context.
+
+    Args:
+        make: callable returning a new detector: callable(512 float32
+            samples) -> probability, with reset_states().
+        period: frames between resets of each instance (at least 2).
+    """
+
+    def __init__(self, make, period):
+        """Create the two instances."""
+        self.vads = [make(), make()]
+        self.period = max(2, int(period))
+        self.count = 0
+
+    def __call__(self, frame):
+        """Return the speech probability of one frame."""
+        half = self.period // 2
+        ages = [(self.count + j * half) % self.period for j in range(2)]
+        probabilities = []
+        for vad, age in zip(self.vads, ages):
+            if age == 0:
+                vad.reset_states()
+            probabilities.append(float(vad(frame)))
+        self.count += 1
+        return probabilities[int(np.argmax(ages))]
+
+    def reset_states(self):
+        """Forget both states (they then start again half a period apart)."""
+        for vad in self.vads:
+            vad.reset_states()
+        self.count = 0
+
+
 class SpeakingState:
     """Speech frames to `speaking`: on after min_frames of them, off after hangover_frames without.
 
@@ -450,8 +697,14 @@ class VoiceActivity:
             own recurrent state (a second Silero VAD instance).
         residual_filter: callable applied, in order, to each frame of what
             the canceller leaves before the detector hears it (the front
-            end's hum notches), or None. The canceller itself needs a fixed
-            path, so it works on the beam before hum removal.
+            end's hum notches), or None.
+        channels: microphones in each process() block. With more than one,
+            each gets its own canceller and the residuals are combined with
+            *beam_weights* (StreamingEnhancer, 16 ms late).
+        beam_weights: (F, channels) beamformer weights, for channels > 1.
+        front_channel: the column the delay is measured on.
+        suppressor: ResidualEchoSuppressor keyword arguments, or None: the
+            detector then hears the canceller's output as it is.
         initial_delay_s: delay assumed until it has been measured.
         delay_range_s: (min, max) delay searched for the first measurement.
         filter_ms: length of the echo path the canceller models.
@@ -476,7 +729,8 @@ class VoiceActivity:
                  speech_threshold=0.7, neg_threshold=0.35, echo_speech_threshold=0.8,
                  echo_margin_db=0.0, min_reduction_db=12.0, min_speech_s=0.25,
                  hangover_s=0.4, echo_tail_s=0.3, settle_s=0.5, rate=RATE, record=False,
-                 residual_filter=None):
+                 residual_filter=None, channels=1, beam_weights=None, front_channel=0,
+                 suppressor=None):
         """Set up the canceller and an empty timeline."""
         self.vad = vad
         self.residual_filter = residual_filter
@@ -488,7 +742,23 @@ class VoiceActivity:
         self.delay_measured = False
         self.lead = int(round(self.LEAD_S * rate))
         partitions = max(1, int(round(filter_ms / 1000.0 * rate / self.BLOCK)))
-        self.canceller = EchoCanceller(self.BLOCK, partitions)
+        self.channels = int(channels)
+        self.front_channel = int(front_channel)
+        if self.channels > 1:
+            if beam_weights is None or np.shape(beam_weights)[1] != self.channels:
+                raise ValueError('VoiceActivity: %d channels need (F, %d) beam weights'
+                                 % (self.channels, self.channels))
+            self.canceller = EchoCancellers(self.channels, self.BLOCK, partitions)
+        else:
+            self.canceller = EchoCanceller(self.BLOCK, partitions)
+        self.beam_weights = beam_weights if self.channels > 1 else None
+        self.suppressor_settings = dict(suppressor) if suppressor is not None else None
+        self.suppressor = (ResidualEchoSuppressor(**self.suppressor_settings)
+                           if self.suppressor_settings is not None else None)
+        # What the detector hears is this many samples behind the microphones
+        self.latency = ((StreamingEnhancer.LATENCY if self.beam_weights is not None else 0)
+                        + (ResidualEchoSuppressor.LATENCY if self.suppressor else 0))
+        self._build_stages()
         self.timeline = ReferenceTimeline(rate)
         self.rule = SpeechRule(speech_threshold, neg_threshold, echo_speech_threshold,
                                echo_margin_db, self.MAX_ECHO_CORRELATION, min_reduction_db)
@@ -512,11 +782,23 @@ class VoiceActivity:
         """Return whether someone other than Pepper is speaking, as of the last frame."""
         return self.speaking_state.speaking
 
+    def _build_stages(self):
+        """Fresh beams and delay lines (no audio buffered)."""
+        self.beams = None
+        if self.beam_weights is not None:
+            # microphones, residuals, echo estimates; the reference waits as long
+            self.beams = [StreamingEnhancer(self.beam_weights) for _ in range(3)]
+            self.reference_delay = Delay(StreamingEnhancer.LATENCY)
+        if self.suppressor is not None:
+            self.suppressor.clear()
+            self.suppressor_delays = [Delay(ResidualEchoSuppressor.LATENCY) for _ in range(3)]
+
     def _reset_stream(self):
         """Forget the partial block and frame, and the speaking state."""
-        self.pending = np.zeros(0, np.float32)
+        self.pending = (np.zeros((0, self.channels), np.float32) if self.channels > 1
+                        else np.zeros(0, np.float32))
         self.block_start = self.count
-        self.frame_parts = ([], [], [])      # microphone, residual, echo
+        self.frame_parts = ([], [], [], [])  # microphone, residual, echo, what the VAD hears
         self.frame_start = self.count
         self.settled_from = self.count + self.settle
         self.speaking_state.reset()
@@ -530,6 +812,7 @@ class VoiceActivity:
         self.history_start = self.count
         if hasattr(self.vad, 'reset_states'):
             self.vad.reset_states()
+        self._build_stages()
         self._reset_stream()
 
     def add_reference(self, samples, arrival=None, sample_rate=REFERENCE_RATE):
@@ -543,16 +826,24 @@ class VoiceActivity:
         self.timeline.add(samples, arrival, sample_rate)
 
     def process(self, microphone):
-        """Process 16 kHz microphone samples (the front end's output); return the VoiceState."""
+        """Process 16 kHz microphone samples, (n,) or (n, channels); return the VoiceState."""
         microphone = np.asarray(microphone, np.float32)
-        self.count += microphone.size
-        self.history = np.concatenate([self.history, microphone])
+        if self.channels > 1:
+            if microphone.ndim != 2 or microphone.shape[1] != self.channels:
+                raise ValueError('VoiceActivity: expected (n, %d) microphone samples, got %s'
+                                 % (self.channels, microphone.shape))
+            front = microphone[:, self.front_channel]
+        else:
+            microphone = microphone.reshape(-1)
+            front = microphone
+        self.count += microphone.shape[0]
+        self.history = np.concatenate([self.history, front])
         excess = self.history.size - int(self.HISTORY_S * self.rate)
         if excess > 0:
             self.history = self.history[excess:]
             self.history_start += excess
         self.pending = np.concatenate([self.pending, microphone])
-        while self.pending.size >= self.BLOCK:
+        while self.pending.shape[0] >= self.BLOCK:
             block, self.pending = self.pending[:self.BLOCK], self.pending[self.BLOCK:]
             self._process_block(block)
         self._check_delays()
@@ -665,20 +956,37 @@ class VoiceActivity:
         state = self.speaking_state
         self.canceller.adapting = aligned and not (state.speaking or state.starting)
         residual, echo = self.canceller.process(reference, block)
+        if self.beams is not None:
+            block, residual, echo = (b.process(x) for b, x in zip(self.beams,
+                                                                  (block, residual, echo)))
+            reference = self.reference_delay.process(reference)
+        heard = residual
+        if self.suppressor is not None:
+            learn = (self.canceller.adapting and len(self.reductions) >= 8
+                     and self._typical_reduction() >= self.min_reduction_db)
+            heard = self.suppressor.process(residual, echo, reference, learn)
+            block, residual, echo = (d.process(x) for d, x in zip(self.suppressor_delays,
+                                                                  (block, residual, echo)))
         self.block_start += self.BLOCK
         parts = self.frame_parts
-        parts[0].append(block)
-        parts[1].append(residual)
-        parts[2].append(echo)
+        for part, x in zip(parts, (block, residual, echo, heard)):
+            part.append(x)
         if len(parts[0]) * self.BLOCK >= self.FRAME:
-            mic, res, est = (np.concatenate(p) for p in parts)
-            self.frame_parts = ([], [], [])
-            self._decide(self.frame_start, mic, res, est)
+            mic, res, est, vad_in = (np.concatenate(p) for p in parts)
+            self.frame_parts = ([], [], [], [])
+            # The beam and the suppressor make what is decided on `latency` late
+            self._decide(self.frame_start - self.latency, mic, res, est, vad_in)
             self.frame_start = self.block_start
 
-    def _decide(self, start, mic, residual, echo):
-        """Classify one frame and update `speaking`."""
-        heard_by_vad = residual if self.residual_filter is None else self.residual_filter(residual)
+    def _decide(self, start, mic, residual, echo, heard=None):
+        """Classify one frame and update `speaking`.
+
+        *heard* is what the detector hears (the suppressor's output), by
+        default the residual; the loudness and correlation checks use the
+        canceller's residual and echo estimate.
+        """
+        heard = residual if heard is None else heard
+        heard_by_vad = heard if self.residual_filter is None else self.residual_filter(heard)
         probability = float(self.vad(np.asarray(heard_by_vad, np.float32)))
         utterances = self.timeline.heard(start, start + self.FRAME, self.delay, self.tail)
         heard = bool(utterances)

@@ -156,6 +156,7 @@ speech_recognition:
     gaze_required: true           # false: any speech counts as addressed
     voice_min_speech_s: 0.25      # speech this long before voice_activity turns on
     voice_hangover_s: 0.4         # ... and this long without it before it turns off
+    voice_vad_reset_s: 2.0        # Silero's state reset this often (two staggered copies); 0 = never
 
     # Echo cancelling (Pepper's voice, while it speaks)
     echo_initial_delay_s: 0.7     # send -> heard, until measured (GCC-PHAT, each sentence)
@@ -169,8 +170,12 @@ speech_recognition:
     # removes echo_min_reduction_db. Tune on the robot:
     # tools/evaluate_voice_activity.py
     echo_speech_threshold: 0.8
-    echo_margin_db: 0.0
+    echo_margin_db: -3.0          # 2026-12-23 session: 9/10 caught over Pepper, 0 false stops (0 dB: 7/10)
     echo_min_reduction_db: 12.0
+    echo_microphones: all         # all: a canceller per microphone, delay-and-sum; front_left: one
+    echo_suppressor_enabled: true # residual echo suppressor after the cancellers (for the detector)
+    echo_suppressor_floor_db: -30.0
+    echo_suppressor_overestimate: 4.0
 
 # =============================================================================
 # speech_event_localization (sound_localization node)

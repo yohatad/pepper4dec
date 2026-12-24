@@ -23,13 +23,16 @@ Publishers (on every microphone message, about 12 a second):
 """
 
 from collections import deque
+import math
 import time
 
 import numpy as np
+from scipy.signal import resample_poly
 from std_msgs.msg import Bool
 
-from .speech_event_echo import REFERENCE_RATE, VoiceActivity
-from .speech_event_front_end import HumRemover
+from .speech_event_echo import REFERENCE_RATE, RATE, RefreshedVad, VoiceActivity
+from .speech_event_front_end import (beamformer_weights, CHANNEL_FRONT_LEFT, Decimator,
+                                     HumRemover)
 
 
 # speech_recognition parameters that set VoiceActivity, with their defaults
@@ -44,9 +47,27 @@ ACTIVITY_PARAMETERS = {
     'echo_min_reduction_db': 12.0,
     'voice_min_speech_s': 0.25,
     'voice_hangover_s': 0.4,
+    'voice_vad_reset_s': 2.0,
+    'echo_microphones': 'all',
+    'echo_suppressor_enabled': True,
+    'echo_suppressor_floor_db': -30.0,
+    'echo_suppressor_overestimate': 4.0,
     'speech_threshold': 0.7,
     'neg_threshold': 0.35,
 }
+
+
+def voice_vad(make, reset_s):
+    """Return the detector VoiceActivity runs on what the canceller leaves.
+
+    Args:
+        make: callable returning a new Silero VAD instance.
+        reset_s: each of two instances is reset this often (RefreshedVad);
+            0 runs a single instance without resets.
+    """
+    if reset_s <= 0:
+        return make()
+    return RefreshedVad(make, int(round(reset_s * RATE / VoiceActivity.FRAME)))
 
 
 def activity_settings(values):
@@ -69,7 +90,11 @@ def activity_settings(values):
         echo_margin_db=float(v['echo_margin_db']),
         min_reduction_db=float(v['echo_min_reduction_db']),
         min_speech_s=float(v['voice_min_speech_s']),
-        hangover_s=float(v['voice_hangover_s']))
+        hangover_s=float(v['voice_hangover_s']),
+        microphones=str(v['echo_microphones']),
+        suppressor=(dict(floor_db=float(v['echo_suppressor_floor_db']),
+                         overestimate=float(v['echo_suppressor_overestimate']))
+                    if bool(v['echo_suppressor_enabled']) else None))
 
 
 class AddressedLatch:
@@ -154,6 +179,17 @@ def stamp_seconds(header):
     return t if t > 0 else None
 
 
+def microphones(msg):
+    """Return an AudioBuffer's channels: (float32 (n, channels), rate, channel_map), or None."""
+    rate = int(msg.frequency)
+    channel_map = list(msg.channel_map)
+    data = np.asarray(msg.data, dtype=np.int16)
+    if rate <= 0 or not channel_map or data.size < len(channel_map):
+        return None
+    frames = data[:data.size - data.size % len(channel_map)].reshape(-1, len(channel_map))
+    return frames.astype(np.float32) / 32768.0, rate, channel_map
+
+
 def first_channel(msg):
     """Return an AudioBuffer's first channel as (float32 samples, +-1, rate), or None if empty."""
     rate = int(msg.frequency)
@@ -168,8 +204,12 @@ def first_channel(msg):
 class VoiceTracker:
     """VoiceActivity as speech_recognition runs it, without ROS.
 
-    Adds to VoiceActivity what the node needs around it: the front end's hum
-    notches mirrored on what the canceller leaves, each chunk of Pepper's
+    Adds to VoiceActivity what the node needs around it: the microphones
+    picked (echo_microphones: all four, with delay-and-sum weights from the
+    message's channel_map, or the front-left one) and decimated to 16 kHz
+    with a filter that carries across messages (the cancellers need one
+    continuous signal), the front end's hum notches
+    mirrored on what the canceller leaves, each chunk of Pepper's
     speech placed on the microphone's sample count (MicrophoneClock), and
     the mutual-gaze latch. Times are seconds on one clock: time.monotonic()
     in the node, the bag's receive times in tools/evaluate_voice_activity.py.
@@ -197,34 +237,99 @@ class VoiceTracker:
             self.mirror = HumRemover(highpass_hz=hum['highpass_hz'],
                                      bandwidth_hz=hum['bandwidth_hz'],
                                      fixed_frequencies=[])
-        self.activity = VoiceActivity(
-            vad, residual_filter=None if self.mirror is None else self.mirror.process,
-            record=record, **activity)
+        self.vad = vad
+        self.record = record
+        self.settings = dict(activity)
+        self.use_all = self.settings.pop('microphones', 'front_left') == 'all'
+        self.channel_map = None     # of the microphones the detector was built for
+        self.layout_note = None     # why it uses one microphone, when asked for all
+        self.activity = self._build(1)
         self.latch = AddressedLatch(gaze_window_s, gaze_required)
         self.clock = MicrophoneClock(self.activity.rate)
+        self.decimator = Decimator(1)
         self.chunks = deque()       # (samples, rate, now, stamp), for microphone()
         self.looks = deque()        # times of mutual gaze, for microphone()
         self.state = None
         self.addressed = False
 
-    def microphone(self, beam, hum_lines, now, stamp=None):
+    def _build(self, channels, weights=None, front=0):
+        """Return a VoiceActivity for *channels* microphones."""
+        return VoiceActivity(
+            self.vad, residual_filter=None if self.mirror is None else self.mirror.process,
+            record=self.record, channels=channels, beam_weights=weights, front_channel=front,
+            **self.settings)
+
+    def _layout(self, samples, channel_map):
+        """Pick the microphones for this message; rebuild the detector when they change.
+
+        echo_microphones 'all': every microphone gets a canceller and the
+        residuals are delay-and-summed toward the front. Otherwise, or when
+        the channels are not Pepper's head microphones, the front-left one
+        alone (the first channel without a channel map).
+        """
+        if samples.ndim == 1:
+            return samples
+        channel_map = list(channel_map) if channel_map is not None else []
+        front = (channel_map.index(CHANNEL_FRONT_LEFT)
+                 if CHANNEL_FRONT_LEFT in channel_map else 0)
+        if self.use_all and samples.shape[1] > 1 and len(channel_map) == samples.shape[1]:
+            if channel_map != self.channel_map:
+                try:
+                    weights = beamformer_weights('delay_and_sum', channel_map)
+                except ValueError as exc:
+                    weights = None
+                    self.layout_note = str(exc)
+                    self.channel_map = list(channel_map)    # not tried again
+                if weights is not None:
+                    self._rebuild(self._build(len(channel_map), weights, front), channel_map)
+            if self.activity.channels > 1:
+                return samples
+        elif self.use_all and self.layout_note is None:
+            self.layout_note = 'one channel or no channel map'
+        if self.activity.channels != 1:
+            self._rebuild(self._build(1), channel_map)
+        return samples[:, front]
+
+    def _rebuild(self, activity, channel_map):
+        """Use *activity* from now on (a new microphone layout: the stream starts again)."""
+        started = self.activity.count > 0
+        self.activity = activity
+        self.channel_map = list(channel_map)
+        self.decimator = Decimator(activity.channels)
+        if started:
+            self.clock.reset()
+
+    def microphone(self, samples, rate, hum_lines, now, stamp=None, channel_map=None):
         """Process one microphone message; return (VoiceState, addressed).
 
         Args:
-            beam: the front end's beam before hum removal, float32 at 16 kHz.
+            samples: float32, +-1: all microphones, (n, channels) as
+                microphones() gives them, or one, (n,).
+            rate: their sample rate: 48 kHz (Pepper) or 16 kHz.
             hum_lines: the front end's notch frequencies now (Hz).
             now: when it was handled (s).
             stamp: its header stamp (s), or None (MicrophoneClock).
+            channel_map: the AudioBuffer channel of each column.
         """
+        samples = self._layout(np.asarray(samples, np.float32), channel_map)
         while self.looks:
             self.latch.gaze(self.looks.popleft())
         while self.chunks:
-            samples, rate, handled, chunk_stamp = self.chunks.popleft()
-            self.activity.add_reference(samples, self.clock.at(handled, chunk_stamp), rate)
+            chunk, chunk_rate, handled, chunk_stamp = self.chunks.popleft()
+            self.activity.add_reference(chunk, self.clock.at(handled, chunk_stamp), chunk_rate)
         if self.mirror is not None and list(hum_lines) != self.mirror.frequencies():
             self.mirror.set_frequencies(hum_lines)
-        self.state = self.activity.process(beam)
-        self.clock.heard(self.activity.count, len(beam), now, stamp)
+        mono = samples.ndim == 1
+        block = samples[:, None] if mono else samples
+        if rate == 3 * self.activity.rate:
+            block = self.decimator.process(block).astype(np.float32)
+        elif rate != self.activity.rate:
+            g = math.gcd(int(rate), self.activity.rate)
+            block = resample_poly(block, self.activity.rate // g, int(rate) // g,
+                                  axis=0).astype(np.float32)
+        samples = block[:, 0] if mono else block
+        self.state = self.activity.process(samples)
+        self.clock.heard(self.activity.count, samples.shape[0], now, stamp)
         self.addressed = self.latch.update(self.state.speaking, now)
         return self.state, self.addressed
 
@@ -244,6 +349,7 @@ class VoiceTracker:
     def reset(self):
         """Start again after a gap in the microphone stream."""
         self.chunks.clear()
+        self.decimator = Decimator(self.activity.channels)
         self.activity.reset()
         self.clock.reset()
 
@@ -313,20 +419,41 @@ class VoiceActivityMonitor:
         """Start again after a gap in the microphone stream."""
         self.tracker.reset()
 
-    def process(self, beam, hum_lines, arrived, stamp=None):
-        """Process one microphone message's beam (16 kHz, before hum removal); publish.
+    def process(self, samples, rate, hum_lines, arrived, stamp=None, channel_map=None):
+        """Process one microphone message; publish.
 
         Args:
-            beam: float32 samples, +-1.
+            samples: float32, +-1, (n, channels) (microphones()) or (n,).
+            rate: their sample rate (Hz).
             hum_lines: the front end's notch frequencies now (Hz).
             arrived: time.monotonic() when the message arrived.
             stamp: the message's header stamp (s), or None.
+            channel_map: the AudioBuffer channel of each column.
         """
         before, was_addressed = self.tracker.state, self.tracker.addressed
-        state, addressed = self.tracker.microphone(beam, hum_lines, arrived, stamp)
+        layout = (self.tracker.channel_map, self.tracker.layout_note)
+        state, addressed = self.tracker.microphone(samples, rate, hum_lines, arrived, stamp,
+                                                   channel_map)
+        if (self.tracker.channel_map, self.tracker.layout_note) != layout:
+            self.log_layout()
         self.voice_pub.publish(Bool(data=bool(state.speaking)))
         self.addressed_pub.publish(Bool(data=bool(addressed)))
         self.log_changes(before, was_addressed, state, addressed)
+
+    def log_layout(self):
+        """Log which microphones the canceller uses."""
+        log = self.node.get_logger()
+        activity = self.tracker.activity
+        if activity.channels > 1:
+            log.info(f"Voice activity: {activity.channels} microphones "
+                     f"(channel_map {self.tracker.channel_map}), one echo canceller each, "
+                     "delay-and-sum"
+                     + (", residual echo suppressor" if activity.suppressor else ""))
+        else:
+            log.info("Voice activity: the front-left microphone"
+                     + (f" ({self.tracker.layout_note})" if self.tracker.use_all
+                        and self.tracker.layout_note else "")
+                     + (", residual echo suppressor" if activity.suppressor else ""))
 
     def log_changes(self, before, was_addressed, state, addressed):
         """Log what changed: the delay once found, and (verbose) speech and Pepper's sentences."""

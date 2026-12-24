@@ -57,7 +57,8 @@ from faster_whisper import WhisperModel
 from scipy.signal import resample_poly
 from .speech_event_front_end import BEAMFORMERS, FrontEnd
 from .speech_event_voice import (
-    ACTIVITY_PARAMETERS, activity_settings, stamp_seconds, VoiceActivityMonitor)
+    ACTIVITY_PARAMETERS, activity_settings, microphones, stamp_seconds, voice_vad,
+    VoiceActivityMonitor)
 
 
 def save_utterance(directory, audio, text, rate=16000, when=None):
@@ -105,6 +106,11 @@ class OnnxWrapper():
         opts = onnxruntime.SessionOptions()
         opts.inter_op_num_threads = 4
         opts.intra_op_num_threads = 4
+        # ONNX Runtime's worker threads spin by default while waiting for work,
+        # keeping their cores busy between Silero's sub-millisecond runs (as
+        # dec_common's onnx_session.h does for the C++ nodes).
+        opts.add_session_config_entry('session.intra_op.allow_spinning', '0')
+        opts.add_session_config_entry('session.inter_op.allow_spinning', '0')
 
         available_providers = onnxruntime.get_available_providers()
 
@@ -276,6 +282,11 @@ class SpeechRecognitionNode(LifecycleNode):
         self.declare_parameter("gaze_required", True)
         self.declare_parameter("voice_min_speech_s", 0.25)
         self.declare_parameter("voice_hangover_s", 0.4)
+        self.declare_parameter("voice_vad_reset_s", 2.0)
+        self.declare_parameter("echo_microphones", "all")
+        self.declare_parameter("echo_suppressor_enabled", True)
+        self.declare_parameter("echo_suppressor_floor_db", -30.0)
+        self.declare_parameter("echo_suppressor_overestimate", 4.0)
         self.declare_parameter("echo_initial_delay_s", 0.7)
         self.declare_parameter("echo_delay_min_s", 0.1)
         self.declare_parameter("echo_delay_max_s", 1.5)
@@ -439,7 +450,9 @@ class SpeechRecognitionNode(LifecycleNode):
         if self.voice_activity_enabled:
             try:
                 self.voice_monitor = VoiceActivityMonitor(
-                    self, OnnxWrapper(silero_path), self.voice_activity_settings(),
+                    self, voice_vad(lambda: OnnxWrapper(silero_path),
+                                    float(self.get_parameter("voice_vad_reset_s").value)),
+                    self.voice_activity_settings(),
                     hum=(self.front_end.hum if self.front_end is not None else None))
             except Exception as e:
                 self.get_logger().error(f"Failed to set up voice activity: {e}")
@@ -945,20 +958,16 @@ class SpeechRecognitionNode(LifecycleNode):
         self.feed_vad(resampled_audio, intense)
 
     def process_voice_activity(self, msg: AudioBuffer, enhanced, arrived: float):
-        """Feed the voice activity monitor this message's beam, before hum removal.
+        """Feed the voice activity monitor this message's microphones.
 
-        Without the front end (or when the message bypassed it), the
-        front-left microphone resampled to 16 kHz instead, and no notches.
+        With the front end's hum notches, when it ran on the message.
         """
-        stamp = stamp_seconds(msg.header)
-        if enhanced is not None:
-            self.voice_monitor.process(self.front_end.beam(),
-                                       self.front_end.hum_frequencies(), arrived, stamp)
+        mic = microphones(msg)
+        if mic is None:
             return
-        audio_48k, freq_in = self.parse_audio_buffer(msg)
-        if audio_48k is not None:
-            self.voice_monitor.process(self.resample_to_16k(audio_48k, freq_in), [], arrived,
-                                       stamp)
+        lines = self.front_end.hum_frequencies() if enhanced is not None else []
+        self.voice_monitor.process(mic[0], mic[1], lines, arrived, stamp_seconds(msg.header),
+                                   mic[2])
 
     def feed_vad(self, audio: np.ndarray, intense: bool):
         """Run 16 kHz audio through the VAD in 512-sample chunks, keeping the lookback.

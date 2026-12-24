@@ -55,12 +55,10 @@ within the DEC project.
 
 import argparse
 import json
-import math
 import os
 import sys
 
 import numpy as np
-from scipy.signal import resample_poly
 import yaml
 
 HERE = os.path.dirname(os.path.abspath(__file__))
@@ -69,7 +67,8 @@ sys.path.insert(0, PACKAGE)
 from speech_event.speech_event_echo import SpeakingState, SpeechRule  # noqa: E402
 from speech_event.speech_event_front_end import FrontEnd  # noqa: E402
 from speech_event.speech_event_voice import (  # noqa: E402
-    ACTIVITY_PARAMETERS, activity_settings, first_channel, stamp_seconds, VoiceTracker)
+    ACTIVITY_PARAMETERS, activity_settings, first_channel, microphones, stamp_seconds,
+    voice_vad, VoiceTracker)
 
 CONFIG = os.path.join(PACKAGE, 'config', 'speech_event_configuration.yaml')
 SILERO = os.path.join(PACKAGE, 'models', 'silero_vad.onnx')
@@ -147,21 +146,6 @@ def read_bag(path, topics):
         yield topic, deserialize_message(data, classes[topic]), stamp * 1e-9
 
 
-def front_left(msg):
-    """The front-left microphone at 16 kHz, as the node uses it without the front end."""
-    from naoqi_bridge_msgs.msg import AudioBuffer
-    channel_map = list(msg.channel_map)
-    data = np.asarray(msg.data, dtype=np.int16)
-    if not channel_map or data.size < len(channel_map):
-        return None
-    frames = data[:data.size - data.size % len(channel_map)].reshape(-1, len(channel_map))
-    front = AudioBuffer.CHANNEL_FRONT_LEFT
-    column = channel_map.index(front) if front in channel_map else 0
-    rate = int(msg.frequency)
-    g = math.gcd(rate, 16000)
-    return resample_poly(frames[:, column] / 32767.0, 16000 // g, rate // g).astype(np.float32)
-
-
 # ── Replay ───────────────────────────────────────────────────────────────────
 
 class Replay:
@@ -201,15 +185,15 @@ def replay(bag, params, vad):
                 tracker.reset()         # the node's audio-gap watchdog
                 out.gaps += 1
             last_mic = t
-            beam, lines = None, []
+            lines = []
             if front_end is not None and front_end.process(
                     msg.data, msg.channel_map, int(msg.frequency)) is not None:
-                beam, lines = front_end.beam(), front_end.hum_frequencies()
-            if beam is None:
-                beam = front_left(msg)
-                if beam is None:
-                    continue
-            state, addressed = tracker.microphone(beam, lines, t, stamp_seconds(msg.header))
+                lines = front_end.hum_frequencies()
+            mic = microphones(msg)
+            if mic is None:
+                continue
+            state, addressed = tracker.microphone(mic[0], mic[1], lines, t,
+                                                  stamp_seconds(msg.header), mic[2])
             out.mic.append((t, tracker.activity.count, state.speaking, addressed,
                             state.pepper_heard))
             if not out.delays or out.delays[-1][1] != state.delay_s:
@@ -549,7 +533,9 @@ def main():
 
     params = load_parameters(args.config, args.set)
     from speech_event.speech_event_implementation import OnnxWrapper
-    rep = replay(args.bag, params, OnnxWrapper(SILERO, force_onnx_cpu=True))
+    rep = replay(args.bag, params,
+                 voice_vad(lambda: OnnxWrapper(SILERO, force_onnx_cpu=True),
+                           float(params['voice_vad_reset_s'])))
     if not rep.mic:
         raise SystemExit(f"No {params['microphone_topic']} in {args.bag}")
     out = report(rep, params, args)
