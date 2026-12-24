@@ -1,8 +1,10 @@
 """speech_event_front_end.py
 
 Streaming signal processing for Pepper's four head microphones, the front end
-of the speech_recognition node (FrontEnd, at the end of this file). No ROS
-dependency, so it is unit-tested with synthetic signals and reused offline
+of the speech_recognition node (FrontEnd, at the end of this file), and the
+reading of naoqi_bridge_msgs/AudioBuffer messages (microphones, channel,
+first_channel) for every node and tool of the package. No ROS dependency, so
+it is unit-tested with synthetic signals and reused offline
 (tools/evaluate_front_ends.py):
 
   1. Decimator: 48 kHz -> 16 kHz (the rate Silero VAD and Whisper use) with
@@ -85,6 +87,49 @@ MIC_POSITIONS = {
 }
 
 BEAMFORMERS = ('none', 'delay_and_sum', 'superdirective')
+
+
+def microphones(msg):
+    """Return an AudioBuffer's channels: (float32 (n, channels) in +-1, rate, channel_map), or None.
+
+    The one place a naoqi_bridge_msgs/AudioBuffer is unpacked: the int16
+    samples are interleaved per frame, in channel_map order.
+    """
+    rate = int(msg.frequency)
+    channel_map = list(msg.channel_map)
+    data = np.asarray(msg.data, dtype=np.int16)
+    if rate <= 0 or not channel_map or data.size < len(channel_map):
+        return None
+    frames = data[:data.size - data.size % len(channel_map)].reshape(-1, len(channel_map))
+    return frames.astype(np.float32) / 32768.0, rate, channel_map
+
+
+def channel(samples, channel_map, which, fallback=None):
+    """Return the column of *samples* for AudioBuffer channel *which*.
+
+    A channel the message lacks gives a copy of *fallback*, or zeros.
+    """
+    channel_map = list(channel_map)
+    if which in channel_map:
+        return samples[:, channel_map.index(which)]
+    if fallback is not None:
+        return np.copy(fallback)
+    return np.zeros(len(samples), dtype=np.float32)
+
+
+def first_channel(msg):
+    """Return an AudioBuffer's first channel as (float32 samples, +-1, rate), or None if empty.
+
+    For mono audio such as Pepper's speech on /text_to_speech/reference_audio,
+    whose channel_map may be empty.
+    """
+    rate = int(msg.frequency)
+    channels = max(1, len(msg.channel_map))
+    data = np.asarray(msg.data, dtype=np.int16)
+    if rate <= 0 or data.size < channels:
+        return None
+    samples = data[:data.size - data.size % channels].reshape(-1, channels)[:, 0]
+    return samples.astype(np.float32) / 32768.0, rate
 
 
 def stft_frequencies():
@@ -492,55 +537,21 @@ class HumRemover:
         return np.concatenate(out) if out else x
 
 
-class Pipeline:
-    """Decimator + StreamingEnhancer, for 48 kHz int16 frames from /audio.
+class FrontEnd:
+    """The speech_recognition node's front end: four microphones in, 16 kHz mono out.
+
+    Decimator, then StreamingEnhancer (beamformer and optional post-filter),
+    then HumRemover on the mono output. The chain is built for the input's
+    channel_map and rebuilt when it changes. process() returns None for input
+    it cannot use (not 48 kHz, a channel that is not one of the four head
+    microphones, or no front-left microphone for 'none'), so the caller can
+    fall back to the front-left microphone resampled per message, as
+    speech_event did before.
 
     Args:
-        channel_map (sequence of int): AudioBuffer channel enums of the input.
         beamformer (str): one of BEAMFORMERS.
         azimuth_deg (float): look direction, degrees (0 = forward, + = left).
         min_wng_db (float): white-noise-gain bound for 'superdirective'.
-        postfilter (PostFilter or None): optional noise suppression.
-        hum_remover (HumRemover or None): applied last, to the mono output.
-    """
-
-    def __init__(self, channel_map, beamformer='superdirective', azimuth_deg=0.0,
-                 min_wng_db=-10.0, postfilter=None, hum_remover=None):
-        """Build the weights once; they are fixed for the pipeline's life."""
-        self.channel_map = list(channel_map)
-        self.decimator = Decimator(len(self.channel_map))
-        self.enhancer = StreamingEnhancer(
-            beamformer_weights(beamformer, self.channel_map, azimuth_deg, min_wng_db),
-            postfilter)
-        self.hum_remover = hum_remover
-        self.beam = np.zeros(0)
-
-    def process(self, frames):
-        """Map an (n, M) int16 or float block at 48 kHz to float mono at 16 kHz.
-
-        Input and output are on the same scale (int16 in, int16-range float out).
-        The beam before hum removal is kept in `beam`: a fixed filter of the
-        microphones, unlike the notches, which change with the hum lines found.
-        """
-        x = np.asarray(frames, dtype=np.float64)
-        y = self.enhancer.process(self.decimator.process(x))
-        self.beam = y
-        if self.hum_remover is not None and y.size:
-            y = self.hum_remover.process(y)
-        return y
-
-
-class FrontEnd:
-    """The speech_recognition node's front end: one AudioBuffer in, 16 kHz mono out.
-
-    Wraps a Pipeline, rebuilding it when the message's channel_map changes.
-    Returns None for input it cannot use (not 48 kHz, a channel that is not
-    one of the four head microphones, or no front-left microphone for
-    'none'), so the caller can fall back to the
-    front-left microphone resampled per message, as speech_event did before.
-
-    Args:
-        beamformer, azimuth_deg, min_wng_db: as for Pipeline.
         postfilter_floor_db (float or None): enables the post-filter.
         hum (dict or None): HumRemover keyword arguments; None disables it.
         logger: optional rclpy logger.
@@ -548,7 +559,7 @@ class FrontEnd:
 
     def __init__(self, beamformer='superdirective', azimuth_deg=0.0, min_wng_db=-10.0,
                  postfilter_floor_db=None, hum=None, logger=None):
-        """Store the settings; the pipeline is built on the first message."""
+        """Store the settings; the chain is built on the first message."""
         if beamformer not in BEAMFORMERS:
             raise ValueError('beamformer must be one of %s, not %r' % (BEAMFORMERS, beamformer))
         self.beamformer = beamformer
@@ -557,7 +568,7 @@ class FrontEnd:
         self.postfilter_floor_db = postfilter_floor_db
         self.hum = dict(hum) if hum is not None else None
         self.logger = logger
-        self.pipeline = None
+        self.decimator = self.enhancer = self.hum_remover = None
         self.channel_map = None
         self.unusable = None      # (channel_map, frequency) last refused, logged once
 
@@ -566,39 +577,39 @@ class FrontEnd:
             getattr(self.logger, level)(msg)
 
     def _build(self, channel_map):
+        """Build the chain for *channel_map*; ValueError if it cannot be beamformed."""
+        weights = beamformer_weights(self.beamformer, channel_map, self.azimuth_deg,
+                                     self.min_wng_db)
         postfilter = (PostFilter(gain_floor_db=self.postfilter_floor_db)
                       if self.postfilter_floor_db is not None else None)
-        hum = HumRemover(**self.hum) if self.hum is not None else None
-        self.pipeline = Pipeline(channel_map, self.beamformer, self.azimuth_deg,
-                                 self.min_wng_db, postfilter, hum)
+        self.decimator = Decimator(len(channel_map))
+        self.enhancer = StreamingEnhancer(weights, postfilter)
+        self.hum_remover = HumRemover(**self.hum) if self.hum is not None else None
         self.channel_map = list(channel_map)
 
     def hum_frequencies(self):
         """Hum lines currently notched (Hz); [] without hum removal."""
-        if self.pipeline is None or self.pipeline.hum_remover is None:
+        if self.enhancer is None or self.hum_remover is None:
             return []
-        return self.pipeline.hum_remover.frequencies()
+        return self.hum_remover.frequencies()
 
-    def beam(self):
-        """The last message's beam before hum removal, float32, +-1 (None if it bypassed)."""
-        if self.pipeline is None:
-            return None
-        return (self.pipeline.beam / 32768.0).astype(np.float32)
+    def _refuse(self, channel_map, rate, why):
+        key = (tuple(channel_map), rate)
+        if key != self.unusable:
+            self._log('warning', 'front end: %s; this audio bypasses it' % why)
+            self.unusable = key
+        return None
 
-    def process(self, data, channel_map, frequency):
-        """Enhance one message: int16 interleaved samples -> float32 mono, 16 kHz, +-1.
+    def process(self, samples, rate, channel_map):
+        """Enhance one message's microphones: float (n, channels) in +-1 -> float32 mono, 16 kHz.
 
-        Returns None if this input cannot go through the front end.
+        The arguments are what microphones() returns. Returns None if this
+        input cannot go through the front end.
         """
         channel_map = list(channel_map)
-        if frequency != INPUT_RATE or not channel_map:
-            key = (tuple(channel_map), frequency)
-            if key != self.unusable:
-                self._log('warning', 'front end: input at %d Hz with channels %s; it needs '
-                          '%d Hz, so this audio bypasses it' % (frequency, channel_map,
-                                                                INPUT_RATE))
-                self.unusable = key
-            return None
+        if rate != INPUT_RATE or not channel_map:
+            return self._refuse(channel_map, rate, 'input at %d Hz with channels %s; it needs '
+                                '%d Hz' % (rate, channel_map, INPUT_RATE))
         if channel_map != self.channel_map:
             if self.channel_map is not None:
                 self._log('warning', 'front end: channel_map changed to %s; restarting '
@@ -606,14 +617,13 @@ class FrontEnd:
             try:
                 self._build(channel_map)
             except ValueError as exc:
-                key = (tuple(channel_map), frequency)
-                if key != self.unusable:
-                    self._log('warning', 'front end: %s; this audio bypasses it' % exc)
-                    self.unusable = key
-                self.pipeline = None
+                self.decimator = self.enhancer = self.hum_remover = None
                 self.channel_map = None
-                return None
+                return self._refuse(channel_map, rate, str(exc))
             self._log('info', 'front end: input channel_map %s' % self.channel_map)
-        data = np.asarray(data, dtype=np.int16)
-        frames = data[:data.size - data.size % len(channel_map)].reshape(-1, len(channel_map))
-        return (self.pipeline.process(frames) / 32768.0).astype(np.float32)
+        # The chain runs on the int16 scale, as it was tuned (exact: +-1 is int16 / 2**15).
+        y = self.enhancer.process(self.decimator.process(
+            np.asarray(samples, dtype=np.float64) * 32768.0))
+        if self.hum_remover is not None and y.size:
+            y = self.hum_remover.process(y)
+        return (y / 32768.0).astype(np.float32)

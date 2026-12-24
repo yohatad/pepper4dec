@@ -1,9 +1,13 @@
 """Publish whether someone other than Pepper is speaking, and whether to Pepper.
 
-VoiceActivityMonitor connects speech_event_echo.VoiceActivity to ROS for the
-speech_recognition node. It runs on every microphone message, whether or not
-speech recognition is listening or muted (text_to_speech mutes it while
-Pepper talks).
+VoiceActivity decides, from what speech_event_echo's cancellers leave of the
+microphones, whether someone other than Pepper is speaking.
+VoiceActivityMonitor connects it to ROS for the speech_recognition node. It
+runs on every microphone message, whether or not speech recognition is
+listening or muted (text_to_speech mutes it while Pepper talks).
+
+Also here, for the node's speech recognition: OnnxWrapper runs Silero VAD,
+and SpeechSegmenter cuts speech segments for Whisper from its probabilities.
 
 Subscribers:
     /text_to_speech/reference_audio (naoqi_bridge_msgs/AudioBuffer)
@@ -22,18 +26,39 @@ Publishers (on every microphone message, about 12 a second):
         Stays true until they stop, even if they look away meanwhile.
 """
 
-from collections import deque
+from collections import deque, namedtuple
 import math
+import threading
 import time
 
 import numpy as np
 from scipy.signal import resample_poly
 from std_msgs.msg import Bool
 
-from .speech_event_echo import REFERENCE_RATE, RATE, RefreshedVad, VoiceActivity
+from .speech_event_echo import (decibels, Delay, EchoCanceller, EchoCancellers, estimate_delay,
+                                mean_square, RATE, REFERENCE_RATE, ReferenceTimeline,
+                                ResidualEchoSuppressor)
 from .speech_event_front_end import (beamformer_weights, CHANNEL_FRONT_LEFT, Decimator,
-                                     HumRemover)
+                                     first_channel, HumRemover, StreamingEnhancer)
 
+VoiceState = namedtuple(
+    'VoiceState', 'speaking pepper_heard probability reduction_db delay_s')
+VoiceState.__doc__ = """VoiceActivity's latest decision.
+
+speaking:     someone other than Pepper is speaking.
+pepper_heard: Pepper's voice (or its echo) reaches the microphones now.
+probability:  the voice activity detector's output on the last frame, on
+              the echo-cancelled signal.
+reduction_db: how much of Pepper's voice the canceller removes, typically
+              (median over the last seconds of Pepper speaking); 0 until known.
+delay_s:      time from a chunk's arrival to its sound in the microphones.
+"""
+
+# One decision per frame. Each value is 10*log10 of a mean square, or 0..1.
+FrameFeatures = namedtuple(
+    'FrameFeatures',
+    'start pepper_heard allowed probability mic_db residual_db echo_db '
+    'reduction_db excess_db echo_correlation speech speaking')
 
 # speech_recognition parameters that set VoiceActivity, with their defaults
 ACTIVITY_PARAMETERS = {
@@ -95,6 +120,141 @@ def activity_settings(values):
         suppressor=(dict(floor_db=float(v['echo_suppressor_floor_db']),
                          overestimate=float(v['echo_suppressor_overestimate']))
                     if bool(v['echo_suppressor_enabled']) else None))
+
+
+class OnnxWrapper:
+    """ONNX Runtime wrapper around the Silero VAD model.
+
+    Holds the inference session and the model's recurrent state, and exposes
+    per-chunk speech-probability inference at a fixed 16 kHz sample rate.
+
+    Attributes:
+        session (onnxruntime.InferenceSession): Loaded Silero VAD session.
+        sample_rate (int): Sample rate the model expects (16000 Hz).
+    """
+
+    def __init__(self, path, force_onnx_cpu=False, logger=None):
+        """Load the Silero VAD ONNX model and reset its recurrent state.
+
+        Args:
+            path (str): Path to the Silero VAD .onnx model file.
+            force_onnx_cpu (bool): Run on CPU even when CUDA is available.
+            logger (rclpy.impl.rcutils_logger.RcutilsLogger): Optional logger
+                used to report the selected execution provider.
+        """
+        import onnxruntime   # here, so the module imports without it (tests, tools)
+
+        opts = onnxruntime.SessionOptions()
+        opts.inter_op_num_threads = 4
+        opts.intra_op_num_threads = 4
+        # ONNX Runtime's worker threads spin by default while waiting for work,
+        # keeping their cores busy between Silero's sub-millisecond runs (as
+        # dec_common's onnx_session.h does for the C++ nodes).
+        opts.add_session_config_entry('session.intra_op.allow_spinning', '0')
+        opts.add_session_config_entry('session.inter_op.allow_spinning', '0')
+
+        available_providers = onnxruntime.get_available_providers()
+
+        if force_onnx_cpu:
+            # Explicitly force CPU
+            self.session = onnxruntime.InferenceSession(
+                path, providers=['CPUExecutionProvider'], sess_options=opts)
+            self.device = 'CPU (forced)'
+        else:
+            # Try to use GPU providers in priority order
+            if 'CUDAExecutionProvider' in available_providers:
+                providers = ['CUDAExecutionProvider', 'CPUExecutionProvider']
+            elif 'TensorrtExecutionProvider' in available_providers:
+                providers = ['TensorrtExecutionProvider', 'CPUExecutionProvider']
+            else:
+                providers = ['CPUExecutionProvider']
+
+            self.session = onnxruntime.InferenceSession(
+                path, providers=providers, sess_options=opts)
+
+            # Determine which provider was actually used
+            provider = self.session.get_providers()[0]
+            if 'CUDA' in provider:
+                self.device = 'GPU (CUDA)'
+            elif 'TensorRT' in provider or 'Tensorrt' in provider:
+                self.device = 'GPU (TensorRT)'
+            elif 'CPU' in provider:
+                self.device = 'CPU'
+            else:
+                self.device = provider
+
+        if logger:
+            logger.info(f"Silero VAD using: {self.device}")
+            logger.info(f"Available ONNX providers: {available_providers}")
+            logger.info(f"Active ONNX provider: {self.session.get_providers()[0]}")
+
+        # Always work with 16kHz (since we resample from 48kHz)
+        self.sample_rate = 16000
+        self._lock = threading.Lock()
+        self.reset_states()
+
+    def reset_states(self, batch_size=1):
+        """Zero the model's recurrent state between speech segments.
+
+        Args:
+            batch_size (int): Number of independent audio streams to size the
+                state for.
+        """
+        with self._lock:
+            # context_size = 64 for 16kHz
+            self._state = np.zeros((2, batch_size, 128), dtype=np.float32)
+            self._context = np.zeros((batch_size, 64), dtype=np.float32)
+            self._last_batch_size = batch_size
+
+    def __call__(self, x: np.ndarray) -> float:
+        """
+        Process a single 512-sample chunk at 16kHz.
+
+        Args:
+            x: np.ndarray of shape (512,) at 16kHz
+
+        Returns:
+            float: Speech probability [0, 1]
+        """
+        with self._lock:
+            # float32 is not optional: the ONNX graph's 'input' is float32, and
+            # AudioBuffer arithmetic upstream can leave this float64.
+            x = np.asarray(x, dtype=np.float32)
+
+            # Ensure 2D: (batch_size, samples)
+            if x.ndim == 1:
+                x = x[np.newaxis, :]
+
+            batch_size = x.shape[0]
+
+            # Reset states if batch size changed
+            if batch_size != self._last_batch_size:
+                # reset_states() also acquires this lock, and threading.Lock is not
+                # reentrant, so reset state inline here instead of calling it.
+                self._state = np.zeros((2, batch_size, 128), dtype=np.float32)
+                self._context = np.zeros((batch_size, 64), dtype=np.float32)
+                self._last_batch_size = batch_size
+
+            # Prepend context (64 samples for 16kHz)
+            x_with_context = np.concatenate([self._context, x], axis=1)
+
+            # Run ONNX inference
+            ort_inputs = {
+                'input': x_with_context,
+                'state': self._state,
+                'sr': np.array(self.sample_rate, dtype='int64')
+            }
+            ort_outs = self.session.run(None, ort_inputs)
+            out, state = ort_outs
+
+            # Update state and context for next call. ONNX already returns
+            # numpy, so this is the array itself rather than a wrapper.
+            self._state = state
+            self._context = x_with_context[:, -64:]  # Keep last 64 samples
+            self._last_batch_size = batch_size
+
+            # Return speech probability as scalar
+            return float(out.squeeze())
 
 
 class AddressedLatch:
@@ -177,28 +337,6 @@ def stamp_seconds(header):
     """Return a header's stamp in seconds, or None if it is not set."""
     t = header.stamp.sec + header.stamp.nanosec * 1e-9
     return t if t > 0 else None
-
-
-def microphones(msg):
-    """Return an AudioBuffer's channels: (float32 (n, channels), rate, channel_map), or None."""
-    rate = int(msg.frequency)
-    channel_map = list(msg.channel_map)
-    data = np.asarray(msg.data, dtype=np.int16)
-    if rate <= 0 or not channel_map or data.size < len(channel_map):
-        return None
-    frames = data[:data.size - data.size % len(channel_map)].reshape(-1, len(channel_map))
-    return frames.astype(np.float32) / 32768.0, rate, channel_map
-
-
-def first_channel(msg):
-    """Return an AudioBuffer's first channel as (float32 samples, +-1, rate), or None if empty."""
-    rate = int(msg.frequency)
-    channels = max(1, len(msg.channel_map))
-    data = np.asarray(msg.data, dtype=np.int16)
-    if rate <= 0 or data.size < channels:
-        return None
-    samples = data[:data.size - data.size % channels].reshape(-1, channels)[:, 0]
-    return samples.astype(np.float32) / 32768.0, rate
 
 
 class VoiceTracker:
@@ -500,3 +638,594 @@ class VoiceActivityMonitor:
         """Note mutual gaze: someone in view is looking at Pepper."""
         if any(msg.mutual_gaze):
             self.tracker.gaze(time.monotonic())
+
+
+class SpeechRule:
+    """Whether one frame is someone other than Pepper speaking (see VoiceActivity)."""
+
+    def __init__(self, speech_threshold=0.7, neg_threshold=0.35, echo_speech_threshold=0.8,
+                 echo_margin_db=0.0, max_echo_correlation=0.5, min_reduction_db=12.0):
+        """Store the thresholds."""
+        self.speech_threshold = float(speech_threshold)
+        self.neg_threshold = float(neg_threshold)
+        self.echo_speech_threshold = float(echo_speech_threshold)
+        self.echo_margin_db = float(echo_margin_db)
+        self.max_echo_correlation = float(max_echo_correlation)
+        self.min_reduction_db = float(min_reduction_db)
+
+    def __call__(self, frame, speaking):
+        """Return whether *frame* (FrameFeatures; its speech and speaking unused) is speech.
+
+        *speaking* is the state before the frame: with Pepper silent, speech
+        goes on at the lower neg_threshold.
+        """
+        if frame.pepper_heard:
+            return bool(frame.allowed and frame.reduction_db >= self.min_reduction_db
+                        and frame.probability >= self.echo_speech_threshold
+                        and frame.excess_db >= self.echo_margin_db
+                        and frame.echo_correlation <= self.max_echo_correlation)
+        return frame.probability >= (self.neg_threshold if speaking else self.speech_threshold)
+
+
+class RefreshedVad:
+    """A voice activity detector whose recurrent state never gets old.
+
+    Silero VAD carries a recurrent state from frame to frame. Run for
+    minutes on what the canceller leaves of Pepper's voice, that state goes
+    deaf: on the robot (2026-12-23) a visitor clearly audible in the
+    residual never reached 0.25, while a fresh instance on the same frames
+    reached 0.95. Two instances run on every frame, each reset every
+    *period* frames, half a period apart; the answer comes from the one
+    reset longer ago, so it always has between half a period and a period
+    of context.
+
+    Args:
+        make: callable returning a new detector: callable(512 float32
+            samples) -> probability, with reset_states().
+        period: frames between resets of each instance (at least 2).
+    """
+
+    def __init__(self, make, period):
+        """Create the two instances."""
+        self.vads = [make(), make()]
+        self.period = max(2, int(period))
+        self.count = 0
+
+    def __call__(self, frame):
+        """Return the speech probability of one frame."""
+        half = self.period // 2
+        ages = [(self.count + j * half) % self.period for j in range(2)]
+        probabilities = []
+        for vad, age in zip(self.vads, ages):
+            if age == 0:
+                vad.reset_states()
+            probabilities.append(float(vad(frame)))
+        self.count += 1
+        return probabilities[int(np.argmax(ages))]
+
+    def reset_states(self):
+        """Forget both states (they then start again half a period apart)."""
+        for vad in self.vads:
+            vad.reset_states()
+        self.count = 0
+
+
+class SpeakingState:
+    """Speech frames to `speaking`: on after min_frames of them, off after hangover_frames without.
+
+    One frame missing does not break the run that turns it on.
+    """
+
+    def __init__(self, min_frames, hangover_frames):
+        """Create it, not speaking."""
+        self.min_frames = max(1, int(min_frames))
+        self.hangover_frames = max(1, int(hangover_frames))
+        self.reset()
+
+    def reset(self):
+        """Not speaking, no run."""
+        self.speaking = False
+        self.run = 0
+        self.gap = 0
+        self.quiet = 0
+
+    @property
+    def starting(self):
+        """Speech frames have begun a run that may turn `speaking` on."""
+        return self.run > 0 and not self.speaking
+
+    def update(self, speech):
+        """Advance by one frame; return `speaking`."""
+        if speech:
+            self.run += 1
+            self.gap = 0
+            self.quiet = 0
+            if not self.speaking and self.run >= self.min_frames:
+                self.speaking = True
+            return self.speaking
+        self.quiet += 1
+        if self.speaking:
+            if self.quiet >= self.hangover_frames:
+                self.speaking = False
+                self.run = 0
+            return self.speaking
+        self.gap += 1
+        if self.gap > 1:
+            self.run = 0
+            self.gap = 0
+        return self.speaking
+
+
+class VoiceActivity:
+    """Whether someone other than Pepper is speaking, from 16 kHz microphone audio.
+
+    Feed it the microphone signal with process() and each chunk of Pepper's
+    speech with add_reference() as it arrives. Each 512-sample frame (32 ms)
+    gets a decision:
+
+    * Pepper silent: the voice activity detector on the microphone signal,
+      with the two thresholds speech_event uses (speech_threshold to start,
+      neg_threshold to go on).
+    * Pepper heard: on what the canceller leaves, three conditions: the
+      detector says speech (echo_speech_threshold); it is at least
+      echo_margin_db louder than what usually remains of Pepper's voice; and
+      it does not look like the canceller's own estimate of Pepper's voice
+      (correlation at most 0.5). No decision until this utterance's delay
+      has been measured (about 1.6 s into it) and the canceller has shown,
+      on this utterance, that it removes at least min_reduction_db of
+      Pepper's voice: a canceller still learning, or one that lost track,
+      would otherwise pass what is left of Pepper's voice for a visitor's.
+      In simulation (Pepper's Kokoro voice through a made-up echo path, over
+      the CSSR4Africa recordings of people speaking to Pepper), the detector
+      alone fired on 46 % of a visitor's frames and 4 % of Pepper-only frames;
+      the loudness condition removed most of the rest when the speaker
+      distorts. Tune both on recordings from the robot
+      (tools/evaluate_voice_activity.py).
+
+    `speaking` starts after min_speech_s of such frames (one frame missing
+    allowed) and ends after hangover_s without any.
+
+    Args:
+        vad: callable(512 float32 samples) -> speech probability, with its
+            own recurrent state (a second Silero VAD instance).
+        residual_filter: callable applied, in order, to each frame of what
+            the canceller leaves before the detector hears it (the front
+            end's hum notches), or None.
+        channels: microphones in each process() block. With more than one,
+            each gets its own canceller and the residuals are combined with
+            *beam_weights* (StreamingEnhancer, 16 ms late).
+        beam_weights: (F, channels) beamformer weights, for channels > 1.
+        front_channel: the column the delay is measured on.
+        suppressor: ResidualEchoSuppressor keyword arguments, or None: the
+            detector then hears the canceller's output as it is.
+        initial_delay_s: delay assumed until it has been measured.
+        delay_range_s: (min, max) delay searched for the first measurement.
+        filter_ms: length of the echo path the canceller models.
+        echo_tail_s: Pepper's voice still echoes this long after it ends.
+        settle_s: no decisions this long after the delay changes.
+        record: keep every frame's FrameFeatures in `frames` (for tools).
+    """
+
+    FRAME = 512
+    BLOCK = 256
+    DELAY_WINDOW_S = 0.75     # reference used to measure the delay
+    RECHECK_S = 2.0           # measured again this often during an utterance
+    NARROW_S = 0.15           # later measurements search +-this around the delay
+    MIN_CONFIDENCE = 10.0     # GCC-PHAT peak over median to accept a delay
+    SHIFT_TOLERANCE = 0.02    # samples: a smaller change of delay is left as it is
+    RECHECK_TOLERANCE = 0.5   # samples: later checks of an utterance move it only by more
+    LEAD_S = 0.032            # the filter starts this long before the echo
+    HISTORY_S = 4.0
+    MAX_ECHO_CORRELATION = 0.5
+
+    def __init__(self, vad, initial_delay_s=0.7, delay_range_s=(0.1, 1.5), filter_ms=256.0,
+                 speech_threshold=0.7, neg_threshold=0.35, echo_speech_threshold=0.8,
+                 echo_margin_db=0.0, min_reduction_db=12.0, min_speech_s=0.25,
+                 hangover_s=0.4, echo_tail_s=0.3, settle_s=0.5, rate=RATE, record=False,
+                 residual_filter=None, channels=1, beam_weights=None, front_channel=0,
+                 suppressor=None):
+        """Set up the canceller and an empty timeline."""
+        self.vad = vad
+        self.residual_filter = residual_filter
+        self.rate = int(rate)
+        self.exact_delay = float(initial_delay_s * rate)    # samples, with a fraction
+        self.delay = int(round(self.exact_delay))            # the reference moves by whole ones
+        self.delay_range = (int(round(delay_range_s[0] * rate)),
+                            int(round(delay_range_s[1] * rate)))
+        self.delay_measured = False
+        self.lead = int(round(self.LEAD_S * rate))
+        partitions = max(1, int(round(filter_ms / 1000.0 * rate / self.BLOCK)))
+        self.channels = int(channels)
+        self.front_channel = int(front_channel)
+        if self.channels > 1:
+            if beam_weights is None or np.shape(beam_weights)[1] != self.channels:
+                raise ValueError('VoiceActivity: %d channels need (F, %d) beam weights'
+                                 % (self.channels, self.channels))
+            self.canceller = EchoCancellers(self.channels, self.BLOCK, partitions)
+        else:
+            self.canceller = EchoCanceller(self.BLOCK, partitions)
+        self.beam_weights = beam_weights if self.channels > 1 else None
+        self.suppressor_settings = dict(suppressor) if suppressor is not None else None
+        self.suppressor = (ResidualEchoSuppressor(**self.suppressor_settings)
+                           if self.suppressor_settings is not None else None)
+        # What the detector hears is this many samples behind the microphones
+        self.latency = ((StreamingEnhancer.LATENCY if self.beam_weights is not None else 0)
+                        + (ResidualEchoSuppressor.LATENCY if self.suppressor else 0))
+        self._build_stages()
+        self.timeline = ReferenceTimeline(rate)
+        self.rule = SpeechRule(speech_threshold, neg_threshold, echo_speech_threshold,
+                               echo_margin_db, self.MAX_ECHO_CORRELATION, min_reduction_db)
+        self.min_reduction_db = float(min_reduction_db)
+        self.speaking_state = SpeakingState(int(round(min_speech_s * rate / self.FRAME)),
+                                            int(round(hangover_s * rate / self.FRAME)))
+        self.tail = int(round(echo_tail_s * rate))
+        self.settle = int(round(settle_s * rate))
+        self.record = record
+        self.frames = []
+        self.count = 0                       # microphone samples received
+        self.history = np.zeros(0, np.float32)
+        self.history_start = 0               # sample count of history[0]
+        self.reductions = deque(maxlen=int(3.0 * rate / self.FRAME))
+        self.latest = None                   # the latest utterance heard
+        self.noise = None                    # microphone floor, mean square
+        self._reset_stream()
+
+    @property
+    def speaking(self):
+        """Return whether someone other than Pepper is speaking, as of the last frame."""
+        return self.speaking_state.speaking
+
+    def _build_stages(self):
+        """Fresh beams and delay lines (no audio buffered)."""
+        self.beams = None
+        if self.beam_weights is not None:
+            # microphones, residuals, echo estimates; the reference waits as long
+            self.beams = [StreamingEnhancer(self.beam_weights) for _ in range(3)]
+            self.reference_delay = Delay(StreamingEnhancer.LATENCY)
+        if self.suppressor is not None:
+            self.suppressor.clear()
+            self.suppressor_delays = [Delay(ResidualEchoSuppressor.LATENCY) for _ in range(3)]
+
+    def _reset_stream(self):
+        """Forget the partial block and frame, and the speaking state."""
+        self.pending = (np.zeros((0, self.channels), np.float32) if self.channels > 1
+                        else np.zeros(0, np.float32))
+        self.block_start = self.count
+        self.frame_parts = ([], [], [], [])  # microphone, residual, echo, what the VAD hears
+        self.frame_start = self.count
+        self.settled_from = self.count + self.settle
+        self.speaking_state.reset()
+        self.state = VoiceState(False, False, 0.0, 0.0, self.exact_delay / self.rate)
+
+    def reset(self):
+        """Start again after the microphone stream stopped (the sample count no longer matches)."""
+        self.timeline.clear()
+        self.latest = None
+        self.history = np.zeros(0, np.float32)
+        self.history_start = self.count
+        if hasattr(self.vad, 'reset_states'):
+            self.vad.reset_states()
+        self._build_stages()
+        self._reset_stream()
+
+    def add_reference(self, samples, arrival=None, sample_rate=REFERENCE_RATE):
+        """Add a chunk of Pepper's speech (float, +-1) that arrived at microphone sample *arrival*.
+
+        *arrival* defaults to the samples received so far; the caller can
+        interpolate between microphone messages for a closer value.
+        """
+        if arrival is None:
+            arrival = self.count
+        self.timeline.add(samples, arrival, sample_rate)
+
+    def process(self, microphone):
+        """Process 16 kHz microphone samples, (n,) or (n, channels); return the VoiceState."""
+        microphone = np.asarray(microphone, np.float32)
+        if self.channels > 1:
+            if microphone.ndim != 2 or microphone.shape[1] != self.channels:
+                raise ValueError('VoiceActivity: expected (n, %d) microphone samples, got %s'
+                                 % (self.channels, microphone.shape))
+            front = microphone[:, self.front_channel]
+        else:
+            microphone = microphone.reshape(-1)
+            front = microphone
+        self.count += microphone.shape[0]
+        self.history = np.concatenate([self.history, front])
+        excess = self.history.size - int(self.HISTORY_S * self.rate)
+        if excess > 0:
+            self.history = self.history[excess:]
+            self.history_start += excess
+        self.pending = np.concatenate([self.pending, microphone])
+        while self.pending.shape[0] >= self.BLOCK:
+            block, self.pending = self.pending[:self.BLOCK], self.pending[self.BLOCK:]
+            self._process_block(block)
+        self._check_delays()
+        self.timeline.prune(self.block_start - self.rate, self.delay,
+                            self.tail + self.canceller.partitions * self.BLOCK)
+        return self.state
+
+    # ── Delay ───────────────────────────────────────────────────────────────
+
+    def _microphone(self, start, n):
+        """Return microphone samples start .. start+n-1, or None if not all kept."""
+        a = start - self.history_start
+        if a < 0 or a + n > self.history.size:
+            return None
+        return self.history[a:a + n]
+
+    def _check_delays(self):
+        """Measure the delay on each utterance once enough of it has been heard.
+
+        The first measurement searches delay_range_s; later ones search
+        +-NARROW_S around the current delay, and the whole range again when
+        that finds nothing while the canceller is not doing its job.
+        """
+        window = int(self.DELAY_WINDOW_S * self.rate)
+        narrow = int(self.NARROW_S * self.rate)
+        for u in self.timeline.utterances:
+            while u.next_check + window <= u.length:
+                wide = not self.delay_measured
+                lo, hi = (self.delay_range if wide
+                          else (max(0, self.delay - narrow), self.delay + narrow))
+                if self.count < u.arrival + u.next_check + hi + window:
+                    break                      # not heard yet
+                k0 = u.next_check
+                u.next_check += int(self.RECHECK_S * self.rate)
+                reference = u.segment(k0, window)
+                if mean_square(reference) < 1e-7:
+                    continue
+                found = self._measure(u, k0, reference, lo, hi)
+                lost = self._typical_reduction() < self.min_reduction_db
+                if found is None and not wide and lost:
+                    found = self._measure(u, k0, reference, *self.delay_range)
+                if found is not None:
+                    first = not u.confirmed
+                    u.confirmed = True
+                    self.delay_measured = True
+                    self._set_delay(found, first)
+
+    def _measure(self, u, k0, reference, lo, hi):
+        """Return the delay of *u* from its sample k0 on, searched in lo .. hi (or None)."""
+        microphone = self._microphone(u.arrival + k0 + lo, (hi - lo) + reference.size)
+        if microphone is None:
+            return None
+        lag, confidence = estimate_delay(reference, microphone, hi - lo, self.rate)
+        return lo + lag if confidence >= self.MIN_CONFIDENCE else None
+
+    def _set_delay(self, delay, first=True):
+        """Use *delay* (samples, with a fraction) from now on, keeping the echo path learnt.
+
+        The reference moves by whole samples (realign), the filters by the
+        rest (shift): each of Pepper's utterances starts with its own small
+        offset, and the filters would otherwise take seconds to learn the
+        path again. They learn only from utterances whose delay is measured
+        (_process_block), so on the first measurement of one (*first*) they
+        still hold the path at the previous utterance's delay.
+
+        A later check of the same utterance is used only when the canceller
+        is not doing its job: by then the filters have learnt this
+        utterance at its delay, small errors included, and moving the
+        reference would undo that.
+        """
+        change = delay - self.exact_delay
+        if abs(change) < (self.SHIFT_TOLERANCE if first else self.RECHECK_TOLERANCE):
+            return
+        if not first and (len(self.reductions) >= 8
+                          and self._typical_reduction() >= self.min_reduction_db):
+            return
+        whole = int(round(delay))
+        before = self.exact_delay - self.delay          # the fraction the filters are at
+        if whole != self.delay:
+            self.delay = whole
+            n = (self.canceller.partitions + 1) * self.BLOCK
+            self.canceller.realign(
+                self.timeline.block(self.block_start - n, n, self.delay - self.lead))
+        self.canceller.shift((delay - whole) - before)
+        self.exact_delay = float(delay)
+        if not first:
+            self.reductions.clear()
+        if abs(change) > self.lead:
+            # Further than the filter reaches: what it learnt was not this echo
+            self.reductions.clear()
+            self.settled_from = self.block_start + self.settle
+
+    def _typical_reduction(self):
+        """Return the median echo reduction of the last frames of Pepper speaking (dB)."""
+        return float(np.median(self.reductions)) if self.reductions else 0.0
+
+    # ── Echo cancelling and the decision ────────────────────────────────────
+
+    def _process_block(self, block):
+        """Cancel the echo in one block; decide once a frame is complete."""
+        reference = self.timeline.block(self.block_start, self.BLOCK, self.delay - self.lead)
+        # Learning while someone else speaks, or from an utterance whose delay
+        # is not confirmed yet (and may be a little off), would spoil the
+        # echo path learnt so far; learning before any delay is known would
+        # learn one that moves as soon as it is measured.
+        reach = self.canceller.partitions * self.BLOCK
+        current = self.timeline.heard(self.block_start, self.block_start + self.BLOCK,
+                                      self.delay - self.lead, reach)
+        aligned = self.delay_measured and all(u.confirmed for u in current)
+        state = self.speaking_state
+        self.canceller.adapting = aligned and not (state.speaking or state.starting)
+        residual, echo = self.canceller.process(reference, block)
+        if self.beams is not None:
+            block, residual, echo = (b.process(x) for b, x in zip(self.beams,
+                                                                  (block, residual, echo)))
+            reference = self.reference_delay.process(reference)
+        heard = residual
+        if self.suppressor is not None:
+            learn = (self.canceller.adapting and len(self.reductions) >= 8
+                     and self._typical_reduction() >= self.min_reduction_db)
+            heard = self.suppressor.process(residual, echo, reference, learn)
+            block, residual, echo = (d.process(x) for d, x in zip(self.suppressor_delays,
+                                                                  (block, residual, echo)))
+        self.block_start += self.BLOCK
+        parts = self.frame_parts
+        for part, x in zip(parts, (block, residual, echo, heard)):
+            part.append(x)
+        if len(parts[0]) * self.BLOCK >= self.FRAME:
+            mic, res, est, vad_in = (np.concatenate(p) for p in parts)
+            self.frame_parts = ([], [], [], [])
+            # The beam and the suppressor make what is decided on `latency` late
+            self._decide(self.frame_start - self.latency, mic, res, est, vad_in)
+            self.frame_start = self.block_start
+
+    def _decide(self, start, mic, residual, echo, heard=None):
+        """Classify one frame and update `speaking`.
+
+        *heard* is what the detector hears (the suppressor's output), by
+        default the residual; the loudness and correlation checks use the
+        canceller's residual and echo estimate.
+        """
+        heard = residual if heard is None else heard
+        heard_by_vad = heard if self.residual_filter is None else self.residual_filter(heard)
+        probability = float(self.vad(np.asarray(heard_by_vad, np.float32)))
+        utterances = self.timeline.heard(start, start + self.FRAME, self.delay, self.tail)
+        heard = bool(utterances)
+        if heard and utterances[-1] is not self.latest:
+            # A new utterance: how much of it is removed is measured afresh,
+            # so a canceller not yet right for it never passes for a good one
+            self.latest = utterances[-1]
+            self.reductions.clear()
+        p_mic, p_res, p_echo = mean_square(mic), mean_square(residual), mean_square(echo)
+        typical = self._typical_reduction()
+        noise = self.noise if self.noise is not None else 1e-9
+        excess = correlation = 0.0
+        allowed = aligned = True
+        if heard:
+            # Its delay measured: the canceller is aligned with this utterance
+            aligned = all(u.confirmed for u in utterances)
+            expected = p_echo * 10.0 ** (-typical / 10.0) + noise
+            excess = decibels(p_res) - decibels(expected)
+            norm = np.sqrt(p_res * p_echo) * len(residual)
+            correlation = abs(float(np.dot(residual, echo))) / norm if norm > 0 else 0.0
+            # (and the rule: typical at least min_reduction_db)
+            allowed = aligned and start >= self.settled_from and len(self.reductions) >= 8
+        frame = FrameFeatures(start, heard, allowed, probability, decibels(p_mic),
+                              decibels(p_res), decibels(p_echo), typical, excess, correlation,
+                              None, None)
+        was_speaking = self.speaking
+        speech = self.rule(frame, was_speaking)
+        if heard:
+            # What usually remains of Pepper's voice: frames with its echo
+            # clearly above the floor, and nobody else speaking.
+            if aligned and not speech and not was_speaking and p_echo > 4.0 * noise:
+                self.reductions.append(decibels(p_mic) - decibels(p_res))
+        elif probability < self.rule.neg_threshold:
+            self.noise = p_mic if self.noise is None else 0.95 * self.noise + 0.05 * p_mic
+        speaking = self.speaking_state.update(speech)
+        self.state = VoiceState(speaking, heard, probability, self._typical_reduction(),
+                                self.exact_delay / self.rate)
+        if self.record:
+            self.frames.append(frame._replace(speech=speech, speaking=speaking))
+
+
+class SpeechSegmenter:
+    """Speech segments for transcription, cut from 16 kHz audio by a speech probability.
+
+    chunks() splits the audio into the 512-sample chunks the detector takes;
+    the caller gets each chunk's probability and passes both to step(). A
+    segment starts on a chunk at or above speech_threshold, beginning with
+    up to lookback_samples of the audio just before that chunk. It ends after
+    min_silence_chunks chunks below neg_threshold in a row ('silence') or
+    after max_chunks chunks ('max_duration'); end() then gives its audio.
+
+    Attributes:
+        active: a segment is being collected.
+        buffer: the segment's audio so far, a list of float32 arrays (the
+            lookback first).
+        silence_chunks: chunks below neg_threshold since the last speech.
+    """
+
+    CHUNK = 512
+
+    def __init__(self, speech_threshold, neg_threshold, min_silence_chunks, max_chunks,
+                 lookback_samples):
+        """Create it, with no audio and no segment."""
+        self.speech_threshold = speech_threshold
+        self.neg_threshold = neg_threshold
+        self.min_silence_chunks = min_silence_chunks
+        self.max_chunks = max_chunks
+        self.lookback = deque(maxlen=lookback_samples)
+        self.pending = np.zeros(0, dtype=np.float32)
+        self.active = False
+        self.reset()
+
+    def reset(self):
+        """Forget the segment's audio and counts (not `active`)."""
+        self.buffer = []
+        self.silence_chunks = 0
+        self.chunk_count = 0
+
+    def drop(self):
+        """Abandon the segment being collected, if any."""
+        self.active = False
+        self.reset()
+
+    def clear_audio(self):
+        """Forget the lookback and the samples waiting for a whole chunk."""
+        self.lookback.clear()
+        self.pending = np.zeros(0, dtype=np.float32)
+
+    def chunks(self, audio, intense):
+        """Yield the 512-sample chunks of 16 kHz *audio* for the detector, keeping the lookback.
+
+        The lookback holds the audio from just before the chunk being
+        classified, in order: a chunk goes into it only after the caller has
+        classified it (when the generator resumes), so a segment starts with
+        up to lookback_samples of audio from before the chunk that started
+        speech, then that chunk. (Filling the lookback with the whole message
+        first put audio from after that chunk into it and repeated it in the
+        segment.)
+
+        Args:
+            audio: float samples at 16 kHz.
+            intense: the message passed the intensity gate (or speech is
+                being collected); if not, the audio skips the detector and
+                only goes into the lookback.
+        """
+        if not intense:
+            # Lookback only, in order: a partial chunk waiting for the detector came first.
+            self.lookback.extend(self.pending)
+            self.lookback.extend(audio)
+            self.pending = np.zeros(0, dtype=np.float32)
+            return
+        self.pending = np.concatenate([self.pending, audio])
+        while len(self.pending) >= self.CHUNK:
+            chunk = self.pending[:self.CHUNK]
+            self.pending = self.pending[self.CHUNK:]
+            yield chunk
+            self.lookback.extend(chunk)
+
+    def step(self, chunk, probability):
+        """Add one chunk with its speech probability (two thresholds, hysteresis).
+
+        Returns:
+            'start' when it starts a segment, 'silence' or 'max_duration' when
+            the segment should end (then call end()), else None.
+        """
+        is_speech = probability >= self.speech_threshold
+        if not self.active:
+            if not is_speech:
+                return None
+            self.active = True
+            self.silence_chunks = 0
+            self.chunk_count = 1
+            self.buffer = [np.array(list(self.lookback), dtype=np.float32), chunk.copy()]
+            return 'start'
+        self.buffer.append(chunk.copy())
+        self.chunk_count += 1
+        if is_speech:
+            self.silence_chunks = 0
+        elif probability < self.neg_threshold:
+            self.silence_chunks += 1
+            if self.silence_chunks >= self.min_silence_chunks:
+                return 'silence'
+        return 'max_duration' if self.chunk_count >= self.max_chunks else None
+
+    def end(self):
+        """End the segment: return its audio (float32; None if there is none) and forget it."""
+        audio = np.concatenate(self.buffer).astype(np.float32) if self.buffer else None
+        self.drop()
+        return audio

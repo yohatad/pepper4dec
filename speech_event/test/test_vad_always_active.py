@@ -27,6 +27,7 @@ for _name, _attrs in (('onnxruntime', ()), ('faster_whisper', ('WhisperModel',))
         sys.modules[_name] = _stub
 
 from speech_event.speech_event_implementation import SpeechRecognitionNode  # noqa: E402
+from speech_event.speech_event_voice import SpeechSegmenter  # noqa: E402
 
 finalize_speech_segment = SpeechRecognitionNode.finalize_speech_segment
 
@@ -41,18 +42,17 @@ def node(action_server, vad_always_active, goal_active):
     n.transcription_lock = threading.Lock()
     n.is_transcribing = False
     n.sample_rate = 16000
-    n.vad_chunk_size = 512
-    n.silence_chunks = 25
     n.min_speech_duration = 0.3
     n.max_speech_duration_s = 10.0
-    n.speech_active = True
-    n.speech_buffer = [np.zeros(16000, dtype=np.float32)]
+    n.segmenter = SpeechSegmenter(0.7, 0.35, 25, 1000, 3200)
+    n.segmenter.active = True
+    n.segmenter.silence_chunks = 25
+    n.segmenter.buffer = [np.zeros(16000, dtype=np.float32)]
     n.transcribe_worker = mock.Mock()
     n.transcription_executor = mock.Mock()
     n.transcription_submitted_event = mock.Mock()
     n.publish_feedback = mock.Mock()
     n.reset_vad_state = mock.Mock()
-    n.reset_speech_state = mock.Mock()
     n.logger = mock.Mock()
     n.get_logger = mock.Mock(return_value=n.logger)
     n._vlog = mock.Mock()

@@ -10,11 +10,11 @@ Pepper's voice after cancelling and the visitor's voice.
 import numpy as np
 from scipy.signal import butter, lfilter, resample_poly
 from speech_event.speech_event_echo import (
-    EchoCanceller, estimate_delay, ReferenceTimeline, RefreshedVad, ResidualEchoSuppressor,
-    VoiceActivity)
+    EchoCanceller, estimate_delay, ReferenceTimeline, ResidualEchoSuppressor)
 from speech_event.speech_event_front_end import beamformer_weights
 from speech_event.speech_event_voice import (
-    activity_settings, AddressedLatch, MicrophoneClock, voice_vad, VoiceTracker)
+    activity_settings, AddressedLatch, MicrophoneClock, RefreshedVad, voice_vad, VoiceActivity,
+    VoiceTracker)
 
 RATE = 16000
 # The reference's 48 -> 16 kHz decimation filter delays it by 2 ms.

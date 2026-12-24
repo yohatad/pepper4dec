@@ -98,20 +98,26 @@ def test_superdirective_directivity_beats_delay_and_sum_at_low_frequency():
     assert di_db('delay_and_sum', 500) < 1.0
 
 
+def chain(channel_map=CM, **kwargs):
+    """A FrontEnd as a function: (n, channels) blocks on the int16 scale -> 16 kHz, +-1."""
+    fe = dsp.FrontEnd(**kwargs)
+    return lambda x: fe.process(np.asarray(x) / 32768.0, dsp.INPUT_RATE, channel_map)
+
+
 def test_block_size_does_not_change_the_output():
     x = np.random.default_rng(2).standard_normal((48000, 4)) * 1000
-    whole = dsp.Pipeline(CM).process(x)
-    p = dsp.Pipeline(CM)
+    whole = chain()(x)
+    p = chain()
     parts, i = [], 0
     for size in [4096, 1000, 3, 7777, 4096] * 20:
         if i >= len(x):
             break
-        parts.append(p.process(x[i:i + size]))
+        parts.append(p(x[i:i + size]))
         i += size
     pieces = np.concatenate(parts)
     n = min(len(whole), len(pieces))
     assert n > 15000
-    np.testing.assert_allclose(pieces[:n], whole[:n], atol=1e-8)
+    np.testing.assert_allclose(pieces[:n], whole[:n], atol=1e-6)
 
 
 @pytest.mark.parametrize('hz,low,high', [(300, 0.99, 1.01), (3000, 0.99, 1.01),
@@ -243,13 +249,14 @@ def test_set_frequencies_keeps_the_state_of_a_line_that_stays():
     np.testing.assert_allclose(np.concatenate([first, h.process(x[FS * 2:])]), ref, atol=1e-12)
 
 
-def test_pipeline_applies_hum_removal_last():
+def test_front_end_applies_hum_removal_last():
     rng = np.random.default_rng(6)
     x = rng.standard_normal((48000 * 2, 4)) * 1000
-    plain = dsp.Pipeline(CM).process(x)
-    hum = dsp.Pipeline(CM, hum_remover=dsp.HumRemover(fixed_frequencies=[171.0])).process(x)
-    np.testing.assert_allclose(
-        hum, dsp.HumRemover(fixed_frequencies=[171.0]).process(plain), atol=1e-9)
+    plain = chain()(x)
+    hum = chain(hum=dict(fixed_frequencies=[171.0]))(x)
+    expected = dsp.HumRemover(fixed_frequencies=[171.0]).process(
+        plain.astype(np.float64) * 32768.0) / 32768.0
+    np.testing.assert_allclose(hum, expected, atol=1e-5)
 
 
 def test_postfilter_gain_is_what_process_applies():
@@ -267,38 +274,38 @@ HUM_ARGS = dict(highpass_hz=70.0, max_frequency_hz=7500.0, min_prominence_db=10.
 
 
 def messages(x, size=4096):
-    """Split (n, 4) int16 frames into interleaved AudioBuffer-like payloads."""
-    return [x[i:i + size].reshape(-1) for i in range(0, len(x), size)]
+    """Split (n, 4) int16 frames into messages as microphones() gives them: (size, 4), +-1."""
+    return [x[i:i + size] / 32768.0 for i in range(0, len(x), size)]
 
 
-def test_front_end_equals_the_pipeline_scaled_to_one():
+def test_front_end_per_message_equals_one_block():
     x = (np.random.default_rng(8).standard_normal((48000 * 2, 4)) * 1000).astype(np.int16)
     fe = dsp.FrontEnd(hum=HUM_ARGS)
-    out = np.concatenate([fe.process(m, CM, 48000) for m in messages(x)])
-    ref = dsp.Pipeline(CM, hum_remover=dsp.HumRemover(**HUM_ARGS)).process(x) / 32768.0
+    out = np.concatenate([fe.process(m, 48000, CM) for m in messages(x)])
+    ref = chain(hum=HUM_ARGS)(x)
     assert out.dtype == np.float32
     np.testing.assert_allclose(out, ref[:len(out)], atol=1e-6)
 
 
 def test_front_end_bypasses_audio_it_cannot_beamform():
     fe = dsp.FrontEnd()
-    assert fe.process(np.zeros(4096 * 4, np.int16), CM, 16000) is None
-    assert fe.process(np.zeros(4096 * 2, np.int16), [dsp.CHANNEL_FRONT_LEFT, 1], 48000) is None
-    assert dsp.FrontEnd('none').process(np.zeros(4096, np.int16),
-                                        [dsp.CHANNEL_REAR_LEFT], 48000) is None
-    assert fe.process(np.zeros(4096, np.int16), [], 48000) is None
+    assert fe.process(np.zeros((4096, 4)), 16000, CM) is None
+    assert fe.process(np.zeros((4096, 2)), 48000, [dsp.CHANNEL_FRONT_LEFT, 1]) is None
+    assert dsp.FrontEnd('none').process(np.zeros((4096, 1)), 48000,
+                                        [dsp.CHANNEL_REAR_LEFT]) is None
+    assert fe.process(np.zeros((4096, 0)), 48000, []) is None
     # and recovers when usable audio arrives
-    assert fe.process(np.zeros(4096 * 4, np.int16), CM, 48000).size > 0
+    assert fe.process(np.zeros((4096, 4)), 48000, CM).size > 0
 
 
 def test_front_end_restarts_on_a_new_channel_order():
     x = (np.random.default_rng(9).standard_normal((4096 * 6, 4)) * 1000).astype(np.int16)
     fe = dsp.FrontEnd()
     for m in messages(x[:4096 * 3]):
-        fe.process(m, CM, 48000)
+        fe.process(m, 48000, CM)
     swapped = CM[::-1]
-    out = np.concatenate([fe.process(m, swapped, 48000) for m in messages(x[4096 * 3:])])
-    ref = dsp.Pipeline(swapped).process(x[4096 * 3:]) / 32768.0
+    out = np.concatenate([fe.process(m, 48000, swapped) for m in messages(x[4096 * 3:])])
+    ref = chain(swapped)(x[4096 * 3:])
     np.testing.assert_allclose(out, ref[:len(out)], atol=1e-6)
 
 
@@ -310,5 +317,5 @@ def test_front_end_refuses_an_unknown_beamformer():
 def test_front_end_reports_hum_lines():
     assert dsp.FrontEnd().hum_frequencies() == []
     fe = dsp.FrontEnd(hum=dict(HUM_ARGS, fixed_frequencies=[171.0]))
-    fe.process(np.zeros(4096 * 4, np.int16), CM, 48000)
+    fe.process(np.zeros((4096, 4)), 48000, CM)
     assert fe.hum_frequencies() == [171.0]

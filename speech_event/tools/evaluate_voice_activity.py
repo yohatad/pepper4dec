@@ -34,7 +34,7 @@ Report:
                  only learns while nobody speaks, so its output depends a
                  little on the decisions.
 
-Run it in the sound venv (numpy, scipy, onnxruntime, faster_whisper), ROS
+Run it in the sound venv (numpy, scipy, onnxruntime), ROS
 sourced:
 
     source /opt/ros/humble/setup.bash && source ~/ros2_ws/install/setup.bash
@@ -64,10 +64,10 @@ import yaml
 HERE = os.path.dirname(os.path.abspath(__file__))
 PACKAGE = os.path.dirname(HERE)
 sys.path.insert(0, PACKAGE)
-from speech_event.speech_event_echo import SpeakingState, SpeechRule  # noqa: E402
-from speech_event.speech_event_front_end import FrontEnd  # noqa: E402
+from speech_event.speech_event_front_end import (  # noqa: E402
+    first_channel, FrontEnd, microphones)
 from speech_event.speech_event_voice import (  # noqa: E402
-    ACTIVITY_PARAMETERS, activity_settings, first_channel, microphones, stamp_seconds,
+    ACTIVITY_PARAMETERS, activity_settings, OnnxWrapper, SpeakingState, SpeechRule, stamp_seconds,
     voice_vad, VoiceTracker)
 
 CONFIG = os.path.join(PACKAGE, 'config', 'speech_event_configuration.yaml')
@@ -185,13 +185,12 @@ def replay(bag, params, vad):
                 tracker.reset()         # the node's audio-gap watchdog
                 out.gaps += 1
             last_mic = t
-            lines = []
-            if front_end is not None and front_end.process(
-                    msg.data, msg.channel_map, int(msg.frequency)) is not None:
-                lines = front_end.hum_frequencies()
             mic = microphones(msg)
             if mic is None:
                 continue
+            lines = []
+            if front_end is not None and front_end.process(*mic) is not None:
+                lines = front_end.hum_frequencies()
             state, addressed = tracker.microphone(mic[0], mic[1], lines, t,
                                                   stamp_seconds(msg.header), mic[2])
             out.mic.append((t, tracker.activity.count, state.speaking, addressed,
@@ -532,7 +531,6 @@ def main():
     args = ap.parse_args()
 
     params = load_parameters(args.config, args.set)
-    from speech_event.speech_event_implementation import OnnxWrapper
     rep = replay(args.bag, params,
                  voice_vad(lambda: OnnxWrapper(SILERO, force_onnx_cpu=True),
                            float(params['voice_vad_reset_s'])))

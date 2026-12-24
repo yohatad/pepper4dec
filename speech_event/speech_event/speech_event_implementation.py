@@ -3,10 +3,10 @@
 Implements SpeechRecognitionNode, a lifecycle node that turns Pepper's four
 microphones into one enhanced 16 kHz channel (the front end in
 speech_event_front_end.py: beamforming toward the head's look direction and
-fan/mains hum removal), runs Silero VAD over it, detects speech segments,
-and transcribes them with Whisper. Results are either
-published to a topic or returned through an ASR action server, depending on
-the `action_server` parameter.
+fan/mains hum removal), runs Silero VAD over it, cuts speech segments
+(SpeechSegmenter in speech_event_voice.py), and transcribes them with
+Whisper. Results are either published to a topic or returned through an ASR
+action server, depending on the `action_server` parameter.
 
 Lifecycle:
     configure  -> read and validate parameters, load the Silero VAD and Whisper
@@ -39,10 +39,8 @@ import wave
 from datetime import datetime
 import numpy as np
 import os
-import onnxruntime
 import rclpy
 import threading
-from collections import deque
 from concurrent.futures import ThreadPoolExecutor
 from rclpy.action import ActionServer, CancelResponse
 from rclpy.callback_groups import MutuallyExclusiveCallbackGroup
@@ -55,10 +53,11 @@ from std_srvs.srv import SetBool
 from naoqi_bridge_msgs.msg import AudioBuffer
 from faster_whisper import WhisperModel
 from scipy.signal import resample_poly
-from .speech_event_front_end import BEAMFORMERS, FrontEnd
+from .speech_event_front_end import (BEAMFORMERS, channel, CHANNEL_FRONT_LEFT, FrontEnd,
+                                     microphones)
 from .speech_event_voice import (
-    ACTIVITY_PARAMETERS, activity_settings, microphones, stamp_seconds, voice_vad,
-    VoiceActivityMonitor)
+    ACTIVITY_PARAMETERS, activity_settings, OnnxWrapper, SpeechSegmenter, stamp_seconds,
+    voice_vad, VoiceActivityMonitor)
 
 
 def save_utterance(directory, audio, text, rate=16000, when=None):
@@ -81,139 +80,6 @@ def save_utterance(directory, audio, text, rate=16000, when=None):
     with open(stem + ".txt", "w", encoding="utf-8") as f:
         f.write(text + "\n")
     return stem + ".wav"
-
-
-class OnnxWrapper():
-    """ONNX Runtime wrapper around the Silero VAD model.
-
-    Holds the inference session and the model's recurrent state, and exposes
-    per-chunk speech-probability inference at a fixed 16 kHz sample rate.
-
-    Attributes:
-        session (onnxruntime.InferenceSession): Loaded Silero VAD session.
-        sample_rate (int): Sample rate the model expects (16000 Hz).
-    """
-
-    def __init__(self, path, force_onnx_cpu=False, logger=None):
-        """Load the Silero VAD ONNX model and reset its recurrent state.
-
-        Args:
-            path (str): Path to the Silero VAD .onnx model file.
-            force_onnx_cpu (bool): Run on CPU even when CUDA is available.
-            logger (rclpy.impl.rcutils_logger.RcutilsLogger): Optional logger
-                used to report the selected execution provider.
-        """
-        opts = onnxruntime.SessionOptions()
-        opts.inter_op_num_threads = 4
-        opts.intra_op_num_threads = 4
-        # ONNX Runtime's worker threads spin by default while waiting for work,
-        # keeping their cores busy between Silero's sub-millisecond runs (as
-        # dec_common's onnx_session.h does for the C++ nodes).
-        opts.add_session_config_entry('session.intra_op.allow_spinning', '0')
-        opts.add_session_config_entry('session.inter_op.allow_spinning', '0')
-
-        available_providers = onnxruntime.get_available_providers()
-
-        if force_onnx_cpu:
-            # Explicitly force CPU
-            self.session = onnxruntime.InferenceSession(
-                path, providers=['CPUExecutionProvider'], sess_options=opts)
-            self.device = 'CPU (forced)'
-        else:
-            # Try to use GPU providers in priority order
-            if 'CUDAExecutionProvider' in available_providers:
-                providers = ['CUDAExecutionProvider', 'CPUExecutionProvider']
-            elif 'TensorrtExecutionProvider' in available_providers:
-                providers = ['TensorrtExecutionProvider', 'CPUExecutionProvider']
-            else:
-                providers = ['CPUExecutionProvider']
-
-            self.session = onnxruntime.InferenceSession(
-                path, providers=providers, sess_options=opts)
-
-            # Determine which provider was actually used
-            provider = self.session.get_providers()[0]
-            if 'CUDA' in provider:
-                self.device = 'GPU (CUDA)'
-            elif 'TensorRT' in provider or 'Tensorrt' in provider:
-                self.device = 'GPU (TensorRT)'
-            elif 'CPU' in provider:
-                self.device = 'CPU'
-            else:
-                self.device = provider
-
-        if logger:
-            logger.info(f"Silero VAD using: {self.device}")
-            logger.info(f"Available ONNX providers: {available_providers}")
-            logger.info(f"Active ONNX provider: {self.session.get_providers()[0]}")
-
-        # Always work with 16kHz (since we resample from 48kHz)
-        self.sample_rate = 16000
-        self._lock = threading.Lock()
-        self.reset_states()
-
-    def reset_states(self, batch_size=1):
-        """Zero the model's recurrent state between speech segments.
-
-        Args:
-            batch_size (int): Number of independent audio streams to size the
-                state for.
-        """
-        with self._lock:
-            # context_size = 64 for 16kHz
-            self._state = np.zeros((2, batch_size, 128), dtype=np.float32)
-            self._context = np.zeros((batch_size, 64), dtype=np.float32)
-            self._last_batch_size = batch_size
-
-    def __call__(self, x: np.ndarray) -> float:
-        """
-        Process a single 512-sample chunk at 16kHz.
-
-        Args:
-            x: np.ndarray of shape (512,) at 16kHz
-
-        Returns:
-            float: Speech probability [0, 1]
-        """
-        with self._lock:
-            # float32 is not optional: the ONNX graph's 'input' is float32, and
-            # AudioBuffer arithmetic upstream can leave this float64.
-            x = np.asarray(x, dtype=np.float32)
-
-            # Ensure 2D: (batch_size, samples)
-            if x.ndim == 1:
-                x = x[np.newaxis, :]
-
-            batch_size = x.shape[0]
-
-            # Reset states if batch size changed
-            if batch_size != self._last_batch_size:
-                # reset_states() also acquires this lock, and threading.Lock is not
-                # reentrant, so reset state inline here instead of calling it.
-                self._state = np.zeros((2, batch_size, 128), dtype=np.float32)
-                self._context = np.zeros((batch_size, 64), dtype=np.float32)
-                self._last_batch_size = batch_size
-
-            # Prepend context (64 samples for 16kHz)
-            x_with_context = np.concatenate([self._context, x], axis=1)
-
-            # Run ONNX inference
-            ort_inputs = {
-                'input': x_with_context,
-                'state': self._state,
-                'sr': np.array(self.sample_rate, dtype='int64')
-            }
-            ort_outs = self.session.run(None, ort_inputs)
-            out, state = ort_outs
-
-            # Update state and context for next call. ONNX already returns
-            # numpy, so this is the array itself rather than a wrapper.
-            self._state = state
-            self._context = x_with_context[:, -64:]  # Keep last 64 samples
-            self._last_batch_size = batch_size
-
-            # Return speech probability as scalar
-            return float(out.squeeze())
 
 
 class SpeechRecognitionNode(LifecycleNode):
@@ -462,22 +328,13 @@ class SpeechRecognitionNode(LifecycleNode):
                 f"Pepper's voice from {self.voice_monitor.reference_topic} cancelled")
 
         # ── VAD / speech buffers ──────────────────────────────────────────────
-        self.vad_chunk_size = 512
-        self.vad_pending_buffer = np.zeros(0, dtype=np.float32)
-        self.pre_speech_samples = int((self.pre_speech_buffer_ms / 1000.0) * self.sample_rate)
-        self.pre_speech_ring = deque(maxlen=self.pre_speech_samples)
-        self.speech_buffer = []
-        self.speech_active = False
-        self.speech_start_time = None
-        self.silence_chunks = 0
-        self.min_silence_chunks = int(
-            (self.min_silence_duration_ms / 1000.0) * self.sample_rate / self.vad_chunk_size
-        )
-        self.max_speech_chunks = int(
-            self.max_speech_duration_s *
-            self.sample_rate /
-            self.vad_chunk_size)
-        self.speech_chunk_count = 0
+        chunk = SpeechSegmenter.CHUNK
+        self.segmenter = SpeechSegmenter(
+            self.speech_threshold, self.neg_threshold,
+            min_silence_chunks=int(
+                (self.min_silence_duration_ms / 1000.0) * self.sample_rate / chunk),
+            max_chunks=int(self.max_speech_duration_s * self.sample_rate / chunk),
+            lookback_samples=int((self.pre_speech_buffer_ms / 1000.0) * self.sample_rate))
         # Audio-gap watchdog: monotonic time the last audio callback ended,
         # and whether the current gap was already handled.
         self.last_audio_time = None
@@ -607,10 +464,9 @@ class SpeechRecognitionNode(LifecycleNode):
 
         self.listening_enabled = request.data
 
-        if not request.data and self.speech_active:
+        if not request.data and self.segmenter.active:
             # Disabling mid-speech: abandon the partial buffer to avoid stale state.
-            self.speech_active = False
-            self.reset_speech_state()
+            self.segmenter.drop()
             self.get_logger().info("Speech buffer cleared due to listening disable")
 
         state = "enabled" if request.data else "disabled"
@@ -821,47 +677,6 @@ class SpeechRecognitionNode(LifecycleNode):
     # =========================================================================
     # Audio Parsing
     # =========================================================================
-    def parse_audio_buffer(self, msg):
-        """
-        Convert naoqi_bridge_msgs/AudioBuffer to single-channel audio at 48kHz.
-
-        Returns:
-            tuple: (audio_48k, freq_in) or (None, None) on failure
-        """
-        try:
-            freq_in = int(msg.frequency)
-            channel_map = list(msg.channel_map)
-            channels = len(channel_map)
-            data = np.asarray(msg.data, dtype=np.int16)
-
-            if channels == 0 or data.size == 0:
-                return None, None
-
-            # De-interleave
-            num_frames = data.size // channels
-            if num_frames <= 0:
-                return None, None
-
-            frames = data[:num_frames *
-                          channels].reshape(num_frames, channels).astype(np.float32) / 32767.0
-
-            # Extract front-left channel (primary microphone)
-            def get_chan(enum_val, fallback=None):
-                """Return one microphone channel, or *fallback* if absent."""
-                if enum_val in channel_map:
-                    idx = channel_map.index(enum_val)
-                    return frames[:, idx]
-                return np.copy(fallback) if fallback is not None else np.zeros(
-                    num_frames, dtype=np.float32)
-
-            FL = get_chan(AudioBuffer.CHANNEL_FRONT_LEFT)
-
-            return FL, freq_in
-
-        except Exception as e:
-            self.get_logger().error(f"AudioBuffer parse error: {e}")
-            return None, None
-
     def resample_to_16k(self, audio_48k: np.ndarray, freq_in: int) -> np.ndarray:
         """Resample audio to 16kHz for VAD/Whisper."""
         if freq_in == self.sample_rate:
@@ -919,7 +734,7 @@ class SpeechRecognitionNode(LifecycleNode):
         1. Front end: four microphones -> one enhanced 16 kHz channel. It runs
            on every message, also while listening is gated off, because its
            filters and hum detection need continuous audio.
-        2. Parse the front-left channel at 48kHz (for the intensity gate, and
+        2. The front-left channel at 48kHz (for the intensity gate, and
            resampled to 16 kHz when the front end is off or bypassed)
         3. Update pre-speech ring buffer (always)
         4. Intensity gate (bypassed during active speech collection)
@@ -929,77 +744,48 @@ class SpeechRecognitionNode(LifecycleNode):
         talks, when speech recognition is muted.
         """
         arrived = time.monotonic()
+        mic = microphones(msg)
+        if mic is None:
+            return
         enhanced = None
         if self.front_end is not None:
-            enhanced = self.front_end.process(msg.data, msg.channel_map, int(msg.frequency))
+            enhanced = self.front_end.process(*mic)
             self.log_hum_lines()
 
         if self.voice_monitor is not None:
-            self.process_voice_activity(msg, enhanced, arrived)
+            self.process_voice_activity(msg, mic, enhanced, arrived)
 
         if not self.should_process_audio():
             return
 
-        # Parse single-channel audio (keep at 48kHz)
-        audio_48k, freq_in = self.parse_audio_buffer(msg)
-        if audio_48k is None:
-            return
+        samples, rate, channel_map = mic
+        front_left = channel(samples, channel_map, CHANNEL_FRONT_LEFT)
 
         # Enhanced audio, or the front-left microphone resampled to 16kHz
         resampled_audio = (enhanced if enhanced is not None
-                           else self.resample_to_16k(audio_48k, freq_in))
+                           else self.resample_to_16k(front_left, rate))
 
         # Intensity gate: only applied when NOT actively collecting speech, to
         # avoid dropping mid-speech frames. Measured on the raw front-left
         # microphone, as before the front end: hum removal lowers the pause
         # level to about the 0.001 threshold, so gating the enhanced audio
         # would start skipping pauses.
-        intense = self.speech_active or self.is_intense_enough(audio_48k)
+        intense = self.segmenter.active or self.is_intense_enough(front_left)
         self.feed_vad(resampled_audio, intense)
 
-    def process_voice_activity(self, msg: AudioBuffer, enhanced, arrived: float):
-        """Feed the voice activity monitor this message's microphones.
+    def process_voice_activity(self, msg: AudioBuffer, mic, enhanced, arrived: float):
+        """Feed the voice activity monitor this message's microphones (from microphones()).
 
         With the front end's hum notches, when it ran on the message.
         """
-        mic = microphones(msg)
-        if mic is None:
-            return
         lines = self.front_end.hum_frequencies() if enhanced is not None else []
         self.voice_monitor.process(mic[0], mic[1], lines, arrived, stamp_seconds(msg.header),
                                    mic[2])
 
     def feed_vad(self, audio: np.ndarray, intense: bool):
-        """Run 16 kHz audio through the VAD in 512-sample chunks, keeping the lookback.
-
-        The pre-speech ring holds the audio from just before the chunk being
-        classified, in order: a chunk goes into it only after the VAD has seen
-        it, so a segment starts with up to pre_speech_buffer_ms of audio from
-        before the chunk that started speech, then that chunk. (Filling the
-        ring with the whole message first put audio from after that chunk into
-        the lookback and repeated it in the segment.)
-
-        Args:
-            audio: float samples at 16 kHz
-            intense: the message passed the intensity gate (or speech is
-                being collected); if not, the audio skips the VAD and only
-                goes into the lookback.
-        """
-        if not intense:
-            # Lookback only, in order: a partial chunk waiting for the VAD came first.
-            self.pre_speech_ring.extend(self.vad_pending_buffer)
-            self.pre_speech_ring.extend(audio)
-            self.vad_pending_buffer = np.zeros(0, dtype=np.float32)
-            return
-
-        self.vad_pending_buffer = np.concatenate([self.vad_pending_buffer, audio])
-
-        # Process all complete 512-sample chunks
-        while len(self.vad_pending_buffer) >= self.vad_chunk_size:
-            vad_chunk = self.vad_pending_buffer[:self.vad_chunk_size]
-            self.vad_pending_buffer = self.vad_pending_buffer[self.vad_chunk_size:]
-            self.process_vad_chunk(vad_chunk)
-            self.pre_speech_ring.extend(vad_chunk)
+        """Run 16 kHz audio through the VAD in 512-sample chunks (SpeechSegmenter.chunks)."""
+        for chunk in self.segmenter.chunks(audio, intense):
+            self.process_vad_chunk(chunk)
 
     def check_audio_gap(self):
         """Close a sentence the audio stream stopped in the middle of.
@@ -1018,7 +804,7 @@ class SpeechRecognitionNode(LifecycleNode):
         if gap_s < self.audio_gap_timeout_s:
             return
         self.gap_handled = True
-        if self.speech_active:
+        if self.segmenter.active:
             self.get_logger().warning(
                 f"No audio for {gap_s:.1f}s in the middle of speech; transcribing "
                 "what was heard")
@@ -1028,8 +814,7 @@ class SpeechRecognitionNode(LifecycleNode):
             self.reset_vad_state()
         if getattr(self, "voice_monitor", None) is not None:
             self.voice_monitor.reset()
-        self.pre_speech_ring.clear()
-        self.vad_pending_buffer = np.zeros(0, dtype=np.float32)
+        self.segmenter.clear_audio()
 
     def log_hum_lines(self):
         """With verbose_mode, log the notched hum lines whenever they change."""
@@ -1057,10 +842,9 @@ class SpeechRecognitionNode(LifecycleNode):
             # robot finishing its own sentence, or its echo) must not be
             # transcribed as the visitor's speech, so discard the segment and
             # the VAD's recurrent state and start detection afresh.
-            if self.speech_active:
+            if self.segmenter.active:
                 self._vlog("VAD: dropping segment that started before the goal")
-                self.speech_active = False
-                self.reset_speech_state()
+                self.segmenter.drop()
             self.reset_vad_state()
 
         speech_prob = self.run_silero_vad(vad_chunk)
@@ -1069,52 +853,14 @@ class SpeechRecognitionNode(LifecycleNode):
         prob_msg.data = float(speech_prob)
         self.vad_prob_pub.publish(prob_msg)
 
-        # Two-threshold hysteresis
-        vad_is_speech = speech_prob >= self.speech_threshold
-        vad_is_silence = speech_prob < self.neg_threshold
-
-        with self.action_server_lock:
-            max_chunks = self.max_speech_chunks
-
-        if not self.speech_active and vad_is_speech:
-            # ---- START ----
-            self.speech_active = True
-            self.speech_start_time = time.time()
-            self.silence_chunks = 0
-            self.speech_chunk_count = 1
-
-            pre_speech_audio = np.array(list(self.pre_speech_ring), dtype=np.float32)
-            self.speech_buffer = [pre_speech_audio, vad_chunk.copy()]
-
+        event = self.segmenter.step(vad_chunk, speech_prob)
+        if event == "start":
             self._vlog(f"VAD: speech START (prob={speech_prob:.3f}, "
-                       f"pre-buffer={len(pre_speech_audio)} samples)")
+                       f"pre-buffer={len(self.segmenter.buffer[0])} samples)")
             self.speech_detected_event.set()
             self.publish_feedback("speech")
-
-        elif self.speech_active and vad_is_speech:
-            # ---- CONTINUE ----
-            self.speech_buffer.append(vad_chunk.copy())
-            self.silence_chunks = 0
-            self.speech_chunk_count += 1
-            if self.speech_chunk_count >= max_chunks:
-                self.finalize_speech_segment(speech_prob, reason="max_duration")
-
-        elif self.speech_active and vad_is_silence:
-            # ---- POSSIBLE END ----
-            self.speech_buffer.append(vad_chunk.copy())
-            self.silence_chunks += 1
-            self.speech_chunk_count += 1
-            if self.silence_chunks >= self.min_silence_chunks:
-                self.finalize_speech_segment(speech_prob, reason="silence")
-            elif self.speech_chunk_count >= max_chunks:
-                self.finalize_speech_segment(speech_prob, reason="max_duration")
-
-        elif self.speech_active:
-            # ---- IN BETWEEN THRESHOLDS ----
-            self.speech_buffer.append(vad_chunk.copy())
-            self.speech_chunk_count += 1
-            if self.speech_chunk_count >= max_chunks:
-                self.finalize_speech_segment(speech_prob, reason="max_duration")
+        elif event is not None:
+            self.finalize_speech_segment(speech_prob, reason=event)
 
     def finalize_speech_segment(self, speech_prob: float, reason: str):
         """
@@ -1124,10 +870,11 @@ class SpeechRecognitionNode(LifecycleNode):
           - Action server mode: transcribe_worker sets action_goal_complete.
           - Standalone mode:    transcribe_worker publishes to /speech_event/text.
         """
-        self.speech_active = False
+        silence_duration_s = (self.segmenter.silence_chunks * SpeechSegmenter.CHUNK
+                              / self.sample_rate)
+        speech_audio = self.segmenter.end()
 
         if reason == "silence":
-            silence_duration_s = self.silence_chunks * self.vad_chunk_size / self.sample_rate
             self._vlog(f"VAD: speech END (prob={speech_prob:.3f}, "
                        f"silence={silence_duration_s:.2f}s)")
         elif reason == "audio_gap":
@@ -1138,17 +885,14 @@ class SpeechRecognitionNode(LifecycleNode):
 
         self.reset_vad_state()
 
-        if not self.speech_buffer:
+        if speech_audio is None:
             self.get_logger().warning("Empty speech buffer at finalization")
-            self.reset_speech_state()
             return
 
-        speech_audio = np.concatenate(self.speech_buffer).astype(np.float32)
         duration_s = len(speech_audio) / self.sample_rate
 
         if duration_s < self.min_speech_duration:
             self._vlog(f"Ignoring short segment ({duration_s:.2f}s)")
-            self.reset_speech_state()
             return
 
         # Capture action mode flag before resetting state
@@ -1160,13 +904,11 @@ class SpeechRecognitionNode(LifecycleNode):
         # waiting for it.  Standalone mode (action_server false) has no goals
         # and always transcribes, to /speech_event/text.
         if self.action_server_enabled and self.vad_always_active and not in_action_mode:
-            self.reset_speech_state()
             return
 
         with self.transcription_lock:
             if self.is_transcribing:
                 self.get_logger().warning("Previous transcription still running, skipping...")
-                self.reset_speech_state()
                 return
             self.is_transcribing = True
 
@@ -1181,15 +923,6 @@ class SpeechRecognitionNode(LifecycleNode):
             self.get_logger().error(f"Failed to submit transcription task: {e}")
             with self.transcription_lock:
                 self.is_transcribing = False
-
-        self.reset_speech_state()
-
-    def reset_speech_state(self):
-        """Reset speech collection state."""
-        self.speech_buffer = []
-        self.silence_chunks = 0
-        self.speech_chunk_count = 0
-        self.speech_start_time = None
 
     # =========================================================================
     # Transcription (runs in thread pool, never blocks audio callback)
