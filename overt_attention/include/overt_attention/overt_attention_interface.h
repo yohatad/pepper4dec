@@ -230,9 +230,9 @@ private:
   bool publish_map_flag_ = true;
   int down_w_ = 160;
   int down_h_ = 120;
-  double min_peak_ = 0.25;
+  double min_peak_ = 0.5;
   double overlay_alpha_ = 0.4;
-  int num_peaks_ = 10;
+  int num_peaks_ = 5;
   int peak_min_dist_ = 50;
   double process_hz_ = 1.0;
 
@@ -370,9 +370,9 @@ private:
   double face_pitch_dn_ = -0.7;
 
   // Joint limits for saliency
-  double saliency_yaw_lim_ = 1.8;
-  double saliency_pitch_up_ = 0.4;
-  double saliency_pitch_dn_ = -0.7;
+  double saliency_yaw_lim_ = 1.2;
+  double saliency_pitch_up_ = 0.0;
+  double saliency_pitch_dn_ = -0.3;
 
   // Face parameters
   double face_timeout_ = 2.0;

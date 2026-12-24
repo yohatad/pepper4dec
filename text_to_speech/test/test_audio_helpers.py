@@ -366,3 +366,37 @@ def test_subtitle_message():
     assert json.loads(tts.subtitle_message("Hello there.")) == {"subtitle": "Hello there."}
     assert json.loads(tts.subtitle_message("\\pau=200\\ Murakoze!")) == {"subtitle": "Murakoze!"}
     assert json.loads(tts.subtitle_message("")) == {"subtitle": ""}
+
+
+# ---------------------------------------------------------------------------
+# StreamPacer
+# ---------------------------------------------------------------------------
+
+class _Clock:
+    def __init__(self):
+        self.t = 100.0
+
+    def __call__(self):
+        return self.t
+
+
+def test_stream_pacer_does_not_fall_behind():
+    # Each send takes 25 ms: sleeping the pacer's wait keeps the sends on
+    # schedule, lead_s ahead of playback, instead of 25 ms later per chunk.
+    clock = _Clock()
+    pacer = tts.StreamPacer(lead_s=0.15, clock=clock)
+    assert pacer.wait() == 0.0
+    for _ in range(100):
+        clock.t += 0.025                      # the send itself
+        pacer.sent(0.341)
+        clock.t += pacer.wait()
+    assert abs(clock.t - (100.0 + 0.025 + 100 * 0.341 - 0.15)) < 1e-9
+    assert abs(pacer.remaining() - 0.15) < 1e-9
+
+
+def test_stream_pacer_never_waits_when_behind():
+    clock = _Clock()
+    pacer = tts.StreamPacer(lead_s=0.15, clock=clock)
+    pacer.sent(0.1)
+    clock.t += 1.0                            # a slow synthesiser
+    assert pacer.wait() == 0.0 and pacer.remaining() == 0.0

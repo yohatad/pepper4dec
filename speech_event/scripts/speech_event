@@ -1,3 +1,9 @@
 #!/bin/bash
 source "$HOME/ros2_ws/.venvs/venv_map.sh"
+# Whisper (CTranslate2) is built against the venv's cuDNN. When Silero runs on
+# the GPU first, onnxruntime would otherwise load a system cuDNN of another
+# version and Whisper's warmup aborts (libcudnn_cnn not loadable).
+for d in "$(dirname "$(dirname "$VENV_SOUND")")"/lib/python3*/site-packages/nvidia/cudnn/lib; do
+    [ -d "$d" ] && export LD_LIBRARY_PATH="$d${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}"
+done
 exec "$VENV_SOUND" -m speech_event.speech_event_application "$@"

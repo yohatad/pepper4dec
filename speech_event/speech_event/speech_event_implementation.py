@@ -236,7 +236,7 @@ class SpeechRecognitionNode(LifecycleNode):
         self.declare_parameter("whisper_model_id", "deepdml/faster-whisper-large-v3-turbo-ct2")
         self.declare_parameter("speech_threshold", 0.7)
         self.declare_parameter("neg_threshold", 0.35)
-        self.declare_parameter("min_silence_duration_ms", 300)
+        self.declare_parameter("min_silence_duration_ms", 800)
         self.declare_parameter("max_speech_duration_s", 10.0)
         self.declare_parameter("min_speech_duration", 0.3)
         self.declare_parameter("pre_speech_buffer_ms", 200)
@@ -249,7 +249,7 @@ class SpeechRecognitionNode(LifecycleNode):
         # Save every utterance passed to Whisper (16 kHz WAV + transcript)
         # in this directory; "" = off.
         self.declare_parameter("save_utterances_dir", "")
-        self.declare_parameter("vad_always_active", False)
+        self.declare_parameter("vad_always_active", True)
         # Front end (speech_event_front_end.py). false = the front-left
         # microphone resampled per message, exactly as before it existed.
         self.declare_parameter("front_end_enabled", True)

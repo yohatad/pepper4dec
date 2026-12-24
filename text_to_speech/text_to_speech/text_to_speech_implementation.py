@@ -261,6 +261,43 @@ def audio_to_wav_bytes(audio: np.ndarray, sample_rate: int) -> bytes:
 
 ROBOT_RATE = 48_000
 ROBOT_CHUNK_FRAMES = 16_384  # driver hard cap
+STREAM_LEAD_S = 0.15         # streamed audio queued on Pepper ahead of playback
+
+
+class StreamPacer:
+    """Send streamed audio on a schedule, a little ahead of Pepper's playback.
+
+    Sleeping each chunk's length after sending it added the send's own time
+    (15-25 ms) to every chunk: the stream fell about 5 % behind, Pepper's
+    buffer ran dry every few seconds and it paused about 0.25 s to refill
+    (measured on Pepper, 2026-12-23). Pacing on the clock from the first
+    send keeps *lead_s* of audio queued on Pepper instead.
+    """
+
+    def __init__(self, lead_s=STREAM_LEAD_S, clock=time.monotonic):
+        """Start with nothing sent; *clock* returns seconds."""
+        self.lead_s = lead_s
+        self.clock = clock
+        self.t0 = None
+        self.sent_s = 0.0
+
+    def sent(self, seconds):
+        """Note a chunk of *seconds* of audio sent now."""
+        if self.t0 is None:
+            self.t0 = self.clock()
+        self.sent_s += seconds
+
+    def wait(self):
+        """Return how long to sleep before sending the next chunk."""
+        if self.t0 is None:
+            return 0.0
+        return max(0.0, self.t0 + self.sent_s - self.lead_s - self.clock())
+
+    def remaining(self):
+        """Return how long until everything sent so far has played."""
+        if self.t0 is None:
+            return 0.0
+        return max(0.0, self.t0 + self.sent_s - self.clock())
 
 
 def prepare_stream_audio(

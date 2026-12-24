@@ -74,7 +74,7 @@ text_to_speech_configuration.yaml at launch or `ros2 param set` at runtime):
     sample_rate (int, default: 24000)
     output_device (int, default: -1)
     playback_method (str, default: "stream")
-    stream_volume (float, default: 1.0)
+    stream_volume (float, default: 2.0)
     loudness (float, default: -1): Pepper's loudness, in percent of the
         configured volume (the vol tag for Pepper's voice, a gain on streamed and
         local audio); -1 = the culture knowledge base's expression_loudness
@@ -86,12 +86,12 @@ text_to_speech_configuration.yaml at launch or `ros2 param set` at runtime):
     culture_knowledge_base (str, default: ""): "" = behavior_controller's
         data/cultureKnowledgeBase.yaml
     elevenlabs_api_key (str, default: "")
-    elevenlabs_voice_id (str, default: "21m00Tcm4TlvDq8ikWAM")
+    elevenlabs_voice_id (str, default: "hpp4J3VqNfWAUOO0d1Us")
     elevenlabs_model (str, default: "eleven_turbo_v2_5")
-    elevenlabs_stability (float, default: 0.5)
+    elevenlabs_stability (float, default: 0.83)
     elevenlabs_similarity_boost (float, default: 0.75)
-    elevenlabs_style (float, default: 0.0)
-    elevenlabs_speed (float, default: 1.0)
+    elevenlabs_style (float, default: 0.3)
+    elevenlabs_speed (float, default: 1.05)
     co_speech_gestures_enabled (bool, default: true)
     gesture_config (str, default: "data/co_speech_gestures.yaml")
     gesture_yield_to_actions (str, default: "/gesture_execution,/animate_behavior")
@@ -185,6 +185,7 @@ from .text_to_speech_implementation import (
     ROBOT_RATE,
     SentenceTimeline,
     split_into_sentences,
+    StreamPacer,
     strip_naoqi_tags,
     subtitle_message,
     synthesize_kokoro,
@@ -239,7 +240,7 @@ class TextToSpeechNode(LifecycleNode):
         self.declare_parameter("sample_rate", 24000)
         self.declare_parameter("output_device", -1)
         self.declare_parameter("playback_method", "stream")
-        self.declare_parameter("stream_volume", 1.0)
+        self.declare_parameter("stream_volume", 2.0)
         # Set as 60 or 60.0 with `ros2 param set`: either type is taken.
         self.declare_parameter(
             "loudness", -1.0, ParameterDescriptor(dynamic_typing=True))
@@ -248,12 +249,12 @@ class TextToSpeechNode(LifecycleNode):
         self.declare_parameter("tablet_subtitles", True)
         self.declare_parameter("tablet_display_topic", "/naoqi_driver/tablet/display")
         self.declare_parameter("elevenlabs_api_key", "")
-        self.declare_parameter("elevenlabs_voice_id", "21m00Tcm4TlvDq8ikWAM")
+        self.declare_parameter("elevenlabs_voice_id", "hpp4J3VqNfWAUOO0d1Us")
         self.declare_parameter("elevenlabs_model", "eleven_turbo_v2_5")
-        self.declare_parameter("elevenlabs_stability", 0.5)
+        self.declare_parameter("elevenlabs_stability", 0.83)
         self.declare_parameter("elevenlabs_similarity_boost", 0.75)
-        self.declare_parameter("elevenlabs_style", 0.0)
-        self.declare_parameter("elevenlabs_speed", 1.0)
+        self.declare_parameter("elevenlabs_style", 0.3)
+        self.declare_parameter("elevenlabs_speed", 1.05)
         # Co-speech gestures (text_to_speech_gesture.py)
         self.declare_parameter("co_speech_gestures_enabled", True)
         self.declare_parameter("gesture_config", "data/co_speech_gestures.yaml")
@@ -1024,11 +1025,12 @@ class TextToSpeechNode(LifecycleNode):
             audio = gen if timeline is None else timeline.feed(gen)
             t0 = None
             sent_s = 0.0
+            pacer = StreamPacer(clock=time.monotonic)
             # The request to ElevenLabs is made inside this loop: the first
             # chunk arrives after the API's latency (1.5-1.7 s measured on
             # Pepper, and it varies), so gestures start once that chunk has
             # reached the speaker, not when the request goes out.
-            for audio_list, wait_time in iter_robot_chunks(audio, api_rate, volume):
+            for audio_list, _ in iter_robot_chunks(audio, api_rate, volume):
                 with self.state_lock:
                     if self.stop_requested:
                         return
@@ -1036,8 +1038,10 @@ class TextToSpeechNode(LifecycleNode):
                     return
                 if t0 is None:
                     t0 = time.monotonic()
-                sent_s += len(audio_list) / 4 / ROBOT_RATE   # stereo int16 bytes
-                wait_and_start_sentences(t0, wait_time)
+                seconds = len(audio_list) / 4 / ROBOT_RATE   # stereo int16 bytes
+                sent_s += seconds
+                pacer.sent(seconds)
+                wait_and_start_sentences(t0, pacer.wait())
             if t0 is not None:
                 # The robot plays everything sent by t0 + sent_s, heard
                 # speaker_lag_s later: wait for that (starting any gesture
@@ -1097,19 +1101,21 @@ class TextToSpeechNode(LifecycleNode):
             return float(self.stream_volume) * self.gain()
 
         self.set_mic_enabled(False)
+        pacer = StreamPacer(clock=time.monotonic)
         try:
             self.playback_started()
-            for audio_list, wait_time in prepare_stream_audio(wav_bytes, volume):
+            for audio_list, _ in prepare_stream_audio(wav_bytes, volume):
                 with self.state_lock:
                     if self.stop_requested:
                         break
                 if not self.send_audio_buffer(audio_list):
                     self.get_logger().error(f"{self.node_name}: send_audio_buffer failed")
                     break
-                time.sleep(wait_time)
+                pacer.sent(len(audio_list) / 4 / ROBOT_RATE)   # stereo int16 bytes
+                time.sleep(pacer.wait())
             else:
-                # The last piece has played here; Pepper is speaker_lag_s behind.
-                time.sleep(self.speaker_lag_s)
+                # Wait for the last piece to play; Pepper is speaker_lag_s behind.
+                time.sleep(pacer.remaining() + self.speaker_lag_s)
                 self.wait_for_echo()
         finally:
             self.set_mic_enabled(True)

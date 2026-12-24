@@ -108,8 +108,9 @@ def test_elevenlabs_stream_unmutes_after_the_speaker_lag_and_echo(clock, monkeyp
 
 def test_kokoro_stream_unmutes_after_the_speaker_lag_and_echo(clock, monkeypatch):
     node = Node(clock)
+    second = [0] * (app.ROBOT_RATE * 4)                  # 1 s of stereo int16
     monkeypatch.setattr(app, 'prepare_stream_audio',
-                        lambda wav, volume: iter([([0], 1.0), ([0], 1.0)]))
+                        lambda wav, volume: iter([(second, 0.99), (second, 0.99)]))
     node.play_via_stream(b'wav')
     assert node.events[0][1:] == ('mic', False)
     assert node.unmute_time() == pytest.approx(2.0 + 0.6 + 0.3)
