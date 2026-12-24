@@ -159,6 +159,7 @@ from .text_to_speech_implementation import (
     ROBOT_RATE,
     SentenceTimeline,
     split_into_sentences,
+    StreamPacer,
     strip_naoqi_tags,
     synthesize_kokoro,
     stream_elevenlabs,
@@ -894,11 +895,12 @@ class TextToSpeechNode(LifecycleNode):
             audio = gen if timeline is None else timeline.feed(gen)
             t0 = None
             sent_s = 0.0
+            pacer = StreamPacer(clock=time.monotonic)
             # The request to ElevenLabs is made inside this loop: the first
             # chunk arrives after the API's latency (1.5-1.7 s measured on
             # Pepper, and it varies), so gestures start once that chunk has
             # reached the speaker, not when the request goes out.
-            for audio_list, wait_time in iter_robot_chunks(audio, api_rate, volume):
+            for audio_list, _ in iter_robot_chunks(audio, api_rate, volume):
                 with self.state_lock:
                     if self.stop_requested:
                         return
@@ -906,8 +908,10 @@ class TextToSpeechNode(LifecycleNode):
                     return
                 if t0 is None:
                     t0 = time.monotonic()
-                sent_s += len(audio_list) / 4 / ROBOT_RATE   # stereo int16 bytes
-                wait_and_start_sentences(t0, wait_time)
+                seconds = len(audio_list) / 4 / ROBOT_RATE   # stereo int16 bytes
+                sent_s += seconds
+                pacer.sent(seconds)
+                wait_and_start_sentences(t0, pacer.wait())
             if t0 is not None:
                 # The robot plays everything sent by t0 + sent_s, heard
                 # speaker_lag_s later: wait for that (starting any gesture
@@ -963,19 +967,21 @@ class TextToSpeechNode(LifecycleNode):
         """Play audio via send_audio_buffer service (low-latency streaming)."""
         volume = float(self.stream_volume)
         self.set_mic_enabled(False)
+        pacer = StreamPacer(clock=time.monotonic)
         try:
             self.playback_started()
-            for audio_list, wait_time in prepare_stream_audio(wav_bytes, volume):
+            for audio_list, _ in prepare_stream_audio(wav_bytes, volume):
                 with self.state_lock:
                     if self.stop_requested:
                         break
                 if not self.send_audio_buffer(audio_list):
                     self.get_logger().error(f"{self.node_name}: send_audio_buffer failed")
                     break
-                time.sleep(wait_time)
+                pacer.sent(len(audio_list) / 4 / ROBOT_RATE)   # stereo int16 bytes
+                time.sleep(pacer.wait())
             else:
-                # The last piece has played here; Pepper is speaker_lag_s behind.
-                time.sleep(self.speaker_lag_s)
+                # Wait for the last piece to play; Pepper is speaker_lag_s behind.
+                time.sleep(pacer.remaining() + self.speaker_lag_s)
                 self.wait_for_echo()
         finally:
             self.set_mic_enabled(True)
