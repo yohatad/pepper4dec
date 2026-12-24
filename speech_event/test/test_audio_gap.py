@@ -8,7 +8,6 @@ check_audio_gap on a stand-in for the node, without ROS spinning or models.
 import sys
 import time
 import types
-from collections import deque
 from unittest import mock
 
 import numpy as np
@@ -25,6 +24,7 @@ for _name, _attrs in (('onnxruntime', ()), ('faster_whisper', ('WhisperModel',))
         sys.modules[_name] = _stub
 
 from speech_event.speech_event_implementation import SpeechRecognitionNode  # noqa: E402
+from speech_event.speech_event_voice import SpeechSegmenter  # noqa: E402
 
 check_audio_gap = SpeechRecognitionNode.check_audio_gap
 
@@ -36,9 +36,10 @@ def node(speech_active, seconds_since_audio, timeout=1.0, handled=False):
     n.last_audio_time = (None if seconds_since_audio is None
                          else time.monotonic() - seconds_since_audio)
     n.gap_handled = handled
-    n.speech_active = speech_active
-    n.pre_speech_ring = deque([0.1] * 100, maxlen=3200)
-    n.vad_pending_buffer = np.ones(300, dtype=np.float32)
+    n.segmenter = SpeechSegmenter(0.7, 0.35, 25, 1000, 3200)
+    n.segmenter.active = speech_active
+    n.segmenter.lookback.extend([0.1] * 100)
+    n.segmenter.pending = np.ones(300, dtype=np.float32)
     n.finalize_speech_segment = mock.Mock()
     n.reset_vad_state = mock.Mock()
     n.get_logger = mock.Mock(return_value=mock.Mock())
@@ -56,8 +57,8 @@ def test_a_sentence_cut_off_by_the_stream_is_transcribed():
 def test_audio_from_before_the_gap_is_dropped():
     n = node(speech_active=True, seconds_since_audio=1.5)
     check_audio_gap(n)
-    assert len(n.pre_speech_ring) == 0
-    assert n.vad_pending_buffer.size == 0
+    assert len(n.segmenter.lookback) == 0
+    assert n.segmenter.pending.size == 0
 
 
 def test_a_gap_outside_speech_only_resets_the_vad():
@@ -65,7 +66,7 @@ def test_a_gap_outside_speech_only_resets_the_vad():
     check_audio_gap(n)
     n.finalize_speech_segment.assert_not_called()
     n.reset_vad_state.assert_called_once()
-    assert len(n.pre_speech_ring) == 0
+    assert len(n.segmenter.lookback) == 0
 
 
 def test_nothing_happens_before_the_timeout():
@@ -73,14 +74,14 @@ def test_nothing_happens_before_the_timeout():
     check_audio_gap(n)
     n.finalize_speech_segment.assert_not_called()
     n.reset_vad_state.assert_not_called()
-    assert len(n.pre_speech_ring) == 100
+    assert len(n.segmenter.lookback) == 100
     assert not n.gap_handled
 
 
 def test_a_gap_is_handled_once():
     n = node(speech_active=True, seconds_since_audio=1.5)
     check_audio_gap(n)
-    n.speech_active = True          # even if state changed, no second flush
+    n.segmenter.active = True       # even if state changed, no second flush
     check_audio_gap(n)
     n.finalize_speech_segment.assert_called_once()
 

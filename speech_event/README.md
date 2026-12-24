@@ -396,10 +396,10 @@ speech_event/
 ├── speech_event/
 │   ├── __init__.py
 │   ├── speech_event_application.py           # node entry point, lifecycle node
-│   ├── speech_event_echo.py                  # Pepper's voice cancelled; someone else speaking?
-│   ├── speech_event_front_end.py             # beamforming + hum removal, before VAD
-│   ├── speech_event_implementation.py        # VAD + Whisper transcription
-│   ├── speech_event_voice.py                 # voice activity topics, mutual-gaze latch
+│   ├── speech_event_echo.py                  # Pepper's voice cancelled from the microphones
+│   ├── speech_event_front_end.py             # microphone messages read; beamforming + hum removal
+│   ├── speech_event_implementation.py        # the node: action server, Whisper transcription
+│   ├── speech_event_voice.py                 # Silero, speech segments, voice activity + topics
 │   ├── speech_event_localization.py          # SRP-PHAT sound-source localization node
 │   └── speech_event_recorder.py              # standalone audio recorder (debugging)
 ├── tools/
