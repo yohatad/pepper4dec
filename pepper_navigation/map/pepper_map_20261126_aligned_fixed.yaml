@@ -1,0 +1,7 @@
+image: pepper_map_20261126_aligned_fixed.pgm
+mode: trinary
+resolution: 0.05
+origin: [-3.050000, -81.500000, 0.000000]
+negate: 0
+occupied_thresh: 0.65
+free_thresh: 0.196

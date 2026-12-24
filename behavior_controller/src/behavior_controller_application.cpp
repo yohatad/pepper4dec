@@ -22,6 +22,8 @@
  *       and IsMutualGazeDiscovered.
  *   /speech_event/text (std_msgs/msg/String)
  *       Latest speech transcription — used by ListenForSpeech and GetVisitorResponse.
+ *   /tf (remapped to /tf_nav by the launch file), /tf_static
+ *       map -> base_footprint, Pepper's pose — used by TurnTo.
  *
  * Actions (called by BT action nodes):
  *   /animate_behavior (dec_interfaces/action/AnimateBehavior)
@@ -30,6 +32,8 @@
  *       Execute a deictic/social gesture (GestureNode).
  *   /navigate_to_pose (nav2_msgs/action/NavigateToPose)
  *       Drive to a goal pose via Nav2 (Navigate).
+ *   /spin (nav2_msgs/action/Spin)
+ *       Turn on the spot via Nav2 (TurnTo).
  *   /speech_recognition (dec_interfaces/action/SpeechRecognition)
  *       Run one speech-recognition turn (SpeechRecognitionNode).
  *   /remote_dialogue (dec_interfaces/action/RemoteDialogueTurn)

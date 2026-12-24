@@ -12,14 +12,17 @@
   lab and the DEC (exhibits, welcome, tour question, the standby pose the tour
   starts from and returns to) is in the environment knowledge base.
 
-  The idle animation (AnimateBehavior, StopAnimateBehavior) is skipped when
-  the knowledge base sets idle_animation: false (blackboard {idle_animation}).
-  A skipped AnimateBehavior does not end the Parallel it is in: those need one
-  success, and a skipped child is not one.
+  The idle animation (AnimateBehavior) runs only while Pepper waits for a
+  visitor (DetectVisitor, and the cooldown after a tour), and stops
+  (StopAnimateBehavior) before it first speaks: from then until the goodbye,
+  the TTS node's co-speech gestures move Pepper while it talks.
+  Both are skipped when the knowledge base sets idle_animation: false
+  (blackboard {idle_animation}). A skipped AnimateBehavior does not end the
+  Parallel it is in: that needs one success, and a skipped child is not one.
 
   Overt attention faces the visitor while Pepper speaks and is off while it
-  moves: every drive (NavigateToLocation, DriveToStandby) and each pointing
-  gesture, whose head movement would otherwise fight it.
+  moves: every drive (NavigateToLocation, DriveToStandby), and from turning to
+  an exhibit until Pepper has pointed and turned back (PresentExhibit).
 
   Pepper speaks through text_to_speech (the TTS node), not ALAnimatedSpeech:
   its co-speech gestures give way to gesture_execution, so the deictic
@@ -85,30 +88,24 @@
   <!-- II. Engage Visitor -->
   <BehaviorTree ID="EngageVisitor">
     <Sequence name="EngageVisitorSequence">
-      <!-- Stop animations, perform welcome gesture, then resume -->
+      <!-- The idle animation ends here, before Pepper speaks, and does not
+           come back until the next visitor is awaited: while Pepper talks,
+           the TTS node's co-speech gestures move it. -->
       <Action ID="StopAnimateBehavior" _skipIf="!idle_animation"/>
       <Action ID="Gesture" gesture_type="iconic" gesture_name="welcome" gesture_duration="0"/>
 
-      <!-- Animate in background for the rest of engagement;
-           Parallel succeeds when the inner Sequence completes,
-           then halts AnimateBehavior cleanly -->
-      <Parallel success_count="1" failure_count="1" name="AnimateWhileEngaging">
-        <Action ID="AnimateBehavior" _skipIf="!idle_animation" behavior_type="All" selected_range="0.5" duration_seconds="0"/>
-        <Sequence name="EngageSequence">
-          <!-- Welcome speech -->
-          <Action ID="TTS" text="{welcome_speech}"/>
+      <!-- Welcome speech -->
+      <Action ID="TTS" text="{welcome_speech}"/>
 
-          <!-- Establish mutual gaze with fallback -->
-          <Action ID="SetOvertAttention" enabled="true"/>
-          <Fallback name="EstablishGaze">
-            <Action ID="IsMutualGazeDiscovered" timeout="10.0"/>
-            <Action ID="LogEvent" level="warn" message="Mutual gaze not established, continuing"/>
-          </Fallback>
+      <!-- Establish mutual gaze with fallback -->
+      <Action ID="SetOvertAttention" enabled="true"/>
+      <Fallback name="EstablishGaze">
+        <Action ID="IsMutualGazeDiscovered" timeout="10.0"/>
+        <Action ID="LogEvent" level="warn" message="Mutual gaze not established, continuing"/>
+      </Fallback>
 
-          <!-- Query for tour -->
-          <Action ID="TTS" text="{query_tour_speech}"/>
-        </Sequence>
-      </Parallel>
+      <!-- Query for tour -->
+      <Action ID="TTS" text="{query_tour_speech}"/>
     </Sequence>
   </BehaviorTree>
 
@@ -176,6 +173,7 @@
                 <!-- Select and navigate to exhibit -->
                 <Action ID="SelectExhibit"
                         exhibit_speech="{exhibit_speech}"
+                        exhibit_closing_speech="{exhibit_closing_speech}"
                         exhibit_goal_x="{exhibit_goal_x}"
                         exhibit_goal_y="{exhibit_goal_y}"
                         exhibit_goal_theta="{exhibit_goal_theta}"
@@ -187,47 +185,61 @@
                 <!-- Navigate to location with recovery -->
                 <SubTree ID="NavigateToLocation" _autoremap="true"/>
 
-                <!-- Present exhibit -->
+                <!-- Present exhibit. Pepper arrives facing the visitors, and the
+                     exhibit may be behind it: turn until the arm can reach its
+                     direction, point while speaking, turn back to the visitors
+                     and say the closing message, if there is one.
+                     A stop with no target (0, 0, 0), such as the start and end
+                     stops, is described without turning or pointing; one with no
+                     gesture_message_english is pointed at in silence. A failed
+                     turn or gesture does not fail the stop: only a failed drive
+                     skips it with the "cannot get to this exhibit" apology.
+                     Overt attention is off from the turn to the exhibit until
+                     Pepper faces the visitors again: the head looks at the
+                     exhibit while pointing, and Nav2 does the turning. -->
                 <Sequence name="PresentExhibit">
                   <Action ID="SetOvertAttention" enabled="true"/>
 
-                  <!-- Speak the description and point at the exhibit together.
-                       A stop with no gesture_message_english is pointed at in
-                       silence; one with no target (0, 0, 0), such as the start
-                       and end stops, is described without pointing. A skipped
-                       child counts as done (success_count="-1": all children). -->
+                  <Sequence name="TurnToExhibit"
+                            _skipIf="exhibit_location_x == 0 &amp;&amp; exhibit_location_y == 0 &amp;&amp; exhibit_location_z == 0">
+                    <Action ID="SetOvertAttention" enabled="false"/>
+                    <ForceSuccess>
+                      <Action ID="TurnTo"
+                              target_x="{exhibit_location_x}"
+                              target_y="{exhibit_location_y}"
+                              within_deg="70"/>
+                    </ForceSuccess>
+                  </Sequence>
+
+                  <!-- Speak and point together; a skipped child counts as done
+                       (success_count="-1": all children) -->
                   <Parallel success_count="-1" failure_count="1">
                     <Action ID="TTS" text="{exhibit_speech}"
                             _skipIf="exhibit_speech == ''"/>
-                    <!-- The head turns to the exhibit while pointing, so overt
-                         attention pauses for the gesture only and faces the
-                         visitor again for the rest of the description. If the
-                         gesture fails, attention comes back on and the stop
-                         still succeeds: Pepper describes the exhibit without
-                         pointing. Only a failed drive skips a stop with the
-                         "cannot get to this exhibit" apology. -->
                     <Sequence name="PointThenFaceVisitor">
-                      <Fallback name="PointAtExhibit"
+                      <Sequence name="PointAndTurnBack"
                                 _skipIf="exhibit_location_x == 0 &amp;&amp; exhibit_location_y == 0 &amp;&amp; exhibit_location_z == 0">
-                        <Sequence>
-                          <Action ID="SetOvertAttention" enabled="false"/>
+                        <Fallback name="PointAtExhibit">
                           <Action ID="Gesture"
                                   gesture_type="deictic"
                                   location_x="{exhibit_location_x}"
                                   location_y="{exhibit_location_y}"
                                   location_z="{exhibit_location_z}"
                                   gesture_duration="6000"/>
-                          <Action ID="SetOvertAttention" enabled="true"/>
-                        </Sequence>
-                        <Sequence>
-                          <Action ID="SetOvertAttention" enabled="true"/>
                           <Action ID="LogEvent" level="warn"
                                   message="Could not point at the exhibit; describing it without pointing"/>
-                        </Sequence>
-                      </Fallback>
+                        </Fallback>
+                        <ForceSuccess>
+                          <Action ID="TurnTo" heading="{exhibit_goal_theta}"/>
+                        </ForceSuccess>
+                        <Action ID="SetOvertAttention" enabled="true"/>
+                      </Sequence>
                       <ForceSuccess><Action ID="SetBodyTurn" enabled="true"/></ForceSuccess>
                     </Sequence>
                   </Parallel>
+
+                  <Action ID="TTS" text="{exhibit_closing_speech}"
+                          _skipIf="exhibit_closing_speech == ''"/>
                 </Sequence>
 
                 <!-- Mark exhibit as visited -->
@@ -324,17 +336,15 @@
                 />
       </RetryUntilSuccessful>
 
-      <!-- Animate in background while re-engaging attention and gaze -->
-      <Parallel success_count="1" failure_count="1" name="AnimateWhileGazing">
-        <Action ID="AnimateBehavior" _skipIf="!idle_animation" behavior_type="All" selected_range="0.5" duration_seconds="0"/>
-        <Sequence name="PostNavigationEngagement">
-          <Action ID="SetOvertAttention" enabled="true"/>
-          <Fallback name="PostNavigationGaze">
-            <Action ID="IsMutualGazeDiscovered" timeout="10.0"/>
-            <Action ID="LogEvent" level="info" message="Proceeding without mutual gaze"/>
-          </Fallback>
-        </Sequence>
-      </Parallel>
+      <!-- Re-engage attention and gaze. No idle animation here: Pepper is
+           about to speak, and its base turns would move it off this heading. -->
+      <Sequence name="PostNavigationEngagement">
+        <Action ID="SetOvertAttention" enabled="true"/>
+        <Fallback name="PostNavigationGaze">
+          <Action ID="IsMutualGazeDiscovered" timeout="10.0"/>
+          <Action ID="LogEvent" level="info" message="Proceeding without mutual gaze"/>
+        </Fallback>
+      </Sequence>
     </Sequence>
   </BehaviorTree>
 
@@ -386,9 +396,17 @@
       <output_port name="recoveries">Feedback: number of recovery attempts</output_port>
     </Action>
     
+    <Action ID="TurnTo">
+      <input_port name="heading">Heading to turn to, in the map (radians)</input_port>
+      <input_port name="target_x">Turn towards this point instead: map x (metres)</input_port>
+      <input_port name="target_y">Turn towards this point instead: map y (metres)</input_port>
+      <input_port name="within_deg" default="0.0">Stop turning once the direction is this far to the side (degrees)</input_port>
+    </Action>
+
     <Action ID="SelectExhibit">
       <input_port name="exhibit_list" default="{exhibit_queue}">Queue of remaining location IDs</input_port>
       <output_port name="exhibit_speech">Gesture message loaded from gesture_message_english</output_port>
+      <output_port name="exhibit_closing_speech">Said after pointing (closing_message_english, empty when absent)</output_port>
       <output_port name="exhibit_goal_x">Navigation goal x (metres)</output_port>
       <output_port name="exhibit_goal_y">Navigation goal y (metres)</output_port>
       <output_port name="exhibit_goal_theta">Navigation goal heading (radians)</output_port>

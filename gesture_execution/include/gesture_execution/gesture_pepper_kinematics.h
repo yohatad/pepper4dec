@@ -25,6 +25,21 @@ namespace pepper_kinematics
 constexpr int RIGHT_ARM = 0;
 constexpr int LEFT_ARM = 1;
 
+/// Height of the torso frame (base_link) above the floor, standing: pepper.urdf.
+constexpr double TORSO_HEIGHT_MM = 819.0;
+
+/**
+ * @brief A map point as the arm and head kinematics need it.
+ * @param robot_x, robot_y, robot_theta Robot pose in the map (metres, radians)
+ * @param point_x, point_y Point in the map (metres)
+ * @param point_z Height of the point above the floor (metres)
+ * @return {forward, left, up} in mm from the torso frame, so a point lower than
+ *         the torso has a negative height
+ */
+std::array<double, 3> mapPointInTorsoFrame(
+  double robot_x, double robot_y, double robot_theta,
+  double point_x, double point_y, double point_z);
+
 /** @brief Convert an angle from degrees to radians. */
 double degreesToRadians(double degrees);
 
@@ -58,6 +73,16 @@ std::array<double, 3> getWristPosition(int arm, double theta_1, double theta_2);
  * @return {shoulder_pitch, shoulder_roll} angles in radians
  */
 std::array<double, 2> getArmShoulderAngles(int arm, double elbow_x, double elbow_y, double elbow_z);
+
+/**
+ * @brief Shoulder angles that aim the straight arm at a point: the line from
+ *        the shoulder to the hand passes through it.
+ * @param arm RIGHT_ARM or LEFT_ARM
+ * @param x, y, z Point in the torso frame (mm)
+ * @return {shoulder_pitch, shoulder_roll} in radians; a point the arm would
+ *         have to cross the body for gets the innermost roll
+ */
+std::array<double, 2> getPointingAngles(int arm, double x, double y, double z);
 
 /**
  * @brief Calculate elbow roll angle given shoulder angles and wrist position.

@@ -114,13 +114,13 @@ def generate_launch_description():
             get_package_share_directory('pepper_navigation'), 'pcd'),
         description='Directory holding the pose file.')
     declare_map_pose_file_cmd = DeclareLaunchArgument(
-        'map_pose_file', default_value='sc_pose_20260823.json',
+        'map_pose_file', default_value='sc_pose_20261126.json',
         description='Pose file within map_dir.')
     declare_map_scan_dir_cmd = DeclareLaunchArgument(
         'map_scan_dir',
         default_value=os.path.join(
             get_package_share_directory('pepper_navigation'),
-            'pcd', 'sc_pcd_20260823'),
+            'pcd', 'sc_pcd_20261126'),
         description='Directory holding the per-keyframe <N>.pcd clouds.')
 
     sensor_tf_launch = IncludeLaunchDescription(

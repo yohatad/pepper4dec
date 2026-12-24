@@ -52,6 +52,7 @@ using AnimateBehavior = dec_interfaces::action::AnimateBehavior;
 using ConversationManager = dec_interfaces::action::ConversationManager;
 using Gesture = dec_interfaces::action::Gesture;
 using NavigateToPose = nav2_msgs::action::NavigateToPose;
+using Spin = nav2_msgs::action::Spin;
 using SpeechRecognition = dec_interfaces::action::SpeechRecognition;
 using RemoteDialogueTurn = dec_interfaces::action::RemoteDialogueTurn;
 using ResetDialogueSrv = dec_interfaces::srv::ResetDialogue;
@@ -313,6 +314,87 @@ TEST_F(BtRosTest, NavigateWithoutGoalSendsNothing) {
     });
   auto tree = treeFromText(R"(<Navigate goal_y="1.0"/>)");
 
+  EXPECT_EQ(tickUntilDone(tree), NodeStatus::FAILURE);
+  EXPECT_TRUE(server->goals().empty());
+}
+
+TEST(TurnNeeded, TurnsTheShortWayAndOnlyAsFarAsNeeded) {
+  constexpr double deg = M_PI / 180.0;
+  const auto turn = [deg](double heading, double bearing, double within) {
+      return turnNeeded(heading * deg, bearing * deg, within * deg) / deg;
+    };
+  EXPECT_NEAR(turn(0, 90, 0), 90, 1e-9);
+  EXPECT_NEAR(turn(350, 10, 0), 20, 1e-9);     // across 0
+  EXPECT_NEAR(turn(10, 350, 0), -20, 1e-9);
+  EXPECT_NEAR(turn(293.7, 51.8, 70), 48.1, 1e-9);
+  EXPECT_NEAR(turn(77.6, 263.1, 70), -104.5, 1e-9);
+  EXPECT_EQ(turn(127.5, 138, 70), 0);          // already in reach
+  EXPECT_EQ(turn(0, 2, 0), 0);                 // too little to bother
+  EXPECT_EQ(turn(0, -71, 70), 0);
+}
+
+/// TurnTo tests: /spin recorded, Pepper at (1, 2) facing 90 deg, the pose known to the tree.
+class TurnToTest : public BtRosTest
+{
+protected:
+  BT::Tree turnTree(const std::string & ports, Outcome outcome = Outcome::kSucceed)
+  {
+    server_ = serveAction<Spin>(
+      "/spin", [outcome](const Spin::Goal &) {
+        Reply<Spin> reply;
+        reply.outcome = outcome;
+        return reply;
+      });
+    setRobotPose(1.0, 2.0, M_PI / 2.0);
+    auto tree = treeFromText("<TurnTo " + ports + "/>");
+    std::this_thread::sleep_for(milliseconds(500));   // the pose arrives
+    return tree;
+  }
+
+  std::shared_ptr<bt_test::StubActionServer<Spin>> server_;
+};
+
+TEST_F(TurnToTest, TurnsToAHeading) {
+  auto tree = turnTree(R"(heading="3.14159265")");
+  ASSERT_EQ(tickUntilDone(tree), NodeStatus::SUCCESS);
+  const auto goals = server_->goals();
+  ASSERT_EQ(goals.size(), 1u);
+  EXPECT_NEAR(goals[0].target_yaw, M_PI / 2.0, 1e-4);
+  // Nav2 turns at 0.15 to 0.3 rad/s: at least 10 s for this one.
+  EXPECT_GT(goals[0].time_allowance.sec, 15);
+}
+
+TEST_F(TurnToTest, TurnsUntilAPointIsWithinReach) {
+  // Straight behind and a little to the right: turns right, to 70 deg from it.
+  auto tree = turnTree(R"(target_x="1.5" target_y="0.0" within_deg="70")");
+  ASSERT_EQ(tickUntilDone(tree), NodeStatus::SUCCESS);
+  const auto goals = server_->goals();
+  ASSERT_EQ(goals.size(), 1u);
+  const double off = std::atan2(-2.0, 0.5) - M_PI / 2.0;
+  EXPECT_NEAR(goals[0].target_yaw, off + 70.0 * M_PI / 180.0, 1e-4);
+}
+
+TEST_F(TurnToTest, SucceedsWithoutTurningWhenThePointIsInReach) {
+  auto tree = turnTree(R"(target_x="2.0" target_y="3.0" within_deg="70")");
+  EXPECT_EQ(tickUntilDone(tree), NodeStatus::SUCCESS);
+  EXPECT_TRUE(server_->goals().empty());
+}
+
+TEST_F(TurnToTest, FailsWhenNav2StopsTheTurn) {
+  auto tree = turnTree(R"(heading="0.0")", Outcome::kAbort);
+  EXPECT_EQ(tickUntilDone(tree), NodeStatus::FAILURE);
+  EXPECT_EQ(server_->goals().size(), 1u);
+}
+
+TEST_F(TurnToTest, FailsWithoutADirection) {
+  auto tree = turnTree(R"(target_x="2.0")");
+  EXPECT_EQ(tickUntilDone(tree), NodeStatus::FAILURE);
+  EXPECT_TRUE(server_->goals().empty());
+}
+
+TEST_F(BtRosTest, TurnToFailsWhenThePoseIsUnknown) {
+  auto server = serveAction<Spin>("/spin", [](const Spin::Goal &) {return Reply<Spin>();});
+  auto tree = treeFromText(R"(<TurnTo heading="1.0"/>)");
   EXPECT_EQ(tickUntilDone(tree), NodeStatus::FAILURE);
   EXPECT_TRUE(server->goals().empty());
 }
@@ -953,6 +1035,43 @@ TEST_F(BtRosTest, ListenForSpeechIgnoresSpeechFromBeforeItStarted) {
   EXPECT_EQ(tree.rootBlackboard()->get<std::string>("heard"), "tell me about the lab");
 }
 
+// A tree is destroyed while the executor's threads deliver messages to its
+// nodes: at the end of every test here, and in behavior_controller when
+// on_configure replaces the tree. rclcpp does not wait for a subscription's
+// running callback when the subscription goes, so a callback must not reach
+// a node that is gone (CallbackGuard). Messages arrive every millisecond on
+// every topic a node subscribes to while trees holding all those nodes are
+// built and destroyed. Before CallbackGuard, AddressSanitizer reported a heap
+// use after free here within seconds (IsVisitorDiscovered storing a face
+// message into a node being destroyed), and the scenario tests failed now and
+// then with "free(): corrupted unsorted chunks".
+TEST_F(BtRosTest, NodesCanBeDestroyedWhileTheirMessagesArrive) {
+  publishEvery<FaceDetection>(
+    "/face_detection/data", milliseconds(1), []() {return bt_test::faces({true});});
+  const auto words = []() {
+      StringMsg msg;
+      msg.data = "yes";
+      return msg;
+    };
+  publishEvery<StringMsg>("/speech_event/text", milliseconds(1), words);
+
+  int trees = 0;
+  const auto until = std::chrono::steady_clock::now() + std::chrono::seconds(5);
+  while (std::chrono::steady_clock::now() < until) {
+    auto tree = treeFromText(
+      R"(<Sequence>
+           <CheckFaceDetected/>
+           <IsVisitorDiscovered/>
+           <IsMutualGazeDiscovered/>
+           <GetVisitorResponse/>
+           <ListenForSpeech/>
+         </Sequence>)");
+    std::this_thread::sleep_for(milliseconds(20));   // its nodes receiving
+    ++trees;
+  }
+  EXPECT_GT(trees, 50);
+}
+
 //=============================================================================
 // Tour-loop and blackboard nodes (no ROS traffic; fixture knowledge base:
 // tour [1, booth])
@@ -964,12 +1083,14 @@ TEST_F(BtRosTest, TourLoopNodesWalkTheExhibitQueueInOrder) {
     R"(<Sequence>
          <RetrieveListOfExhibits exhibit_list="{exhibit_queue}"/>
          <IsListWithExhibit/>
-         <SelectExhibit exhibit_speech="{first_speech}" exhibit_goal_x="{first_x}"
+         <SelectExhibit exhibit_speech="{first_speech}"
+           exhibit_closing_speech="{first_closing}" exhibit_goal_x="{first_x}"
            exhibit_goal_y="{first_y}" exhibit_location_x="{first_target_x}"
            exhibit_location_y="{first_target_y}" exhibit_location_z="{first_target_z}"/>
          <PopExhibitFromList remaining_count="{after_first}"/>
          <IsListWithExhibit/>
-         <SelectExhibit exhibit_goal_x="{second_x}" exhibit_goal_y="{second_y}"
+         <SelectExhibit exhibit_closing_speech="{second_closing}"
+           exhibit_goal_x="{second_x}" exhibit_goal_y="{second_y}"
            exhibit_location_x="{second_target_x}"/>
          <PopExhibitFromList remaining_count="{after_second}"/>
          <Inverter><IsListWithExhibit/></Inverter>
@@ -978,6 +1099,8 @@ TEST_F(BtRosTest, TourLoopNodesWalkTheExhibitQueueInOrder) {
   ASSERT_EQ(tickUntilDone(tree), NodeStatus::SUCCESS);
   auto bb = tree.rootBlackboard();
   EXPECT_EQ(bb->get<std::string>("first_speech"), "This is the test start.");
+  EXPECT_EQ(bb->get<std::string>("first_closing"), "That was the test start.");
+  EXPECT_EQ(bb->get<std::string>("second_closing"), "");
   EXPECT_DOUBLE_EQ(bb->get<double>("first_x"), 4.0);
   EXPECT_DOUBLE_EQ(bb->get<double>("first_y"), 0.5);
   EXPECT_DOUBLE_EQ(bb->get<double>("first_target_x"), 1.0);

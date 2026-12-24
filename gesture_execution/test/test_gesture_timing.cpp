@@ -29,6 +29,21 @@ TEST(MotionDuration, ZeroKeepsThePreviousDefaultOfTwoSeconds) {
   EXPECT_DOUBLE_EQ(gt::motionDurationS(0), 2.0);
 }
 
+TEST(DeicticMove, PointsForTheHoldAskedFor) {
+  // The tours' 6 s: out in 1.5 s, 3 s of pointing, back in 1.5 s.
+  EXPECT_DOUBLE_EQ(gt::deicticMoveS(6.0, 3.0), 1.5);
+  EXPECT_DOUBLE_EQ(gt::deicticMoveS(10.0, 5.0), 2.5);
+  EXPECT_DOUBLE_EQ(gt::deicticMoveS(6.0, 0.0), 3.0);
+  EXPECT_DOUBLE_EQ(gt::deicticMoveS(6.0, -1.0), 3.0);
+}
+
+TEST(DeicticMove, AHoldThatDoesNotFitIsShortenedNotTheMoves) {
+  EXPECT_DOUBLE_EQ(gt::deicticMoveS(6.0, 5.0), gt::MIN_DEICTIC_MOVE_S);
+  // Too short for two 1.5 s moves: thirds, as fast as before there was a hold.
+  EXPECT_DOUBLE_EQ(gt::deicticMoveS(3.0, 3.0), 1.0);
+  EXPECT_DOUBLE_EQ(gt::deicticMoveS(2.0, 3.0), 2.0 / 3.0);
+}
+
 TEST(IconicScale, ZeroKeepsTheGesturesOwnTiming) {
   EXPECT_DOUBLE_EQ(gt::iconicTimeScale(8.2, 0), 1.0);
 }

@@ -47,7 +47,7 @@ Visualization Manager:
       Size (Pixels): 6
       Size (m): 0.01
       Alpha: 1
-      Decay Time: 10
+      Decay Time: 0.5
       Position Transformer: XYZ
       Use Fixed Frame: true
       Selectable: true
@@ -70,7 +70,7 @@ Visualization Manager:
       Size (Pixels): 5
       Size (m): 0.01
       Alpha: 1
-      Decay Time: 10
+      Decay Time: 0.5
       Position Transformer: XYZ
       Use Fixed Frame: true
       Selectable: true
@@ -93,7 +93,7 @@ Visualization Manager:
       Size (Pixels): 3
       Size (m): 0.01
       Alpha: 1
-      Decay Time: 10
+      Decay Time: 0.5
       Position Transformer: XYZ
       Use Fixed Frame: true
       Selectable: true
@@ -116,7 +116,7 @@ Visualization Manager:
       Size (Pixels): 4
       Size (m): 0.01
       Alpha: 1
-      Decay Time: 10
+      Decay Time: 0.5
       Position Transformer: XYZ
       Use Fixed Frame: true
       Selectable: true
@@ -139,7 +139,7 @@ Visualization Manager:
       Size (Pixels): 4
       Size (m): 0.01
       Alpha: 1
-      Decay Time: 10
+      Decay Time: 0.5
       Position Transformer: XYZ
       Use Fixed Frame: true
       Selectable: true
@@ -162,7 +162,7 @@ Visualization Manager:
       Size (Pixels): 4
       Size (m): 0.01
       Alpha: 1
-      Decay Time: 10
+      Decay Time: 0.5
       Position Transformer: XYZ
       Use Fixed Frame: true
       Selectable: true
@@ -185,7 +185,7 @@ Visualization Manager:
       Size (Pixels): 2
       Size (m): 0.01
       Alpha: 1
-      Decay Time: 10
+      Decay Time: 0.5
       Position Transformer: XYZ
       Use Fixed Frame: true
       Selectable: true

@@ -110,7 +110,7 @@ public:
       level_source_ = "calibration";
     }
     // Zero the levelled z, roll and pitch every cycle: Pepper is flat-floor only.
-    flatten_ = declare_parameter<bool>("flatten_base_frame", false);
+    flatten_ = declare_parameter<bool>("flatten_base_frame", true);
 
     // Divergence guard, off by default: it changes what lands on
     // odom -> base_footprint.

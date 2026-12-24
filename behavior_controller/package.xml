@@ -23,6 +23,7 @@
   <depend>std_srvs</depend>
   <depend>rclcpp_action</depend>
   <depend>ament_index_cpp</depend>
+  <depend>tf2_ros</depend>
 
   <!-- Imported by the launch files and Python nodes. -->
   <exec_depend>launch</exec_depend>
@@ -36,6 +37,11 @@
   <test_depend>ament_cmake_gtest</test_depend>
   <test_depend>ament_cmake_pytest</test_depend>
   <test_depend>ament_cmake_ros</test_depend>
+  <!-- test_knowledge_base_on_map: reads the tours' maps -->
+  <test_depend>pepper_navigation</test_depend>
+  <test_depend>python3-numpy</test_depend>
+  <test_depend>python3-pil</test_depend>
+  <test_depend>python3-yaml</test_depend>
 
   <export>
     <build_type>ament_cmake</build_type>

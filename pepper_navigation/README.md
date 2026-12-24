@@ -83,7 +83,7 @@ per-keyframe clouds and poses it registers against (`map_scan_dir`,
 costmap (`map`). All three default to the files shipped in this package, with
 one catch:
 
-> `map_scan_dir` defaults to `pcd/sc_pcd_20260823/`. Those clouds are
+> `map_scan_dir` defaults to `pcd/sc_pcd_20261126/`. Those clouds are
 > gitignored (75 MB) and **are not in a fresh checkout**; copy them in first.
 > Without them `fastlio_localization` fails `on_configure`, nothing publishes
 > `map -> base_footprint`, and the whole Nav2 bringup sits inactive with no
@@ -254,7 +254,7 @@ behavior_server  ──┘                          ^                           
 The chain is the same in all five profiles.
 
 `collision_monitor` slows to 30 % inside a wedge reaching 0.90 m ahead
-(0.45 m to the sides) and stops inside one reaching 0.40 m ahead (0.31 m to
+(0.38 m to the sides) and stops inside one reaching 0.40 m ahead (0.31 m to
 the sides) when more than 10 points fall in a zone, independently of the
 costmaps and the planner. It reads `/points_safety`, the L2 cloud after
 `points_safety_filter` (C++ `cloud_range_filter`) has removed the lidar's own
@@ -333,10 +333,12 @@ pepper_navigation/
 │   ├── pepper_nav2_kissicp.launch.py   # Nav2 + AMCL on KISS-ICP odom
 │   ├── bag_test/                       # the costmaps and the collision monitor on a bag
 │   └── tools/                          # remote RViz, safety-cut view, odometry test
-├── map/                                # pepper_map_lc.yaml / .pgm, the 2D grid every profile defaults to
+├── map/                                # pepper_map_20261126_aligned_fixed.yaml / .pgm, the 2D grid every
+│                                       # profile defaults to; pepper_map_lc is the older set the bag tests use
 ├── pcd/
-│   ├── sc_pose_20260823.json           # per-keyframe poses for fastloc / pointloc
-│   └── sc_pcd_20260823/                # matching keyframe clouds; gitignored, copy in
+│   ├── sc_pose_20261126.json           # per-keyframe poses for fastloc / pointloc
+│   ├── sc_pcd_20261126/                # matching keyframe clouds; gitignored, copy in
+│   └── sc_pose_20260823.json, sc_pcd_20260823/  # the older set, for the slam_20260823_aligned bag tests
 ├── src/                                # C++ nodes: sensor_guard, tf_nav_relay, the localization watchdog
 │                                       # and recovery, wait_for_map_then_start
 ├── scripts/, utils/                    # Python tools: safety-cut and collision-zone views, bag helpers
@@ -362,9 +364,9 @@ collision monitor on the benchmark bag, which skips without the bag
 
 | Symptom | Likely cause and check |
 |---|---|
-| Nav2 never becomes active, no error | fastloc: keyframe clouds missing, so no lock. Check `pcd/sc_pcd_20260823/` exists and `ros2 lifecycle get /controller_server` |
+| Nav2 never becomes active, no error | fastloc: keyframe clouds missing, so no lock. Check `pcd/sc_pcd_20261126/` exists and `ros2 lifecycle get /controller_server` |
 | Costmaps empty, no plan | `/points` not flowing: `ros2 topic hz /points` (and `/imu/data`) |
-| fastloc: local costmap empty, obstacles ignored | The RealSense is not running: `/camera/depth/color/points` is the local costmap's only source |
+| fastloc: local costmap shows only the map's walls, obstacles ignored | The RealSense is not running: `/camera/depth/color/points` is the local costmap's only sensor |
 | Local costmap stops updating after a while | The Nav2 nodes are on the full `/tf`: check `ros2 topic hz /tf_nav` |
 | Goal active but the robot does not move | `/cmd_vel_raw` flows but `/cmd_vel` is zero. Either the collision monitor is stopping it (`/cmd_vel_safe` zero too), or `sensor_guard` is (`/cmd_vel_safe` moves, `/cmd_vel` has no translation): check `ros2 topic hz /points_safety`. A bumper stop shows in red in the driver's terminal |
 | `map -> odom` jitter or TF warnings | Two publishers of one transform: check `bridge_level_frame`, and `ros2 run tf2_ros tf2_echo map base_footprint` |

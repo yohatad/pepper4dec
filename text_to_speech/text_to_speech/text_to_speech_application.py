@@ -68,14 +68,14 @@ text_to_speech_configuration.yaml at launch or `ros2 param set` at runtime):
     sample_rate (int, default: 24000)
     output_device (int, default: -1)
     playback_method (str, default: "stream")
-    stream_volume (float, default: 1.0)
+    stream_volume (float, default: 2.0)
     elevenlabs_api_key (str, default: "")
-    elevenlabs_voice_id (str, default: "21m00Tcm4TlvDq8ikWAM")
+    elevenlabs_voice_id (str, default: "hpp4J3VqNfWAUOO0d1Us")
     elevenlabs_model (str, default: "eleven_turbo_v2_5")
-    elevenlabs_stability (float, default: 0.5)
+    elevenlabs_stability (float, default: 0.83)
     elevenlabs_similarity_boost (float, default: 0.75)
-    elevenlabs_style (float, default: 0.0)
-    elevenlabs_speed (float, default: 1.0)
+    elevenlabs_style (float, default: 0.3)
+    elevenlabs_speed (float, default: 1.05)
     co_speech_gestures_enabled (bool, default: true)
     gesture_config (str, default: "data/co_speech_gestures.yaml")
     gesture_yield_to_actions (str, default: "/gesture_execution,/animate_behavior")
@@ -126,6 +126,7 @@ within the DEC project.
 
 import os
 import queue
+import signal
 import threading
 import time
 
@@ -158,6 +159,7 @@ from .text_to_speech_implementation import (
     ROBOT_RATE,
     SentenceTimeline,
     split_into_sentences,
+    StreamPacer,
     strip_naoqi_tags,
     synthesize_kokoro,
     stream_elevenlabs,
@@ -188,6 +190,9 @@ class TextToSpeechNode(LifecycleNode):
         """
         super().__init__("text_to_speech")
         self.node_name = self.get_name()
+        self._playback_thread = None
+        self._no_goal = threading.Event()   # set while no TTS goal is waiting
+        self._no_goal.set()
 
         # Parameters — declared once here so they survive repeated
         # configure/cleanup cycles; on_configure re-reads current values on
@@ -201,14 +206,14 @@ class TextToSpeechNode(LifecycleNode):
         self.declare_parameter("sample_rate", 24000)
         self.declare_parameter("output_device", -1)
         self.declare_parameter("playback_method", "stream")
-        self.declare_parameter("stream_volume", 1.0)
+        self.declare_parameter("stream_volume", 2.0)
         self.declare_parameter("elevenlabs_api_key", "")
-        self.declare_parameter("elevenlabs_voice_id", "21m00Tcm4TlvDq8ikWAM")
+        self.declare_parameter("elevenlabs_voice_id", "hpp4J3VqNfWAUOO0d1Us")
         self.declare_parameter("elevenlabs_model", "eleven_turbo_v2_5")
-        self.declare_parameter("elevenlabs_stability", 0.5)
+        self.declare_parameter("elevenlabs_stability", 0.83)
         self.declare_parameter("elevenlabs_similarity_boost", 0.75)
-        self.declare_parameter("elevenlabs_style", 0.0)
-        self.declare_parameter("elevenlabs_speed", 1.0)
+        self.declare_parameter("elevenlabs_style", 0.3)
+        self.declare_parameter("elevenlabs_speed", 1.05)
         # Co-speech gestures (text_to_speech_gesture.py)
         self.declare_parameter("co_speech_gestures_enabled", True)
         self.declare_parameter("gesture_config", "data/co_speech_gestures.yaml")
@@ -471,6 +476,14 @@ class TextToSpeechNode(LifecycleNode):
 
     def execute_tts_action(self, goal_handle):
         """Speak the text in the TTS action goal and return when done."""
+        self._no_goal.clear()
+        try:
+            return self.speak_goal(goal_handle)
+        finally:
+            self._no_goal.set()
+
+    def speak_goal(self, goal_handle):
+        """Queue the goal's text and wait until it is spoken, or the node stops."""
         text = (goal_handle.request.text or "").strip()
         result = TTS.Result()
 
@@ -506,9 +519,17 @@ class TextToSpeechNode(LifecycleNode):
         # description runs over a minute) was still being spoken, and the
         # behaviour tree moved on. Allow twice the estimated speaking time.
         expected_s = estimate_duration(text, self.chars_per_second, self.speech_padding_s)
-        if not done_event.wait(timeout=max(60.0, 2.0 * expected_s + 10.0)):
-            self.get_logger().warning(
-                f"{self.node_name}: speech took over twice its expected {expected_s:.0f} s")
+        limit = time.monotonic() + max(60.0, 2.0 * expected_s + 10.0)
+        while not done_event.wait(timeout=0.05):
+            if self.shutdown:
+                result.success = False
+                result.message = "Stopped: text_to_speech is shutting down"
+                goal_handle.abort()
+                return result
+            if time.monotonic() > limit:
+                self.get_logger().warning(
+                    f"{self.node_name}: speech took over twice its expected {expected_s:.0f} s")
+                break
 
         result.success = True
         result.message = "OK"
@@ -874,11 +895,12 @@ class TextToSpeechNode(LifecycleNode):
             audio = gen if timeline is None else timeline.feed(gen)
             t0 = None
             sent_s = 0.0
+            pacer = StreamPacer(clock=time.monotonic)
             # The request to ElevenLabs is made inside this loop: the first
             # chunk arrives after the API's latency (1.5-1.7 s measured on
             # Pepper, and it varies), so gestures start once that chunk has
             # reached the speaker, not when the request goes out.
-            for audio_list, wait_time in iter_robot_chunks(audio, api_rate, volume):
+            for audio_list, _ in iter_robot_chunks(audio, api_rate, volume):
                 with self.state_lock:
                     if self.stop_requested:
                         return
@@ -886,8 +908,10 @@ class TextToSpeechNode(LifecycleNode):
                     return
                 if t0 is None:
                     t0 = time.monotonic()
-                sent_s += len(audio_list) / 4 / ROBOT_RATE   # stereo int16 bytes
-                wait_and_start_sentences(t0, wait_time)
+                seconds = len(audio_list) / 4 / ROBOT_RATE   # stereo int16 bytes
+                sent_s += seconds
+                pacer.sent(seconds)
+                wait_and_start_sentences(t0, pacer.wait())
             if t0 is not None:
                 # The robot plays everything sent by t0 + sent_s, heard
                 # speaker_lag_s later: wait for that (starting any gesture
@@ -943,19 +967,21 @@ class TextToSpeechNode(LifecycleNode):
         """Play audio via send_audio_buffer service (low-latency streaming)."""
         volume = float(self.stream_volume)
         self.set_mic_enabled(False)
+        pacer = StreamPacer(clock=time.monotonic)
         try:
             self.playback_started()
-            for audio_list, wait_time in prepare_stream_audio(wav_bytes, volume):
+            for audio_list, _ in prepare_stream_audio(wav_bytes, volume):
                 with self.state_lock:
                     if self.stop_requested:
                         break
                 if not self.send_audio_buffer(audio_list):
                     self.get_logger().error(f"{self.node_name}: send_audio_buffer failed")
                     break
-                time.sleep(wait_time)
+                pacer.sent(len(audio_list) / 4 / ROBOT_RATE)   # stereo int16 bytes
+                time.sleep(pacer.wait())
             else:
-                # The last piece has played here; Pepper is speaker_lag_s behind.
-                time.sleep(self.speaker_lag_s)
+                # Wait for the last piece to play; Pepper is speaker_lag_s behind.
+                time.sleep(pacer.remaining() + self.speaker_lag_s)
                 self.wait_for_echo()
         finally:
             self.set_mic_enabled(True)
@@ -1100,30 +1126,36 @@ class TextToSpeechNode(LifecycleNode):
     # ── Cleanup ───────────────────────────────────────────────────────────────────
 
     def cleanup(self):
-        """Stop playback, drain the queue, and join the playback thread."""
+        """Stop the speech, end a waiting goal and join the playback thread (2 s at most)."""
+        if self._playback_thread is None:   # never activated, or already stopped
+            return
         try:
             self.get_logger().info(f"{self.node_name}: shutting down…")
         except Exception:
             rclpy.logging.get_logger("text_to_speech").info("shutting down…")
         self.shutdown = True
 
-        # Signal any in-progress playback loop to stop
-        with self.state_lock:
-            self.stop_requested = True
-
-        # Stop local audio player if active
-        if self.engine == "kokoro_local" and self.audio_player is not None:
-            self.audio_player.stop()
-
-        # Cancel in-flight play_audio action goal
-        if self.engine == "kokoro_pepper" and self.play_goal_handle is not None:
-            self.play_goal_handle.cancel_goal_async()
-
         # Unblock the playback thread (None is the exit sentinel)
         self.sentence_queue.put(None)
 
-        # Wait up to 2 s for the playback thread to exit cleanly
-        self._playback_thread.join(timeout=2.0)
+        # Asked again until it has stopped: a sentence still being synthesised
+        # clears an earlier request when its playback starts.
+        deadline = time.monotonic() + 2.0
+        cancelled = None
+        while self._playback_thread.is_alive() and time.monotonic() < deadline:
+            with self.state_lock:
+                self.stop_requested = True
+            if self.audio_player is not None:
+                self.audio_player.stop()
+            # A file playing on the robot
+            play_goal_handle = self.play_goal_handle
+            if play_goal_handle is not None and play_goal_handle is not cancelled:
+                cancelled = play_goal_handle
+                play_goal_handle.cancel_goal_async()
+            self.play_done_event.set()
+            self._playback_thread.join(timeout=0.05)
+        self._playback_thread = None
+        self._no_goal.wait(timeout=1.0)
 
 
 # ---------------------------------------------------------------------------
@@ -1160,13 +1192,27 @@ def main(args=None):
     except (KeyboardInterrupt, ExternalShutdownException):
         pass
     finally:
+        # Closing takes a moment; a second Ctrl+C must not break it off.
+        signal.signal(signal.SIGINT, signal.SIG_IGN)
         if executor is not None:
+            # Stop speaking while callbacks still run: the speech being played
+            # and the goal waiting for it both use the node. Pepper used to
+            # talk on for the rest of the sentence, then fail on a node that
+            # was gone.
+            stopping = threading.Thread(target=node.cleanup)
+            stopping.start()
+            while stopping.is_alive():
+                executor.spin_once(timeout_sec=0.05)
+            # Let the callbacks just handed to the threads finish, the ended
+            # goal's result among them: shutdown() only waits for started ones.
+            time.sleep(0.2)
             # Stop the executor's threads before the node goes: destroying it
             # under a running callback crashed the process.
             executor.shutdown()
         if node is not None:
             node.destroy_node()
         rclpy.try_shutdown()
+        signal.signal(signal.SIGINT, signal.SIG_DFL)
 
 
 if __name__ == "__main__":

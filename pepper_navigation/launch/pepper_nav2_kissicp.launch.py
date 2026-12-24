@@ -38,7 +38,7 @@ Nodes started:
 
 Launch arguments:
     use_sim_time (default: "false")
-    map (default: <share>/map/pepper_map_lc.yaml)
+    map (default: <share>/map/pepper_map_20261126_aligned_fixed.yaml)
         2D occupancy grid served as /map. MUST exist.
     kiss_config (default: <kiss_icp share>/config/pepper_l2.yaml)
         KISS-ICP parameters. Its frame settings are overridden below so the
@@ -50,7 +50,7 @@ Launch arguments:
 
 Configuration:
     config/nav2_params_kissicp.yaml, config/pepper_navigation_configuration.yaml,
-    pepper_slam's pepper_slam_configuration.yaml, map/pepper_map_lc.yaml, and
+    pepper_slam's pepper_slam_configuration.yaml, map/pepper_map_20261126_aligned_fixed.yaml, and
     kiss_icp's pepper_l2.yaml. The nodes shared by every profile are defined in
     pepper_navigation/nav2_nodes.py.
 
@@ -109,7 +109,7 @@ def generate_launch_description():
         description='Use bag/simulation clock instead of wall time.')
     declare_map_cmd = DeclareLaunchArgument(
         'map',
-        default_value=os.path.join(pkg_share, 'map', 'pepper_map_lc.yaml'),
+        default_value=os.path.join(pkg_share, 'map', 'pepper_map_20261126_aligned_fixed.yaml'),
         description='2D occupancy grid served as /map, for amcl and the global '
                     'costmap static layer. MUST exist: map_server fails to '
                     'configure otherwise and the lifecycle manager aborts the '

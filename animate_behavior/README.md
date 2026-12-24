@@ -64,6 +64,7 @@ ros2 run animate_behavior animate_behavior
 | Topic | Type | Description |
 |-------|------|-------------|
 | `/joint_states` | `sensor_msgs/JointState` | Current joint positions from robot (used for smooth interpolation) |
+| `/pepper_odom` | `nav_msgs/Odometry` | Measured heading for the base turns; without it the base does not turn |
 
 ### Published Topics
 
@@ -164,7 +165,11 @@ The node supports multiple animation modes for different interaction scenarios:
 configuration sets it `false`: those joints hold Pepper's posture, and
 animating them through long waits for visitors overheated them.
 
-> **Note:** The `home` behavior type provides an action-based stop mechanism, immediately returning all limbs to their neutral positions, canceling any ongoing animation, and turning off all face LEDs.
+The base turns 28° to the left of the heading it had at the first turn, and back,
+so it stays within 30° of it. After a stop it keeps that heading as home, unless
+something else (navigation, attention) has moved Pepper in between.
+
+> **Note:** The `home` behavior type provides an action-based stop mechanism, immediately returning all limbs to their neutral positions, and canceling any ongoing animation. The LED wave goes on while the node is active.
 
 ## 🦾 Joint Movement Ranges
 
@@ -178,7 +183,8 @@ amplitude on top of its factor.
 With `led_enabled`, a cascade wave runs on the face LEDs alongside the body
 animation: the rings around each eye light white from the outside in, hold
 for `led_white_hold`, fade out from the inside out, then pause. The other
-`led_*` parameters set the timing. The LEDs turn off when animation stops. If
+`led_*` parameters set the timing. The wave runs while the node is active; when it is
+deactivated or stopped with Ctrl-C, the eyes are left on (white). If
 `/naoqi_driver/run_led` is not available within 5 s of startup, the LEDs are
 disabled and body animation continues.
 

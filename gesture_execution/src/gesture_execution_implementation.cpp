@@ -130,6 +130,7 @@ GestureExecutionNode::GestureExecutionNode()
   // Declared here so the values are available to `ros2 param` and to
   // --params-file / launch overrides before the first configure transition.
   declare_parameter<bool>("verbose_mode", false);
+  declare_parameter<double>("deictic_hold_s", 3.0);
 }
 
 // ─────────────────────────────────────────────────────────────────────────────
@@ -417,12 +418,20 @@ void GestureExecutionNode::execute(const std::shared_ptr<GoalHandleGesture> goal
   result->actual_duration_seconds = static_cast<float>(nowSeconds() - start_time);
   result->message = success ? "completed" : (error_message.empty() ? "failed" : error_message);
 
-  if (success) {
-    RCLCPP_INFO(get_logger(), "Gesture completed in %.2fs", result->actual_duration_seconds);
-    goal_handle->succeed(result);
-  } else {
-    RCLCPP_ERROR(get_logger(), "Gesture execution failed");
-    goal_handle->abort(result);
+  // A gesture outlives a Ctrl-C given during it. The action server is invalid by
+  // then and throws on a result, which nobody is left to receive.
+  try {
+    if (success) {
+      RCLCPP_INFO(get_logger(), "Gesture completed in %.2fs", result->actual_duration_seconds);
+      goal_handle->succeed(result);
+    } else {
+      RCLCPP_ERROR(get_logger(), "Gesture execution failed");
+      goal_handle->abort(result);
+    }
+  } catch (const std::exception & e) {
+    if (rclcpp::ok()) {
+      RCLCPP_ERROR(get_logger(), "Could not report the gesture's result: %s", e.what());
+    }
   }
   executing_ = false;
 }
@@ -521,15 +530,13 @@ bool GestureExecutionNode::executeDeicticGesture(
       get_logger(),
       "Deictic: robot at (%.2f, %.2f) facing %.0f deg [%s], target (%.2f, %.2f, %.2f)",
       robot.x, robot.y, robot.theta * 180.0 / M_PI, source.c_str(), point_x, point_y, point_z);
-    double robot_x = robot.x * 1000.0;
-    double robot_y = robot.y * 1000.0;
-    double robot_theta = robot.theta;
-
-    double relative_x = (point_x * 1000.0) - robot_x;
-    double relative_y = (point_y * 1000.0) - robot_y;
-    double pointing_x = relative_x * std::cos(-robot_theta) - relative_y * std::sin(-robot_theta);
-    double pointing_y = relative_y * std::cos(-robot_theta) + relative_x * std::sin(-robot_theta);
-    double pointing_z = point_z * 1000.0;
+    // point_z is above the floor; the arm, the head and the markers all work
+    // from the torso.
+    const auto pointing = pepper_kinematics::mapPointInTorsoFrame(
+      robot.x, robot.y, robot.theta, point_x, point_y, point_z);
+    const double pointing_x = pointing[0];
+    const double pointing_y = pointing[1];
+    const double pointing_z = pointing[2];
 
     if (verbose_mode_) {
       RCLCPP_INFO(
@@ -547,19 +554,10 @@ bool GestureExecutionNode::executeDeicticGesture(
     double shoulder_x = SHOULDER_OFFSET_X;
     double shoulder_y =
       (pointing_arm == pepper_kinematics::LEFT_ARM) ? SHOULDER_OFFSET_Y : -SHOULDER_OFFSET_Y;
-    double shoulder_z = SHOULDER_OFFSET_Z + TORSO_HEIGHT;
+    double shoulder_z = SHOULDER_OFFSET_Z;
 
-    double distance = std::sqrt(
-      std::pow(pointing_x - shoulder_x, 2) + std::pow(pointing_y - shoulder_y, 2) +
-      std::pow(pointing_z - shoulder_z, 2));
-    double l_2 = distance - UPPER_ARM_LENGTH;
-
-    double elbow_x = ((UPPER_ARM_LENGTH * pointing_x) + (l_2 * shoulder_x)) / distance;
-    double elbow_y = ((UPPER_ARM_LENGTH * pointing_y) + (l_2 * shoulder_y)) / distance;
-    double elbow_z = ((UPPER_ARM_LENGTH * pointing_z) + (l_2 * shoulder_z)) / distance;
-    elbow_z -= TORSO_HEIGHT;
-
-    auto angles = pepper_kinematics::getArmShoulderAngles(pointing_arm, elbow_x, elbow_y, elbow_z);
+    auto angles = pepper_kinematics::getPointingAngles(
+      pointing_arm, pointing_x, pointing_y, pointing_z);
     double shoulder_pitch = angles[0];
     double shoulder_roll = angles[1];
 
@@ -617,8 +615,11 @@ bool GestureExecutionNode::executePointingMotion(
   double pointing_z)
 {
   try {
-    // Out and back in the total gesture_duration (0 = the default).
+    // Out, hold and back in the total gesture_duration (0 = the default). The
+    // hold is read for every gesture, so it can be changed while running.
     double duration_sec = gesture_timing::motionDurationS(duration_ms);
+    const double move_sec = gesture_timing::deicticMoveS(
+      duration_sec, get_parameter("deictic_hold_s").as_double());
     auto head_angles = calculateHeadAnglesToTarget(pointing_x, pointing_y, pointing_z);
     double head_pitch = head_angles[0];
     double head_yaw = head_angles[1];
@@ -656,15 +657,14 @@ bool GestureExecutionNode::executePointingMotion(
         a.insert(a.end(), c.begin(), c.end());
         return a;
       };
-    std::vector<double> home_waypoint = concatRow(home_position, head_home, hand_home_position);
     std::vector<double> point_waypoint = concatRow(
       pointing_angles, head_pointing,
       hand_open_position);
     std::vector<double> return_waypoint = concatRow(home_position, head_home, hand_home_position);
 
     moveJointsBezier(
-      joint_names, {home_waypoint, point_waypoint, return_waypoint},
-      duration_sec, true);
+      joint_names, {point_waypoint, point_waypoint, return_waypoint},
+      std::vector<double>{move_sec, duration_sec - move_sec, duration_sec}, true);
     std::this_thread::sleep_for(std::chrono::duration<double>(duration_sec));
     return true;
   } catch (const std::exception & e) {
@@ -678,7 +678,7 @@ std::array<double, 2> GestureExecutionNode::calculateHeadAnglesToTarget(
 {
   double distance_xy = std::sqrt(target_x * target_x + target_y * target_y);
   double head_yaw = std::atan2(target_y, target_x);
-  const double HEAD_HEIGHT = 300.0;
+  const double HEAD_HEIGHT = 300.0;   // mm above the torso frame
   double head_pitch = -std::atan2(target_z - HEAD_HEIGHT, distance_xy);
   head_yaw = std::max(HEAD_YAW_MIN, std::min(head_yaw, HEAD_YAW_MAX));
   head_pitch = std::max(HEAD_PITCH_MIN, std::min(head_pitch, HEAD_PITCH_MAX));
@@ -869,6 +869,18 @@ void GestureExecutionNode::moveJointsBezier(
   const std::vector<std::vector<double>> & waypoints,
   double total_duration, bool use_bezier)
 {
+  std::vector<double> times(waypoints.size());
+  for (size_t i = 0; i < times.size(); ++i) {
+    times[i] = total_duration * static_cast<double>(i + 1) / static_cast<double>(times.size());
+  }
+  moveJointsBezier(joint_names, waypoints, times, use_bezier);
+}
+
+void GestureExecutionNode::moveJointsBezier(
+  const std::vector<std::string> & joint_names,
+  const std::vector<std::vector<double>> & waypoints,
+  const std::vector<double> & times, bool use_bezier)
+{
   size_t num_joints = joint_names.size();
   size_t num_waypoints = waypoints.size();
   for (const auto & wp : waypoints) {
@@ -878,10 +890,9 @@ void GestureExecutionNode::moveJointsBezier(
     }
   }
 
-  std::vector<double> times_list(num_waypoints);
-  for (size_t i = 0; i < num_waypoints; ++i) {
-    times_list[i] = total_duration * static_cast<double>(i + 1) /
-      static_cast<double>(num_waypoints);
+  if (times.size() != num_waypoints) {
+    RCLCPP_ERROR(get_logger(), "%zu times for %zu waypoints", times.size(), num_waypoints);
+    return;
   }
 
   std::vector<float> msg_joint_angles;
@@ -889,7 +900,7 @@ void GestureExecutionNode::moveJointsBezier(
   for (size_t joint_idx = 0; joint_idx < num_joints; ++joint_idx) {
     for (size_t wp_idx = 0; wp_idx < num_waypoints; ++wp_idx) {
       msg_joint_angles.push_back(static_cast<float>(waypoints[wp_idx][joint_idx]));
-      msg_times.push_back(static_cast<float>(times_list[wp_idx]));
+      msg_times.push_back(static_cast<float>(times[wp_idx]));
     }
   }
 

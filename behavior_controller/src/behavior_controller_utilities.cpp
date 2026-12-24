@@ -172,6 +172,11 @@ bool KnowledgeManager::loadFromPackage(const std::string & packagePath)
       // Gesture message (English)
       info.gestureMessage = location["gesture_message_english"].as<std::string>();
 
+      // Said after pointing, facing the visitor again (optional)
+      if (location["closing_message_english"]) {
+        info.closingMessage = location["closing_message_english"].as<std::string>();
+      }
+
       locations[locationId] = info;
     }
 
@@ -798,6 +803,15 @@ bool validateEnvironmentKnowledgeBase(const std::string & filePath)
           locId.c_str());
         valid = false;
       }
+    }
+
+    // closing_message_english: optional string
+    if (loc["closing_message_english"] && !loc["closing_message_english"].IsScalar()) {
+      RCLCPP_ERROR(
+        logger,
+        "[KB Validation] Location '%s': 'closing_message_english' is not a string",
+        locId.c_str());
+      valid = false;
     }
 
     // cultural_knowledge: non-empty sequence of non-empty strings

@@ -35,12 +35,13 @@ source install/setup.bash
 ## 🔧 Configuration
 
 Configuration is managed via `config/gesture_execution_configuration.yaml`, declared as
-ROS2 parameters in the constructor and read in `on_configure()`. The top-level key is the
-node name (`gesture_action_server`):
+ROS2 parameters in the constructor and read in `on_configure()` (`deictic_hold_s` at
+every gesture). The top-level key is the node name (`gesture_action_server`):
 
 | Parameter | Description | Default | Shipped configuration |
 |-----------|-------------|---------|-----------------------|
 | `verbose_mode` | Enable detailed logging and debugging | `false` | `true` |
+| `deictic_hold_s` | Seconds a deictic gesture keeps pointing, within its `gesture_duration`; can be changed while running | `3.0` | `3.0` |
 
 Override at launch or inspect at runtime:
 
@@ -132,14 +133,16 @@ stack via `dec_launch`'s `dec_system.launch.py`, which drives these transitions 
 | `gesture_name` | string | Name of predefined gesture (for iconic gestures) |
 | `gesture_duration` | int64 | Total time of the gesture in ms (1000-12000); 0 = default (below) |
 | `bow_nod_angle` | int64 | Angle for bowing/nodding in degrees; for `nod`, the total swing; for `head_shake`, the first swing |
-| `location_x` | float64 | X coordinate for pointing (meters) |
-| `location_y` | float64 | Y coordinate for pointing (meters) |
-| `location_z` | float64 | Z coordinate for pointing (meters) |
+| `location_x` | float64 | X coordinate for pointing, in the map (meters) |
+| `location_y` | float64 | Y coordinate for pointing, in the map (meters) |
+| `location_z` | float64 | Height for pointing, above the floor (meters) |
 
 `gesture_duration` is the whole gesture, for every type (`include/gesture_execution/gesture_timing.h`):
 iconic gestures are scaled to it, keeping their rhythm, but never played faster than 2x their own
 timing in `data/gesture.yaml` (a shorter request plays at that limit, with a warning); deictic, bow,
-nod and head_shake go out and back within it. `0` means the default: an iconic gesture's own timing (`wave`
+nod and head_shake go out and back within it. A deictic gesture points for `deictic_hold_s`
+(configuration, 3 s) of it: with 6000 ms, 1.5 s out, 3 s pointing, 1.5 s back. The hold is shortened
+when the gesture is too short for it. `0` means the default: an iconic gesture's own timing (`wave`
 8.2 s, `welcome` 5.0 s, `shake` 11.0 s), 2 s for deictic, bow, nod and head_shake.
 
 ### Result

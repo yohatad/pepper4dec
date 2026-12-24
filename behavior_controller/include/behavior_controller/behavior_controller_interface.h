@@ -17,6 +17,10 @@
 #include <behaviortree_cpp/bt_factory.h>
 #include <behaviortree_cpp/loggers/groot2_publisher.h>
 
+// TF (TurnTo)
+#include <tf2_ros/buffer.h>
+#include <tf2_ros/transform_listener.h>
+
 // YAML includes
 #include <yaml-cpp/yaml.h>
 
@@ -28,6 +32,7 @@
 #include <mutex>
 #include <atomic>
 #include <chrono>
+#include <functional>
 #include <cmath>
 #include <optional>
 #include <csignal>
@@ -36,6 +41,7 @@
 #include <algorithm>
 #include <regex>
 #include <thread>
+#include <utility>
 #include <iomanip>
 
 // ROS includes
@@ -48,6 +54,7 @@
 
 #include "behavior_controller/behavior_controller_tree_monitor.h"
 #include <nav2_msgs/action/navigate_to_pose.hpp>
+#include <nav2_msgs/action/spin.hpp>
 #include <geometry_msgs/msg/pose_stamped.hpp>
 // BehaviorTree.ROS2 includes
 #include <behaviortree_ros2/bt_service_node.hpp>
@@ -98,7 +105,8 @@ struct RobotPose
  * @brief One exhibit entry from the environment knowledge base.
  *
  * Carries the description, the robot pose to navigate to, the point to gesture
- * at, and the sentence spoken when presenting the exhibit.
+ * at, what is said while pointing at it, and what is said after that, facing
+ * the visitor again (empty when the entry has no closing message).
  */
 struct LocationInfo
 {
@@ -106,6 +114,7 @@ struct LocationInfo
   RobotPose robotPose;
   Position3D gestureTarget;
   std::string gestureMessage;
+  std::string closingMessage;
 };
 
 /** @brief The ordered list of exhibit location IDs making up one tour. */
@@ -337,6 +346,45 @@ public:
   BT::NodeStatus onFeedback(const std::shared_ptr<const Feedback> feedback) override;
   BT::NodeStatus onResultReceived(const WrappedResult & result) override;
   BT::NodeStatus onFailure(BT::ActionNodeErrorCode error) override;
+};
+
+/**
+ * @brief How far to turn (radians, counter-clockwise positive) so that
+ *        @p bearing is at most @p within to the side of the heading, the short
+ *        way round: 0 when it already is, or when only a few degrees are missing.
+ */
+double turnNeeded(double heading, double bearing, double within);
+
+/**
+ * @class TurnTo
+ * @brief Turns Pepper on the spot: nav2_msgs::action::Spin  →  Nav2 /spin server
+ *
+ * Turns to the map heading "heading" (radians), or towards the map point
+ * (target_x, target_y) when those are given, and only until that direction is
+ * at most "within_deg" to one side. The turn starts from where Pepper stands
+ * now (TF map -> base_footprint), so a turn cut short does not add up with the
+ * next one. SUCCESS at once, without a goal, when no turn is needed.
+ */
+class TurnTo
+  : public BT::RosActionNode<nav2_msgs::action::Spin>
+{
+public:
+  TurnTo(
+    const std::string & name,
+    const BT::NodeConfig & config,
+    const BT::RosNodeParams & params,
+    std::shared_ptr<tf2_ros::Buffer> tf_buffer)
+  : BT::RosActionNode<nav2_msgs::action::Spin>(name, config, params),
+    tf_buffer_(std::move(tf_buffer)) {}
+
+  static BT::PortsList providedPorts();
+  bool setGoal(Goal & goal) override;
+  BT::NodeStatus onResultReceived(const WrappedResult & result) override;
+  BT::NodeStatus onFailure(BT::ActionNodeErrorCode error) override;
+
+private:
+  std::shared_ptr<tf2_ros::Buffer> tf_buffer_;
+  bool no_turn_needed_ = false;  ///< setGoal() sent no goal because none is needed
 };
 
 /**
@@ -577,6 +625,57 @@ public:
 };
 
 /**
+ * @class CallbackGuard
+ * @brief Keeps a node's subscription callbacks from reaching it once it is gone.
+ *
+ * The executor runs subscription callbacks on its own threads, and rclcpp does
+ * not wait for a running callback when a subscription is destroyed. So when a
+ * tree is destroyed (on_configure replacing it, or a test ending), a callback
+ * could still be writing into one of its nodes: storing a message released the
+ * node's last one a second time, corrupting the heap. A callback made by wrap()
+ * runs under the guard's lock and does nothing once the guard is destroyed; the
+ * lock and the flag live as long as the callbacks.
+ *
+ * A node holds one as its last member, so that it is destroyed first, before
+ * anything its callbacks use.
+ */
+class CallbackGuard
+{
+public:
+  CallbackGuard() = default;
+  CallbackGuard(const CallbackGuard &) = delete;
+  CallbackGuard & operator=(const CallbackGuard &) = delete;
+
+  /// Waits for a running callback, then lets none run.
+  ~CallbackGuard()
+  {
+    std::lock_guard<std::mutex> lock(state_->mutex);
+    state_->open = false;
+  }
+
+  /// @p callback, run only while this guard exists.
+  template<typename MsgT>
+  std::function<void(std::shared_ptr<MsgT>)> wrap(
+    std::function<void(std::shared_ptr<MsgT>)> callback) const
+  {
+    return [state = state_, callback = std::move(callback)](std::shared_ptr<MsgT> msg) {
+             std::lock_guard<std::mutex> lock(state->mutex);
+             if (state->open) {
+               callback(std::move(msg));
+             }
+           };
+  }
+
+private:
+  struct State
+  {
+    std::mutex mutex;
+    bool open = true;
+  };
+  std::shared_ptr<State> state_ = std::make_shared<State>();
+};
+
+/**
  * @class ListenForSpeech
  * @brief Subscribes to /speech_event/text (standalone mode) and blocks (RUNNING)
  *        until a new transcription arrives after this node started, then returns
@@ -603,6 +702,7 @@ private:
   std::string latestText_;
   bool newTextAvailable_ = false;
   std::mutex mutex_;
+  CallbackGuard callbacks_;   ///< last: destroyed first (see CallbackGuard)
 };
 
 /**
@@ -656,6 +756,7 @@ private:
   rclcpp::Subscription<dec_interfaces::msg::FaceDetection>::SharedPtr sub_;
   dec_interfaces::msg::FaceDetection::SharedPtr latestMsg_;
   std::mutex mutex_;
+  CallbackGuard callbacks_;   ///< last: destroyed first (see CallbackGuard)
 };
 
 /**
@@ -683,6 +784,7 @@ private:
   dec_interfaces::msg::FaceDetection::SharedPtr latestMsg_;
   rclcpp::Time deadline_;
   std::mutex mutex_;
+  CallbackGuard callbacks_;   ///< last: destroyed first (see CallbackGuard)
 };
 
 /**
@@ -711,6 +813,7 @@ private:
   rclcpp::Time deadline_;
   rclcpp::Time gazeStart_;     // when continuous mutual gaze began; zero if not currently gazing
   std::mutex mutex_;
+  CallbackGuard callbacks_;   ///< last: destroyed first (see CallbackGuard)
 };
 
 /**
@@ -740,6 +843,7 @@ private:
   bool newTextAvailable_ = false;
   rclcpp::Time deadline_;
   std::mutex mutex_;
+  CallbackGuard callbacks_;   ///< last: destroyed first (see CallbackGuard)
 };
 
 //=============================================================================
@@ -789,9 +893,10 @@ public:
  * @class SelectExhibit
  * @brief Selects the exhibit at the front of exhibit_queue.
  *
- * Looks up the corresponding LocationInfo in KnowledgeManager and writes 7
+ * Looks up the corresponding LocationInfo in KnowledgeManager and writes 8
  * blackboard keys consumed by NavigateToLocation and PresentExhibit:
  *   {exhibit_speech}         ← LocationInfo.gestureMessage
+ *   {exhibit_closing_speech} ← LocationInfo.closingMessage
  *   {exhibit_goal_x/y/theta} ← LocationInfo.robotPose
  *   {exhibit_location_x/y/z} ← LocationInfo.gestureTarget
  * Does NOT pop the queue — that is deferred to PopExhibitFromList.
@@ -983,6 +1088,7 @@ BT::Blackboard::Ptr createRootBlackboard();
  *   - robot_location_pose         (map: x, y numeric; theta in [0, 360])
  *   - gesture_target              (map: x, y, z numeric; z in [0, 3] m)
  *   - gesture_message_english     (string, may be empty)
+ *   - closing_message_english     (string, optional)
  *   - cultural_knowledge          (non-empty sequence of non-empty strings)
  *
  * Errors are logged via RCLCPP_ERROR and the function returns false on the

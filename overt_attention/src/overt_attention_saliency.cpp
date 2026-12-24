@@ -83,14 +83,14 @@ SaliencyNode::SaliencyNode()
 void SaliencyNode::setupParameters()
 {
   declare_parameter("camera_type", std::string("pepper"));
-  declare_parameter("use_compressed", true);
+  declare_parameter("use_compressed", false);
   declare_parameter("use_depth_weighting", true);
   declare_parameter("depth_min_m", 0.3);
   declare_parameter("depth_max_m", 10.0);
   declare_parameter("depth_weight_min", 0.2);
   declare_parameter("publish_map", true);
-  declare_parameter("min_peak", 0.25);
-  declare_parameter("num_peaks", 10);
+  declare_parameter("min_peak", 0.5);
+  declare_parameter("num_peaks", 5);
   declare_parameter("process_hz", 1.0);
 }
 

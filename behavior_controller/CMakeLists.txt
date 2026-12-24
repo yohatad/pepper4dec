@@ -26,6 +26,7 @@ find_package(nav2_msgs REQUIRED)
 find_package(naoqi_bridge_msgs REQUIRED)
 find_package(std_srvs REQUIRED)
 find_package(ament_index_cpp REQUIRED)
+find_package(tf2_ros REQUIRED)
 
 # Library
 add_library(${PROJECT_NAME}_lib
@@ -50,6 +51,7 @@ ament_target_dependencies(${PROJECT_NAME}_lib
   behaviortree_cpp
   behaviortree_ros2
   ament_index_cpp
+  tf2_ros
 )
 target_link_libraries(${PROJECT_NAME}_lib yaml-cpp)
 
@@ -90,6 +92,7 @@ ament_export_dependencies(
   behaviortree_cpp
   behaviortree_ros2
   ament_index_cpp
+  tf2_ros
 )
 
 if(BUILD_TESTING)
@@ -115,6 +118,9 @@ if(BUILD_TESTING)
 
   find_package(ament_cmake_pytest REQUIRED)
   ament_add_pytest_test(test_bt_viewer test/test_bt_viewer.py
+    WORKING_DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR})
+  # The tours' poses on the maps they are for (pepper_navigation/map).
+  ament_add_pytest_test(test_knowledge_base_on_map test/test_knowledge_base_on_map.py
     WORKING_DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR})
 
   ament_add_gtest(test_behavior_controller_utilities

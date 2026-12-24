@@ -124,7 +124,7 @@ ament_python_install_package(${PROJECT_NAME})
 # directory instead: `ros2 launch <pkg> <file>` finds its file with
 # os.walk(followlinks=False), which skips a symlinked launch/ directory.
 install(DIRECTORY
-  launch config rviz map pcd
+  launch config rviz map pcd behavior_trees
   DESTINATION share/${PROJECT_NAME}
 )
 

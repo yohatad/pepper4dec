@@ -93,6 +93,9 @@ def _node(context, *args, **kwargs):
             executable='behavior_controller',
             name='behavior_controller',
             parameters=parameters,
+            # TurnTo reads Pepper's pose. /tf_nav is /tf without the joint
+            # tree (~4150 transforms/s), as Nav2 and gesture_execution read it.
+            remappings=[('/tf', '/tf_nav')],
             output='screen',
             prefix=LaunchConfiguration('launch_prefix').perform(context) or None,
         ),

@@ -202,10 +202,12 @@ TEST(Singletons, KnowledgeManagerLoadsFixturePackage) {
   EXPECT_DOUBLE_EQ(start.gestureTarget.y, 2.0);
   EXPECT_DOUBLE_EQ(start.gestureTarget.z, 0.75);
   EXPECT_EQ(start.gestureMessage, "This is the test start.");
+  EXPECT_EQ(start.closingMessage, "That was the test start.");
 
   auto booth = km.getLocationInfo("booth");
   EXPECT_EQ(booth.description, "Test booth");
   EXPECT_EQ(booth.gestureMessage, "");    // empty message is allowed
+  EXPECT_EQ(booth.closingMessage, "");    // optional, absent here
 
   EXPECT_THROW(km.getLocationInfo("ghost"), std::runtime_error);
 
@@ -232,7 +234,8 @@ TEST(Singletons, EnvironmentPhrasesReplaceTheCultureDefaults) {
   auto & km = KnowledgeManager::instance();
 
   ASSERT_TRUE(load("labEnvironmentKnowledgeBase.yaml"));
-  EXPECT_NE(km.getUtilityPhrase("query_tour_speech").find("Upanzi lab"), std::string::npos);
+  EXPECT_NE(
+    km.getUtilityPhrase("query_tour_speech").find("Robotics and AI Lab"), std::string::npos);
   const std::string culture_default = km.getUtilityPhrase("follow_me_speech");
 
   ASSERT_TRUE(load("decEnvironmentKnowledgeBase.yaml"));
