@@ -88,7 +88,7 @@ The system is built on **ROS2 (Humble)** and follows a modular architecture with
 - **`animate_behavior`** - Idle/social body animation at 30 Hz with exponential smoothing, plus a synchronized face-LED cascade
 - **`conversation_manager`** - RAG dialogue manager (ChromaDB vector store + any OpenAI-compatible LLM) exposed as a ROS2 action, with conversation memory and NAOqi prosody-tagged output
 - **`gesture_execution`** - Deictic (pointing), iconic, bowing and nodding gestures with Bézier interpolation, IK, and joint-limit validation
-- **`speech_event`** - Whisper ASR with Silero VAD, a post-VAD/pre-ASR noise-reduction pipeline, and optional SRP-PHAT sound-source localization on Pepper's 4-mic array
+- **`speech_event`** - Whisper ASR with Silero VAD, a front end before VAD (beamforming over the four head microphones, hum removal), voice activity while Pepper speaks (its own voice cancelled from the microphones), and optional SRP-PHAT sound-source localization on Pepper's 4-mic array
 - **`text_to_speech`** - Streaming TTS across five backends (naoqi_ros, kokoro_local/pepper, elevenlabs_local/pepper) with sentence queueing and automatic mic muting
 - **`tablet_display`** (not a ROS package) - The web page on Pepper's tablet during a tour (views, Yes/No buttons, subtitles), installed on the robot with its `install_on_robot.sh`
 

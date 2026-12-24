@@ -159,7 +159,7 @@ class SpeechRecognitionNode(LifecycleNode):
         self.declare_parameter("echo_filter_ms", 256.0)
         self.declare_parameter("echo_tail_s", 0.3)
         self.declare_parameter("echo_speech_threshold", 0.8)
-        self.declare_parameter("echo_margin_db", 0.0)
+        self.declare_parameter("echo_margin_db", -3.0)
         self.declare_parameter("echo_min_reduction_db", 12.0)
 
         # Set by stop_for_shutdown() on Ctrl+C; a running goal then aborts.

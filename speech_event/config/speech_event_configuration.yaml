@@ -37,7 +37,7 @@ speech_recognition:
     # for VAD and Whisper (speech_event_front_end.py).
     #
     # Word error rate on the CSSR4Africa sound bags with Pepper's own noise
-    # added (input SNR 7.8 / 2.8 / -2.2 dB; see README):
+    # added (input SNR 7.8 / 2.8 / -2.2 dB; see deliverable D4.1):
     #   front_end_enabled false (front-left mic)     13.2 / 26.6 / 55.8 %
     #   superdirective + hum removal (default)       10.6 / 16.5 / 35.8 %
     #
