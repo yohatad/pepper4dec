@@ -40,9 +40,9 @@ OvertAttentionNode::OvertAttentionNode(const rclcpp::NodeOptions & options)
   declare_parameter("default_move_speed", 0.1);
 
   // Joint limits for saliency
-  declare_parameter("saliency_yaw_lim", 1.8);
-  declare_parameter("saliency_pitch_up", 0.4);
-  declare_parameter("saliency_pitch_dn", -0.7);
+  declare_parameter("saliency_yaw_lim", 1.2);
+  declare_parameter("saliency_pitch_up", 0.0);
+  declare_parameter("saliency_pitch_dn", -0.3);
 
   // Face parameters
   declare_parameter("face_timeout", 2.0);

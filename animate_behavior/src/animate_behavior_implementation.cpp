@@ -78,7 +78,7 @@ AnimateBehaviorNode::AnimateBehaviorNode()
   declare_parameter("led_white_step", 0.06);
   declare_parameter("led_dark_step", 0.04);
   declare_parameter("led_fade_duration", 0.10);
-  declare_parameter("led_white_hold", 2.0);
+  declare_parameter("led_white_hold", 4.2);
   declare_parameter("led_dark_pause", 0.2);
   declare_parameter("gesture_update_rate", 30.0);
   declare_parameter("gesture_smoothing_factor", 0.15);
@@ -89,7 +89,7 @@ AnimateBehaviorNode::AnimateBehaviorNode()
   // false: "All" and "body" leave the hips and knee alone (arms, hands and
   // base rotation only). Those joints hold Pepper's posture, and animating
   // them through long waits overheated them (KneePitch 88 C, warning 720).
-  declare_parameter("leg_animation_enabled", true);
+  declare_parameter("leg_animation_enabled", false);
 
   // Ctrl-C ends the node without a deactivation; this runs while goals can still be sent.
   pre_shutdown_handle_ = get_node_base_interface()->get_context()->add_pre_shutdown_callback(
