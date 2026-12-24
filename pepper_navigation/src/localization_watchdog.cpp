@@ -100,10 +100,10 @@ private:
     params_.status_names = declare_parameter<std::vector<std::string>>(
       "status_names", {"fastlio_localization: pose lock"});
     params_.lost_duration = declare_parameter<double>("lost_duration", 5.0);
-    params_.stale_timeout = declare_parameter<double>("stale_timeout", 10.0);
+    params_.stale_timeout = declare_parameter<double>("stale_timeout", 5.0);
     params_.warn_is_lost = declare_parameter<bool>("treat_warn_as_lost", false);
     params_.cancel_goals = declare_parameter<bool>("cancel_goals", true);
-    params_.call_recovery = declare_parameter<bool>("call_recovery", false);
+    params_.call_recovery = declare_parameter<bool>("call_recovery", true);
     params_.recancel_period = declare_parameter<double>("recancel_period", 3.0);
     return params_;
   }

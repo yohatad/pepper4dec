@@ -35,23 +35,15 @@ source install/setup.bash
 
 ## 🔧 Configuration
 
-Configuration is managed via `config/animate_behavior_configuration.yaml`:
+The main parameters, from `config/animate_behavior_configuration.yaml`; the file
+lists the rest (gesture timing and smoothing, the LED cascade timings) with comments:
 
-| Parameter | Description | Default |
-|-----------|-------------|---------|
-| `verbose_mode` | Enable verbose logging | `true` |
-| `gesture_update_rate` | Animation loop frequency (Hz) | `30.0` |
-| `gesture_interval_min` | Minimum time between gesture targets (sec) | `2.5` |
-| `gesture_interval_max` | Maximum time between gesture targets (sec) | `4.5` |
-| `gesture_rotation_interval` | Time between base rotation changes (sec) | `5.0` |
-| `gesture_smoothing_factor` | Exponential smoothing coefficient | `0.15` |
-| `gesture_motion_speed` | ALMotion speed parameter | `0.08` |
-| `led_enabled` | Enable/disable LED cascade animation | `true` |
-| `led_white_step` | Delay between each LED layer fading white (sec) | `0.06` |
-| `led_dark_step` | Delay between each LED layer fading dark (sec) | `0.04` |
-| `led_fade_duration` | Duration of each RGB fade transition (sec) | `0.10` |
-| `led_white_hold` | Time all LEDs hold white before fading out (sec) | `2.0` |
-| `led_dark_pause` | Pause between cascade wave cycles (sec) | `0.2` |
+| Parameter | Description | Value |
+|-----------|-------------|-------|
+| `leg_animation_enabled` | Animate the hips and knee in `All`/`body`; `false` = arms, hands and base rotation only (the leg joints overheated in long waits) | `false` |
+| `gesture_motion_speed` | ALMotion speed of the gestures | `0.08` |
+| `led_enabled` | LED cascade animation | `true` |
+| `verbose_mode` | Verbose logging | `true` |
 
 ## 🚀 Running
 
@@ -72,6 +64,7 @@ ros2 run animate_behavior animate_behavior
 | Topic | Type | Description |
 |-------|------|-------------|
 | `/joint_states` | `sensor_msgs/JointState` | Current joint positions from robot (used for smooth interpolation) |
+| `/pepper_odom` | `nav_msgs/Odometry` | Measured heading for the base turns; without it the base does not turn |
 
 ### Published Topics
 
@@ -160,15 +153,23 @@ The node supports multiple animation modes for different interaction scenarios:
 
 | Behavior Type | Limbs Animated | Description |
 |--------------|----------------|-------------|
-| `All` | Arms, Hands, Legs, Base | Full-body animation including all limbs and base rotation |
-| `body` | Arms, Hands, Legs | Torso and limb movements |
+| `All` | Arms, Hands, Legs*, Base | Full-body animation including all limbs and base rotation |
+| `body` | Arms, Hands, Legs*, Base | Same limbs and base rotation as `All` |
 | `arms` | Arms only | Arm movements (excludes hands) |
 | `hands` | Hands only | Hand opening/closing gestures |
 | `idle` | None | LEDs only; no limb gestures or rotation |
 | `rotation` | Base only | Base rotation without limb movement |
 | `home` | All limbs | Moves all joints to neutral home position then stops |
 
-> **Note:** The `home` behavior type provides an action-based stop mechanism, immediately returning all limbs to their neutral positions, canceling any ongoing animation, and turning off all face LEDs.
+\* Legs (hips and knee) only with `leg_animation_enabled: true`. The shipped
+configuration sets it `false`: those joints hold Pepper's posture, and
+animating them through long waits for visitors overheated them.
+
+The base turns 28° to the left of the heading it had at the first turn, and back,
+so it stays within 30° of it. After a stop it keeps that heading as home, unless
+something else (navigation, attention) has moved Pepper in between.
+
+> **Note:** The `home` behavior type provides an action-based stop mechanism, immediately returning all limbs to their neutral positions, and canceling any ongoing animation. The LED wave goes on while the node is active.
 
 ## 🦾 Joint Movement Ranges
 
@@ -182,7 +183,8 @@ amplitude on top of its factor.
 With `led_enabled`, a cascade wave runs on the face LEDs alongside the body
 animation: the rings around each eye light white from the outside in, hold
 for `led_white_hold`, fade out from the inside out, then pause. The other
-`led_*` parameters set the timing. The LEDs turn off when animation stops. If
+`led_*` parameters set the timing. The wave runs while the node is active; when it is
+deactivated or stopped with Ctrl-C, the eyes are left on (white). If
 `/naoqi_driver/run_led` is not available within 5 s of startup, the LEDs are
 disabled and body animation continues.
 

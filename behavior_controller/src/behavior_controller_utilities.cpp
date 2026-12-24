@@ -131,6 +131,8 @@ bool KnowledgeManager::loadFromPackage(const std::string & packagePath)
     utilityPhrases.clear();
     locations.clear();
     tourSpec.reset();
+    standbyPose = RobotPose(4.0, 6.8, 90.0);
+    idleAnimation = true;
     loaded = false;
 
     YAML::Node cultureConfig = YAML::LoadFile(cultureFilePath);
@@ -170,7 +172,24 @@ bool KnowledgeManager::loadFromPackage(const std::string & packagePath)
       // Gesture message (English)
       info.gestureMessage = location["gesture_message_english"].as<std::string>();
 
+      // Said after pointing, facing the visitor again (optional)
+      if (location["closing_message_english"]) {
+        info.closingMessage = location["closing_message_english"].as<std::string>();
+      }
+
       locations[locationId] = info;
+    }
+
+    // standby_pose is optional: the DEC's when absent.
+    if (envConfig["standby_pose"]) {
+      const auto & standby = envConfig["standby_pose"];
+      standbyPose = RobotPose(
+        standby["x"].as<double>(), standby["y"].as<double>(), standby["theta"].as<double>());
+    }
+
+    // idle_animation is optional: on when absent.
+    if (envConfig["idle_animation"]) {
+      idleAnimation = envConfig["idle_animation"].as<bool>();
     }
 
     // tour_specification is required (guaranteed present by validator)
@@ -622,6 +641,40 @@ bool validateEnvironmentKnowledgeBase(const std::string & filePath)
     }
   }
 
+  // --- standby_pose: optional map with x, y (numeric), theta in [0, 360] ---
+  if (root["standby_pose"]) {
+    const auto & standby = root["standby_pose"];
+    if (!standby.IsMap()) {
+      RCLCPP_ERROR(logger, "[KB Validation] 'standby_pose' must be a map with x, y, theta");
+      valid = false;
+    } else {
+      for (const char * field : {"x", "y", "theta"}) {
+        try {
+          const double value = standby[field].as<double>();
+          if (std::string(field) == "theta" && (value < 0.0 || value > 360.0)) {
+            RCLCPP_ERROR(
+              logger, "[KB Validation] standby_pose.theta=%.2f is outside [0, 360]", value);
+            valid = false;
+          }
+        } catch (const YAML::Exception &) {
+          RCLCPP_ERROR(
+            logger, "[KB Validation] standby_pose.%s is missing or not numeric", field);
+          valid = false;
+        }
+      }
+    }
+  }
+
+  // --- idle_animation: optional boolean ---
+  if (root["idle_animation"]) {
+    try {
+      root["idle_animation"].as<bool>();
+    } catch (const YAML::Exception &) {
+      RCLCPP_ERROR(logger, "[KB Validation] 'idle_animation' must be true or false");
+      valid = false;
+    }
+  }
+
   // --- Per-location field validation ---
   for (const auto & locEntry : locsNode) {
     std::string locId;
@@ -750,6 +803,15 @@ bool validateEnvironmentKnowledgeBase(const std::string & filePath)
           locId.c_str());
         valid = false;
       }
+    }
+
+    // closing_message_english: optional string
+    if (loc["closing_message_english"] && !loc["closing_message_english"].IsScalar()) {
+      RCLCPP_ERROR(
+        logger,
+        "[KB Validation] Location '%s': 'closing_message_english' is not a string",
+        locId.c_str());
+      valid = false;
     }
 
     // cultural_knowledge: non-empty sequence of non-empty strings

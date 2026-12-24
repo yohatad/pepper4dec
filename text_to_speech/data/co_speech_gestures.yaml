@@ -1,0 +1,84 @@
+# Co-speech gestures: what Pepper does with its arms while it talks.
+#
+# Every name is an animation in Pepper's built-in library, played through
+# naoqi_driver's /naoqi_driver/run_animation action (ALAnimationPlayer). All
+# of them were listed as installed on the DEC Pepper (NAOqi 2.5.5.5,
+# 2026-11-29); one that is missing on another robot only fails that gesture.
+#
+# Each sentence gets at most one keyword gesture: the first group, in the
+# order below, with a word or phrase in the sentence. The rest of the
+# sentence, and sentences without a keyword, get body_talk gestures. Matching
+# is on whole words, case-insensitive.
+#
+# No animation here moves the head: overt_attention keeps it on the visitor,
+# and NAOqi's head animations (Yes_*, No_*, Great_*, Enthusiastic_* ...) go to
+# fixed angles, i.e. look away from them. A group with head_gesture (nod or
+# head_shake) instead asks gesture_execution for one around the gaze, while
+# the arms go on with body_talk.
+
+prefix: "animations/Stand/"
+
+# No group for greetings ("hello", "goodbye"): the tours greet and wave with
+# gesture_execution, and a co-speech wave on top of it was a second one.
+keyword_groups:
+  - name: dont_know
+    words: ["don't know", "do not know", "not sure", "no idea"]
+    # IDontKnow_1/_2 turn the head ~15 deg and tilt it ~26 deg; _3 leaves it to
+    # overt_attention (measured on the robot, 2026-12-09).
+    animations: ["Gestures/IDontKnow_3"]
+  - name: "yes"   # quoted: bare yes/no are booleans in YAML
+    words: ["yes", "sure", "exactly", "correct", "absolutely"]
+    head_gesture: nod
+  - name: "no"
+    words: ["no", "never"]
+    head_gesture: head_shake
+  - name: please
+    words: ["please", "thank you", "thanks"]
+    animations: ["Gestures/Please_1", "Gestures/Please_2", "Gestures/Please_3"]
+  - name: you
+    words: ["you", "your", "yours"]
+    animations: ["Gestures/You_1", "Gestures/You_4", "Gestures/You_5"]
+  - name: me
+    words: ["i", "me", "my", "myself", "i'm"]
+    animations: ["Gestures/Me_1", "Gestures/Me_2", "Gestures/Me_4"]
+  - name: this
+    words: ["this", "here", "these"]
+    animations: ["Gestures/This_1", "Gestures/This_2", "Gestures/This_3", "Gestures/This_4"]
+  - name: everything
+    words: ["everything", "everyone", "all of"]
+    animations: ["Gestures/Everything_1", "Gestures/Everything_2", "Gestures/Everything_3"]
+  - name: thinking
+    words: ["think", "maybe", "perhaps", "let me see"]
+    # Maybe_1 turned the head 16 deg and left it tilted 11 deg (2026-12-09).
+    animations: ["Gestures/Thinking_1"]
+  - name: far
+    words: ["far", "away"]
+    animations: ["Gestures/Far_1", "Gestures/Far_2"]
+
+# Talking motion between and after keyword gestures, as ALAnimatedSpeech uses.
+# BodyTalk_1 and _2 are left out: they turn the head (10 and 4 deg) and leave
+# it turned, against overt_attention; the other 14 do not move it (2026-12-09).
+body_talk: [
+  "BodyTalk/Speaking/BodyTalk_3", "BodyTalk/Speaking/BodyTalk_4",
+  "BodyTalk/Speaking/BodyTalk_5", "BodyTalk/Speaking/BodyTalk_6",
+  "BodyTalk/Speaking/BodyTalk_7", "BodyTalk/Speaking/BodyTalk_8",
+  "BodyTalk/Speaking/BodyTalk_9", "BodyTalk/Speaking/BodyTalk_10",
+  "BodyTalk/Speaking/BodyTalk_11", "BodyTalk/Speaking/BodyTalk_12",
+  "BodyTalk/Speaking/BodyTalk_13", "BodyTalk/Speaking/BodyTalk_14",
+  "BodyTalk/Speaking/BodyTalk_15", "BodyTalk/Speaking/BodyTalk_16"]
+
+# Where the arms go once Pepper stops talking (radians; hands 0-1 open). The
+# neutral pose animate_behavior uses: arms hanging at the sides.
+home_pose:
+  RShoulderPitch: 1.7410
+  RShoulderRoll: -0.09664
+  RElbowYaw: 1.6981
+  RElbowRoll: 0.09664
+  RWristYaw: -0.05679
+  LShoulderPitch: 1.7625
+  LShoulderRoll: 0.09970
+  LElbowYaw: -1.7150
+  LElbowRoll: -0.1334
+  LWristYaw: 0.06592
+  RHand: 0.67
+  LHand: 0.67

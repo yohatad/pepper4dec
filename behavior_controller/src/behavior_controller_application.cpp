@@ -22,6 +22,8 @@
  *       and IsMutualGazeDiscovered.
  *   /speech_event/text (std_msgs/msg/String)
  *       Latest speech transcription — used by ListenForSpeech and GetVisitorResponse.
+ *   /tf (remapped to /tf_nav by the launch file), /tf_static
+ *       map -> base_footprint, Pepper's pose — used by TurnTo.
  *
  * Actions (called by BT action nodes):
  *   /animate_behavior (dec_interfaces/action/AnimateBehavior)
@@ -30,6 +32,8 @@
  *       Execute a deictic/social gesture (GestureNode).
  *   /navigate_to_pose (nav2_msgs/action/NavigateToPose)
  *       Drive to a goal pose via Nav2 (Navigate).
+ *   /spin (nav2_msgs/action/Spin)
+ *       Turn on the spot via Nav2 (TurnTo).
  *   /speech_recognition (dec_interfaces/action/SpeechRecognition)
  *       Run one speech-recognition turn (SpeechRecognitionNode).
  *   /conversation_manager (dec_interfaces/action/ConversationManager)
@@ -44,6 +48,8 @@
  *       Stop the current animation (StopAnimateBehavior).
  *   /overt_attention/set_enabled (std_srvs/srv/SetBool)
  *       Enable or disable overt attention (SetOvertAttention).
+ *   /overt_attention/set_base_turn_enabled (std_srvs/srv/SetBool)
+ *       Allow or forbid turning the body to a visitor (SetBodyTurn).
  *   /speech_event/set_enabled (std_srvs/srv/SetBool)
  *       Mute or unmute speech recognition (SetSpeechListening).
  *
@@ -53,6 +59,9 @@
  *   culture_knowledge_base (string, default: "cultureKnowledgeBase.yaml")
  *   environment_knowledge_base (string, default: "labEnvironmentKnowledgeBase.yaml")
  *   verbose_mode (bool, default: false)
+ *   tree_monitor_enabled (bool, default: true): publish the tree and its node
+ *       statuses (/behavior_controller/tree, /behavior_controller/tree_status,
+ *       std_msgs/String JSON) for the live viewer, bt_viewer.py
  *
  * Lifecycle:
  *   configure  -> read ROS parameters + knowledge base, build the BT tree
@@ -106,6 +115,7 @@ BehaviorControllerNode::BehaviorControllerNode()
   declare_parameter<std::string>("environment_knowledge_base", "labEnvironmentKnowledgeBase.yaml");
   declare_parameter<bool>("verbose_mode", false);
   declare_parameter<double>("visitor_cooldown", 15.0);
+  declare_parameter<bool>("tree_monitor_enabled", true);
 
   // Create the companion BT node immediately so main() can add it to the
   // executor before any lifecycle transition is triggered. Its own __node
@@ -159,8 +169,17 @@ BehaviorControllerNode::on_configure(const rclcpp_lifecycle::State & /*state*/)
   // ── Build behavior tree ─────────────────────────────────────────────────
   try {
     const std::string scenario = cfg.getScenarioSpecification();
+    tree_monitor_.reset();   // watches the old tree's nodes: before replacing it
     tree_ = behavior_controller::initializeTree(scenario, bt_node_);
     tree_initialized_ = true;
+    if (get_parameter("tree_monitor_enabled").as_bool()) {
+      tree_monitor_ = std::make_unique<behavior_controller::TreeStatePublisher>(
+        tree_, bt_node_, scenario);
+      RCLCPP_INFO(
+        get_logger(),
+        "Tree monitor: publishing on /behavior_controller/tree and /tree_status "
+        "(view with: ros2 run behavior_controller bt_viewer.py)");
+    }
   } catch (const std::exception & e) {
     RCLCPP_ERROR(
       get_logger(),
@@ -228,6 +247,7 @@ BehaviorControllerNode::on_cleanup(const rclcpp_lifecycle::State & /*state*/)
     tree_.haltTree();
     tree_initialized_ = false;
   }
+  tree_monitor_.reset();
   RCLCPP_INFO(get_logger(), "behavior_controller: cleaned up");
   return CallbackReturn::SUCCESS;
 }
@@ -247,6 +267,7 @@ BehaviorControllerNode::on_shutdown(const rclcpp_lifecycle::State & /*state*/)
     tree_.haltTree();
     tree_initialized_ = false;
   }
+  tree_monitor_.reset();
   RCLCPP_INFO(get_logger(), "behavior_controller: shut down");
   return CallbackReturn::SUCCESS;
 }

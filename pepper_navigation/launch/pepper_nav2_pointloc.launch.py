@@ -39,11 +39,11 @@ Launch arguments:
         live.
     map_dir (default: <share>/pcd)
         Directory holding the ScanContext pose file.
-    map_pose_file (default: "sc_pose_20260823.json")
+    map_pose_file (default: "sc_pose_20261126.json")
         Per-keyframe poses. MUST come from the same mapping run as map.
-    map_scan_dir (default: <share>/pcd/sc_pcd_20260823)
+    map_scan_dir (default: <share>/pcd/sc_pcd_20261126)
         Per-keyframe clouds indexed BY NUMBER from map_pose_file.
-    map (default: <share>/map/pepper_map_lc.yaml)
+    map (default: <share>/map/pepper_map_20261126_aligned_fixed.yaml)
         2D occupancy grid served as /map for the global costmap static layer.
     config_file (default: "l2lidar_rsimu.yaml")
         Point-LIO config.
@@ -57,7 +57,7 @@ Launch arguments:
 
 Configuration:
     config/nav2_params_pointloc.yaml, config/pepper_navigation_configuration.yaml,
-    pepper_slam's pepper_slam_configuration.yaml, map/pepper_map_lc.yaml, and
+    pepper_slam's pepper_slam_configuration.yaml, map/pepper_map_20261126_aligned_fixed.yaml, and
     the Point-LIO config selected by config_file. The nodes shared by every
     profile are defined in pepper_navigation/nav2_nodes.py.
 
@@ -133,22 +133,23 @@ def generate_launch_description():
         'map_dir', default_value=os.path.join(pkg_share, 'pcd'),
         description='Directory holding the ScanContext pose file.')
     declare_map_pose_file_cmd = DeclareLaunchArgument(
-        'map_pose_file', default_value='sc_pose_20260823.json',
+        'map_pose_file', default_value='sc_pose_20261126.json',
         description='Per-keyframe poses for pointlio_localization. MUST come '
                     'from the same mapping run as map.')
     declare_map_scan_dir_cmd = DeclareLaunchArgument(
-        'map_scan_dir', default_value=os.path.join(pkg_share, 'pcd', 'sc_pcd_20260823'),
+        'map_scan_dir', default_value=os.path.join(pkg_share, 'pcd', 'sc_pcd_20261126'),
         description='Per-keyframe clouds indexed BY NUMBER from map_pose_file.')
     declare_map_cmd = DeclareLaunchArgument(
         'map',
-        default_value=os.path.join(pkg_share, 'map', 'pepper_map_lc.yaml'),
+        default_value=os.path.join(pkg_share, 'map', 'pepper_map_20261126_aligned_fixed.yaml'),
         description='2D occupancy grid served as /map for the global costmap '
                     'static layer. MUST be from the SAME mapping run as '
                     'map_pose_file and map_scan_dir, or the localizer and the '
                     'costmap disagree about where the world is. '
-                    'map/pepper_map_lc.pgm, pcd/sc_pose_20260823.json and '
-                    'pcd/sc_pcd_20260823/ are ONE set. MUST exist, or the '
-                    'lifecycle manager aborts the whole bringup.')
+                    'map/pepper_map_20261126_aligned_fixed.pgm, '
+                    'pcd/sc_pose_20261126.json and pcd/sc_pcd_20261126/ are '
+                    'ONE set (see pepper_nav2_fastloc.launch.py). MUST exist, '
+                    'or the lifecycle manager aborts the whole bringup.')
 
     # The map was built with the RealSense IMU, so localize with it too: the
     # lidar/IMU extrinsic enters the initial pose composition, and body_frame
@@ -157,12 +158,12 @@ def generate_launch_description():
     declare_config_file_cmd = DeclareLaunchArgument(
         'config_file', default_value='l2lidar_rsimu.yaml',
         description='Point-LIO config: l2lidar_rsimu.yaml (RealSense IMU, '
-                    'matches the prior map) or l2lidar_node.yaml (the L2 s own).')
+                    'matches the prior map).')
     declare_body_frame_cmd = DeclareLaunchArgument(
         'body_frame', default_value='camera_imu_optical_frame',
-        description='Frame the filter estimates, matching config_file. '
-                    'camera_imu_optical_frame for l2lidar_rsimu.yaml, '
-                    'l2lidar_frame_imu for l2lidar_node.yaml.')
+        description='Frame the filter estimates, matching config_file s '
+                    'publish.body_frame (camera_imu_optical_frame for '
+                    'l2lidar_rsimu.yaml).')
     declare_rviz_config_cmd = DeclareLaunchArgument(
         'rviz_config',
         default_value=os.path.join(pkg_share, 'rviz', 'nav2_fastloc.rviz'),

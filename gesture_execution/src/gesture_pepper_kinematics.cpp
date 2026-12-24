@@ -16,6 +16,7 @@
 
 #include "gesture_execution/gesture_pepper_kinematics.h"
 
+#include <algorithm>
 #include <cmath>
 #include <limits>
 
@@ -41,6 +42,8 @@ constexpr double kForearmLengthMm = 150.0;
 // a_3 magnitude; sign flips per arm (opposite of l_5's)
 constexpr double kWristOffsetYMagMm = 15.0;
 constexpr double kElbowRollAxisAngleDeg = 9.0;    // alpha
+// Elbow to hand: the wrist at 150 mm, the hand 25 mm further (pepper.urdf)
+constexpr double kElbowToHandMm = 175.0;
 
 // Pepper head kinematic parameters (mm), DH-style offsets.
 constexpr double kHeadOffsetXMm = -38.0;   // l_1
@@ -57,6 +60,18 @@ double degreesToRadians(double degrees)
 double radiansToDegrees(double radians)
 {
   return radians * 180.0 / M_PI;
+}
+
+std::array<double, 3> mapPointInTorsoFrame(
+  double robot_x, double robot_y, double robot_theta,
+  double point_x, double point_y, double point_z)
+{
+  const double dx = (point_x - robot_x) * 1000.0;
+  const double dy = (point_y - robot_y) * 1000.0;
+  return {
+    dx * std::cos(robot_theta) + dy * std::sin(robot_theta),
+    dy * std::cos(robot_theta) - dx * std::sin(robot_theta),
+    point_z * 1000.0 - TORSO_HEIGHT_MM};
 }
 
 std::array<double, 3> getElbowPosition(int arm, double theta_1, double theta_2)
@@ -179,6 +194,31 @@ std::array<double, 2> getArmShoulderAngles(int arm, double elbow_x, double elbow
   double shoulder_pitch = (dist_1 <= dist_2 || std::isnan(dist_2)) ? t_1_1 : t_1_2;
 
   return {shoulder_pitch, shoulder_roll};
+}
+
+std::array<double, 2> getPointingAngles(int arm, double x, double y, double z)
+{
+  const double side = (arm == RIGHT_ARM) ? -1.0 : 1.0;
+  // The hand of the straight arm, seen from the shoulder at zero pitch and
+  // roll. The forearm leaves the elbow alpha upwards, whatever the elbow yaw.
+  const double alpha = degreesToRadians(kElbowRollAxisAngleDeg);
+  const double hand_x = kUpperArmLengthMm + kElbowToHandMm * std::cos(alpha);
+  const double hand_y = side * kElbowOffsetYMagMm;
+  const double hand_z = kElbowToHandMm * std::sin(alpha);
+
+  const double dx = x - kShoulderOffsetXMm;
+  const double dy = y - side * kShoulderOffsetYMagMm;
+  const double dz = z - kShoulderOffsetZMm;
+
+  // Roll alone sets how far sideways the hand is; pitch then turns it up or
+  // down to the point.
+  const double sideways = std::hypot(hand_x, hand_y, hand_z) * dy / std::hypot(dx, dy, dz);
+  const double limited = std::max(-1.0, std::min(1.0, sideways / std::hypot(hand_x, hand_y)));
+  const double roll = side * std::max(
+    0.0087, std::min(1.5620, side * (std::asin(limited) - std::atan2(hand_y, hand_x))));
+  const double forward = hand_x * std::cos(roll) - hand_y * std::sin(roll);
+  const double pitch = std::atan2(hand_z * dx - forward * dz, forward * dx + hand_z * dz);
+  return {pitch, roll};
 }
 
 double getArmElbowRollAngle(

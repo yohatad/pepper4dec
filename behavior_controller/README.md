@@ -15,7 +15,7 @@ The **Behavior Controller** package orchestrates robot behavior on the Pepper ro
 - **Streaming TTS**: Sentences stream to `/text_to_speech/input` while the LLM generates; the `TTS` BT node blocks until playback is complete
 - **Configurable**: Configuration via YAML file; active scenario selectable at runtime
 - **Knowledge Base Driven**: Loads location data and cultural phrases from YAML knowledge bases
-- **Groot2 Compatible**: Publishes BT state for live visualization in Groot2
+- **Live tree viewer**: a Groot2-style view of the running tree in a browser (`bt_viewer`), for trees of any size
 
 ## ✅ Prerequisites
 - **ROS2 Humble** or newer
@@ -54,6 +54,7 @@ Managed via `config/behavior_controller_configuration.yaml`:
 | `environment_knowledge_base` | YAML file with locations, tour stops, and gesture targets; its own `utility_phrases` (the welcome, the tour question) replace the culture file's | `decEnvironmentKnowledgeBase_short.yaml` |
 | `visitor_cooldown` | Seconds the tours wait after a goodbye before looking for the next visitor (0: at once) | `15.0` |
 | `verbose_mode` | Print per-tick action goals, feedback, and results | `true` |
+| `tree_monitor_enabled` | Publish the tree and its node statuses for the live viewer (`bt_viewer`) | `true` |
 
 ## 🚀 Running
 
@@ -75,6 +76,32 @@ ros2 launch dec_launch dec_system.launch.py
 ros2 run behavior_controller behavior_controller
 ```
 
+## 👀 Live Tree Viewer
+
+Free Groot2 monitors trees of up to 20 nodes, and the tours have 118, so the
+package has its own live view. `behavior_controller` publishes its tree and
+every node status change (`tree_monitor_enabled`, on by default), and
+`bt_viewer` draws them in a browser the way Groot2 does:
+
+```bash
+ros2 launch behavior_controller behavior_controller.launch.py   # starts bt_viewer too
+ros2 run behavior_controller bt_viewer.py                       # or on its own
+# then open http://localhost:8070, or http://<robot PC>:8070 from another machine
+```
+
+- Boxes by node kind (Control, Decorator, Action, Condition, SubTree), with
+  the values given in the XML (the `TTS` text, the `Navigate` goal ...).
+- Border by status: running (orange, glowing), success (green), failure
+  (red); after BT.CPP resets a node to idle, its last result stays, faded.
+- Subtrees open and close by clicking their header; **Follow** opens the
+  running branch and keeps it in view. Drag to pan, wheel to zoom, **Fit**.
+- Side panel: what is running now and where in the tree, the ports of the
+  node you click, and a timestamped log of transitions.
+
+Topics (`std_msgs/String`, JSON): `/behavior_controller/tree` (latched, the
+structure) and `/behavior_controller/tree_status` (changes every 100 ms, a
+snapshot every 2 s). The page needs no internet access.
+
 ## 🖥️ ROS Interface
 
 ### Required Action Servers and Topics
@@ -90,6 +117,8 @@ The following must be available before the behavior controller starts executing:
 | `/animate_behavior` | `dec_interfaces::action::AnimateBehavior` | `animate_behavior` |
 | `/gesture_execution` | `dec_interfaces::action::Gesture` | `gesture_execution` |
 | `/navigate_to_pose` | `nav2_msgs::action::NavigateToPose` | `nav2` |
+| `/spin` | `nav2_msgs::action::Spin` | `nav2` |
+| `/tf_nav` (`/tf` without the joint tree) | `map -> base_footprint`, for `TurnTo` | `pepper_navigation` |
 | `/face_detection/data` | `dec_interfaces::msg::FaceDetection` (topic) | `face_detection` |
 
 ## 🌳 BT Nodes Reference
@@ -106,7 +135,9 @@ All nodes registered in the factory:
 | `StopAnimateBehavior` | `std_srvs::srv::Trigger` (`/animate_behavior/stop`) | — |
 | `Gesture` | `dec_interfaces::action::Gesture` | `gesture_type`, `location_x/y/z` in |
 | `Navigate` | `nav2_msgs::action::NavigateToPose` (`/navigate_to_pose`) | `goal_x`, `goal_y`, `goal_theta` in |
+| `TurnTo` | `nav2_msgs::action::Spin` (`/spin`) | `heading`, or `target_x`, `target_y`; `within_deg` in |
 | `SetOvertAttention` | `std_srvs::srv::SetBool` (`/overt_attention/set_enabled`) | `enabled` in |
+| `SetBodyTurn` | `std_srvs::srv::SetBool` (`/overt_attention/set_base_turn_enabled`) | `enabled` in |
 | `SetSpeechListening` | `std_srvs::srv::SetBool` (`/speech_event/set_enabled`) | `enabled` in |
 | `CheckFaceDetected` | `/face_detection/data` topic | `face_count`, `mutual_gaze` out |
 | `IsVisitorDiscovered` | `/face_detection/data` topic | `timeout` in |
@@ -118,7 +149,7 @@ All nodes registered in the factory:
 | `SetBlackboardValue` | — (pure blackboard) | `key`, `value` in |
 | `RetrieveListOfExhibits` | — (knowledge base) | `exhibit_list` out: the tour's location IDs in visit order |
 | `IsListWithExhibit` | — (pure blackboard) | `exhibit_list` in; SUCCESS while it is non-empty |
-| `SelectExhibit` | — (knowledge base) | `exhibit_list` in; `exhibit_speech`, `exhibit_goal_x/y/theta`, `exhibit_location_x/y/z` out |
+| `SelectExhibit` | — (knowledge base) | `exhibit_list` in; `exhibit_speech`, `exhibit_closing_speech`, `exhibit_goal_x/y/theta`, `exhibit_location_x/y/z` out |
 | `PopExhibitFromList` | — (pure blackboard) | `exhibit_list` in; `remaining_count` out |
 | `LogEvent` | — | `message`, `level` in |
 

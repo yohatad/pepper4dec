@@ -40,20 +40,18 @@ Place the required ONNX model files in `models/`:
 
 ## 🔧 Configuration
 
-Configuration is managed via ROS2 parameters, loaded from `config/face_detection_configuration.yaml`
-(`ros2 param get/set /face_detection <name>` also works at runtime):
+The main parameters, from `config/face_detection_configuration.yaml`
+(`ros2 param get/set /face_detection <name>` also works at runtime); the file lists
+the rest (timeouts, depth source) with comments:
 
-| Parameter | Description | Default |
-|-----------|-------------|---------|
-| `use_compressed` | Use compressed ROS image topics | `false` |
-| `camera` | Camera type to use (`realsense`, `pepper`, or `video`) | `pepper` |
-| `face_detection_confidence` | Confidence threshold for face detection (YOLO/Gold-YOLO class score) | `0.90` |
-| `sixdrepnet_headpose_angle` | Head pose angle threshold in degrees | `10.0` |
-| `image_timeout` | Timeout for shutting down after video ends (s) | `2.0` |
-| `verbose_mode` | Enable visualization and detailed logging | `false` |
-| `require_person_detection` | Require person detection before running face detection | `true` |
-| `person_detection_timeout` | Timeout for person detection messages (s) | `0.5` |
-| `prioritize_face_depth` | Prefer face-region depth over person-region depth when both are available | `true` |
+| Parameter | Description | Value |
+|-----------|-------------|-------|
+| `camera` | `pepper`, `realsense` or `video` | `pepper` |
+| `use_compressed` | Use compressed image topics | `false` |
+| `face_detection_confidence` | Face-detection confidence threshold | `0.90` |
+| `sixdrepnet_headpose_angle` | Head-pose angle within which a face counts as mutual gaze (deg) | `10.0` |
+| `require_person_detection` | Run only with person detections; `false` = independently | `true` |
+| `verbose_mode` | Visualization and detailed logging | `false` |
 
 The `age_gender_detection` node reads `config/age_gender_detection_configuration.yaml`; its `verbose_mode` (default `false`) logs each new person, inference run and result.
 

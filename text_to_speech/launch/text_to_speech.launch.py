@@ -8,7 +8,10 @@ Nodes started:
         Sentence-streaming speech synthesis and playback action server.
 
 Launch arguments:
-    (none)
+    tts_engine (default: "", the configuration's engine)
+        Synthesis backend for this run, e.g. elevenlabs_pepper instead of the
+        configured naoqi_ros. Written to a second parameter file: a node-named entry in
+        the configuration YAML would win over a plain parameter override.
 
 Configuration:
     config/text_to_speech_configuration.yaml — selects the synthesis backend
@@ -38,24 +41,48 @@ within the DEC project.
 """
 
 import os
+import tempfile
+
+import yaml
 from launch import LaunchDescription
+from launch.actions import DeclareLaunchArgument, OpaqueFunction
+from launch.substitutions import LaunchConfiguration
 from launch_ros.actions import Node
 from ament_index_python.packages import get_package_share_directory
 
+ENGINES = ('naoqi_ros', 'kokoro_local', 'kokoro_pepper', 'elevenlabs_local', 'elevenlabs_pepper')
 
-def generate_launch_description():
+
+def _node(context, *args, **kwargs):
+    """Build the node, with a tts_engine override in a second parameter file."""
     config = os.path.join(
         get_package_share_directory('text_to_speech'),
         'config',
         'text_to_speech_configuration.yaml'
     )
+    parameters = [config]
+    engine = LaunchConfiguration('tts_engine').perform(context)
+    if engine:
+        if engine not in ENGINES:
+            raise RuntimeError('tts_engine must be one of %s, not %r' % (ENGINES, engine))
+        # A node-named YAML entry beats a parameter dict: override in a YAML.
+        with tempfile.NamedTemporaryFile(
+                'w', prefix='text_to_speech_', suffix='.yaml', delete=False) as f:
+            yaml.safe_dump({'text_to_speech': {'ros__parameters': {'engine': engine}}}, f)
+        parameters.append(f.name)
+    return [Node(
+        package='text_to_speech',
+        executable='text_to_speech',
+        name='text_to_speech',
+        parameters=parameters,
+        output='screen',
+    )]
 
+
+def generate_launch_description():
     return LaunchDescription([
-        Node(
-            package='text_to_speech',
-            executable='text_to_speech',
-            name='text_to_speech',
-            parameters=[config],
-            output='screen',
-        ),
+        DeclareLaunchArgument(
+            'tts_engine', default_value='',
+            description='Synthesis backend for this run (empty = the configuration)'),
+        OpaqueFunction(function=_node),
     ])

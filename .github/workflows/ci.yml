@@ -5,6 +5,8 @@ on:
     branches: [main, devel]
   pull_request:
     branches: [main, devel]
+  # Run by hand to clang-tidy every C++ file, not only the changed ones.
+  workflow_dispatch:
 
 jobs:
   build-and-lint:
@@ -12,9 +14,11 @@ jobs:
     container:
       image: ros:humble-perception-jammy
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
         with:
           path: src/pepper4dec
+          # Full history, so clang-tidy can diff against the previous push.
+          fetch-depth: 0
 
       # Build tools only. Every package dependency comes from rosdep in the
       # next steps, so a dependency missing from a package.xml fails the build
@@ -24,7 +28,7 @@ jobs:
           apt-get update && apt-get install -y --no-install-recommends \
             build-essential cmake git \
             python3-colcon-common-extensions python3-vcstool python3-rosdep python3-pip \
-            clang-tidy libstdc++-12-dev
+            clang-tidy libstdc++-12-dev ccache
 
       - name: Clone sibling ROS2 dependencies
         run: |
@@ -47,26 +51,88 @@ jobs:
           rosdep install --from-paths src --ignore-src -y \
             --skip-keys "fast_lio point_lio l2lidar_node"
 
+      # Compiler cache. Every run starts in a fresh container, so without it
+      # all 19 packages are recompiled from scratch on every push. Saved right
+      # after the build, even if it failed, so a later failing step does not
+      # throw the cache away; the key is unique per run, restore-keys takes the
+      # newest earlier one. Separate per job: their compiler flags differ.
+      - name: Restore compiler cache
+        uses: actions/cache/restore@v6
+        with:
+          path: .ccache
+          key: ccache-build-${{ github.sha }}-${{ github.run_attempt }}
+          restore-keys: ccache-build-
+
       - name: colcon build
         run: |
           . /opt/ros/humble/setup.sh
-          colcon build --symlink-install --cmake-args -DCMAKE_EXPORT_COMPILE_COMMANDS=ON
+          export CCACHE_DIR=$PWD/.ccache CCACHE_MAXSIZE=1500M \
+            CCACHE_SLOPPINESS=include_file_mtime,include_file_ctime
+          ccache -z
+          colcon build --symlink-install --cmake-args -DCMAKE_EXPORT_COMPILE_COMMANDS=ON \
+            -DCMAKE_C_COMPILER_LAUNCHER=ccache -DCMAKE_CXX_COMPILER_LAUNCHER=ccache
+          ccache -s
+
+      - name: Save compiler cache
+        if: always()
+        uses: actions/cache/save@v6
+        with:
+          path: .ccache
+          key: ccache-build-${{ github.sha }}-${{ github.run_attempt }}
 
       # Bug-finding checks from .clang-tidy, on this repo's C++ packages only.
       # Each package is checked against its own compile_commands.json.
       # -std=c++17 is explicit because jammy's CMake 3.22 leaves the -std flag
       # out of compile_commands.json when GCC's default already satisfies
       # CMAKE_CXX_STANDARD 17, and clang-14 alone would parse rclcpp as C++14.
+      #
+      # Only the .cpp files changed since the previous push (or, on a pull
+      # request, since its base) are checked, and a package whose
+      # CMakeLists.txt changed is checked whole. Everything is checked when a
+      # header changed (any package may include it), when .clang-tidy or this
+      # workflow changed, when the previous commit is unknown (new branch,
+      # force-push) or on a manual run.
       - name: clang-tidy
+        env:
+          EVENT: ${{ github.event_name }}
+          BEFORE: ${{ github.event.before }}
+          PR_BASE: ${{ github.event.pull_request.base.sha }}
         run: |
           . /opt/ros/humble/setup.sh
           . install/setup.sh
+          git config --global --add safe.directory "$PWD/src/pepper4dec"
+          case "$EVENT" in
+            push) base=$BEFORE ;;
+            pull_request) base=$PR_BASE ;;
+            *) base= ;;
+          esac
+          changed=ALL
+          if [ -n "$base" ] && git -C src/pepper4dec cat-file -e "$base^{commit}" 2>/dev/null; then
+            changed=$(git -C src/pepper4dec diff --name-only --diff-filter=d "$base" HEAD)
+            if printf '%s\n' "$changed" | grep -qE '\.(h|hpp)$|^\.clang-tidy$|^\.github/workflows/ci\.yml$'; then
+              changed=ALL
+            fi
+          fi
+          if [ "$changed" = ALL ]; then
+            echo "Checking every C++ file."
+          else
+            echo "Changed since ${base}:"; printf '%s\n' "$changed"
+          fi
           rc=0
           for p in animate_behavior behavior_controller dec_common face_detection \
                    gesture_execution overt_attention person_detection pepper_navigation \
                    pepper_slam; do
+            if [ "$changed" = ALL ] || printf '%s\n' "$changed" | grep -qx "$p/CMakeLists.txt"; then
+              files="/pepper4dec/$p/"
+            else
+              # One anchored regex per changed .cpp, as run-clang-tidy expects.
+              files=$(printf '%s\n' "$changed" | grep -E "^$p/.*\.(cpp|cc)$" \
+                | sed -e 's/\./\\./g' -e 's|^|/pepper4dec/|' -e 's/$/$/')
+              [ -n "$files" ] || continue
+            fi
             echo "::group::$p"
-            run-clang-tidy -p build/$p -quiet -extra-arg=-std=c++17 "/pepper4dec/$p/" || rc=1
+            # $files is unquoted on purpose: one argument per file regex.
+            run-clang-tidy -p build/$p -quiet -extra-arg=-std=c++17 $files || rc=1
             echo "::endgroup::"
           done
           exit $rc
@@ -95,7 +161,7 @@ jobs:
     container:
       image: ros:humble-perception-jammy
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
         with:
           path: src/pepper4dec
 
@@ -104,7 +170,7 @@ jobs:
           apt-get update && apt-get install -y --no-install-recommends \
             build-essential cmake git \
             python3-colcon-common-extensions python3-vcstool python3-rosdep python3-pip \
-            gcovr python3-pytest-cov
+            gcovr python3-pytest-cov ccache
 
       - name: Clone sibling ROS2 dependencies
         run: |
@@ -125,12 +191,33 @@ jobs:
           rosdep install --from-paths src --ignore-src -y \
             --skip-keys "fast_lio point_lio l2lidar_node"
 
+      # Compiler cache, as in build-and-lint (see there), kept apart because
+      # the coverage flags make different objects.
+      - name: Restore compiler cache
+        uses: actions/cache/restore@v6
+        with:
+          path: .ccache
+          key: ccache-coverage-${{ github.sha }}-${{ github.run_attempt }}
+          restore-keys: ccache-coverage-
+
       - name: colcon build (coverage instrumented)
         run: |
           . /opt/ros/humble/setup.sh
+          export CCACHE_DIR=$PWD/.ccache CCACHE_MAXSIZE=1500M \
+            CCACHE_SLOPPINESS=include_file_mtime,include_file_ctime
+          ccache -z
           colcon build --symlink-install --cmake-args -DCMAKE_BUILD_TYPE=Debug \
             -DCMAKE_C_FLAGS=--coverage -DCMAKE_CXX_FLAGS=--coverage \
-            -DCMAKE_EXE_LINKER_FLAGS=--coverage -DCMAKE_SHARED_LINKER_FLAGS=--coverage
+            -DCMAKE_EXE_LINKER_FLAGS=--coverage -DCMAKE_SHARED_LINKER_FLAGS=--coverage \
+            -DCMAKE_C_COMPILER_LAUNCHER=ccache -DCMAKE_CXX_COMPILER_LAUNCHER=ccache
+          ccache -s
+
+      - name: Save compiler cache
+        if: always()
+        uses: actions/cache/save@v6
+        with:
+          path: .ccache
+          key: ccache-coverage-${{ github.sha }}-${{ github.run_attempt }}
 
       # Linters are skipped: their coverage means nothing. The ament_cmake
       # packages' pytest runs pick up PYTEST_ADDOPTS; colcon overrides it for
@@ -172,7 +259,7 @@ jobs:
             echo "Per-file HTML reports: the coverage-report artifact (cpp/ and python/)."
           } >> "$GITHUB_STEP_SUMMARY"
 
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         with:
           name: coverage-report
           path: |

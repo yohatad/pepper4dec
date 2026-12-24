@@ -32,13 +32,19 @@
                       goal_y="{exhibit_goal_y}"
                       goal_theta="{exhibit_goal_theta}"/>
 
+              <!-- The target may be behind Pepper: turn until the arm can reach it -->
+              <Action ID="TurnTo"
+                      target_x="{exhibit_location_x}"
+                      target_y="{exhibit_location_y}"
+                      within_deg="70"/>
+
               <!-- Deictic point at the exhibit target -->
               <Action ID="Gesture"
                       gesture_type="deictic"
                       location_x="{exhibit_location_x}"
                       location_y="{exhibit_location_y}"
                       location_z="{exhibit_location_z}"
-                      gesture_duration="3000"/>
+                      gesture_duration="6000"/>
 
               <!-- Remove visited exhibit from queue -->
               <Action ID="PopExhibitFromList" exhibit_list="{exhibit_queue}"/>
@@ -82,9 +88,16 @@
       <input_port name="goal_theta" default="0.0">Goal heading (radians)</input_port>
     </Action>
 
+    <Action ID="TurnTo">
+      <input_port name="heading">Heading to turn to, in the map (radians)</input_port>
+      <input_port name="target_x">Turn towards this point instead: map x (metres)</input_port>
+      <input_port name="target_y">Turn towards this point instead: map y (metres)</input_port>
+      <input_port name="within_deg" default="0.0">Stop turning once the direction is this far to the side (degrees)</input_port>
+    </Action>
+
     <Action ID="Gesture">
       <input_port name="gesture_type" default="">Gesture type</input_port>
-      <input_port name="gesture_duration" default="0">Duration in ms</input_port>
+      <input_port name="gesture_duration" default="0">Total duration in ms (0 = the gesture's default)</input_port>
       <input_port name="location_x" default="0.0">Target x (metres)</input_port>
       <input_port name="location_y" default="0.0">Target y (metres)</input_port>
       <input_port name="location_z" default="0.0">Target z (metres)</input_port>

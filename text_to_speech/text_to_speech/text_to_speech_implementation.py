@@ -24,6 +24,7 @@ import io
 import math
 import re
 import threading
+import time
 from typing import Generator, Iterator, List, Optional, Tuple
 
 import numpy as np
@@ -36,6 +37,17 @@ logger = rclpy.logging.get_logger("text_to_speech")
 # ---------------------------------------------------------------------------
 
 SENTENCE_BOUNDARY = re.compile(r"(?<=[.!?])\s+")
+
+
+# NAOqi's inline speech tags, e.g. \pau=150\ (pause), \rspd=85\ (speed),
+# \mrk=1\ (bookmark), \rst\ (reset). conversation_manager writes them for
+# Pepper's own voice; other engines would read them out.
+NAOQI_TAG = re.compile(r"\\[A-Za-z]+(?:=[^\\\s]*)?\\")
+
+
+def strip_naoqi_tags(text: str) -> str:
+    """Remove NAOqi inline speech tags and the extra spaces they leave."""
+    return re.sub(r"\s{2,}", " ", NAOQI_TAG.sub(" ", text)).strip()
 
 
 def split_into_sentences(text: str) -> list:
@@ -137,6 +149,43 @@ def audio_to_wav_bytes(audio: np.ndarray, sample_rate: int) -> bytes:
 
 ROBOT_RATE = 48_000
 ROBOT_CHUNK_FRAMES = 16_384  # driver hard cap
+STREAM_LEAD_S = 0.15         # streamed audio queued on Pepper ahead of playback
+
+
+class StreamPacer:
+    """Send streamed audio on a schedule, a little ahead of Pepper's playback.
+
+    Sleeping each chunk's length after sending it added the send's own time
+    (15-25 ms) to every chunk: the stream fell about 5 % behind, Pepper's
+    buffer ran dry every few seconds and it paused about 0.25 s to refill
+    (measured on Pepper, 2026-12-23). Pacing on the clock from the first
+    send keeps *lead_s* of audio queued on Pepper instead.
+    """
+
+    def __init__(self, lead_s=STREAM_LEAD_S, clock=time.monotonic):
+        """Start with nothing sent; *clock* returns seconds."""
+        self.lead_s = lead_s
+        self.clock = clock
+        self.t0 = None
+        self.sent_s = 0.0
+
+    def sent(self, seconds):
+        """Note a chunk of *seconds* of audio sent now."""
+        if self.t0 is None:
+            self.t0 = self.clock()
+        self.sent_s += seconds
+
+    def wait(self):
+        """Return how long to sleep before sending the next chunk."""
+        if self.t0 is None:
+            return 0.0
+        return max(0.0, self.t0 + self.sent_s - self.lead_s - self.clock())
+
+    def remaining(self):
+        """Return how long until everything sent so far has played."""
+        if self.t0 is None:
+            return 0.0
+        return max(0.0, self.t0 + self.sent_s - self.clock())
 
 
 def prepare_stream_audio(
@@ -326,6 +375,117 @@ def stream_elevenlabs(
                 yield np.frombuffer(raw, dtype=np.int16).astype(np.float32) / 32768.0
 
     return _gen(), api_rate
+
+
+def stream_elevenlabs_timed(
+    text: str,
+    voice_id: str,
+    api_key: str,
+    model_id: str = "eleven_turbo_v2_5",
+    sample_rate: int = 24000,
+    stability: float = 0.5,
+    similarity_boost: float = 0.75,
+    style: float = 0.0,
+    speed: float = 1.0,
+):
+    """
+    Stream a whole text from ElevenLabs with the time each character is spoken.
+
+    One request for the whole text: no gap between sentences, and the voice
+    phrases across them. Returns ``(generator, api_rate)``; the generator
+    yields ``(audio, char_start_times)`` pairs: float32 audio at *api_rate*
+    (possibly empty), and either None or the start times (seconds from the
+    start of the audio) of the next characters of *text*, in order.
+    SentenceTimeline turns these into sentence start times.
+    """
+    import base64
+
+    from elevenlabs import VoiceSettings
+    api_rate = min(ELEVENLABS_PCM_RATES, key=lambda r: abs(r - sample_rate))
+
+    def _gen():
+        """Yield (audio, char start times) from the timestamped streaming endpoint."""
+        client = elevenlabs_client(api_key)
+        logger.info(
+            f"ElevenLabs timed stream: voice={voice_id}, model={model_id}, "
+            f"format=pcm_{api_rate}, speed={speed}, stability={stability}, {len(text)} chars"
+        )
+        for chunk in client.text_to_speech.stream_with_timestamps(
+            voice_id=voice_id,
+            text=text,
+            model_id=model_id,
+            output_format=f"pcm_{api_rate}",
+            voice_settings=VoiceSettings(
+                stability=stability,
+                similarity_boost=similarity_boost,
+                style=style,
+                speed=speed,
+            ),
+        ):
+            raw = base64.b64decode(chunk.audio_base_64) if chunk.audio_base_64 else b""
+            audio = np.frombuffer(raw, dtype=np.int16).astype(np.float32) / 32768.0
+            alignment = chunk.alignment
+            starts = list(alignment.character_start_times_seconds) if alignment else None
+            yield audio, starts
+
+    return _gen(), api_rate
+
+
+class SentenceTimeline:
+    """Where each sentence of a text starts in its synthesised audio.
+
+    Built from the text and its sentences; fed the per-character start
+    times that come with the audio (stream_elevenlabs_timed), possibly in
+    several pieces. due(position) returns, once each, the sentences whose
+    first character has been reached at that playback position.
+    """
+
+    def __init__(self, text: str, sentences: List[str]):
+        """Locate each sentence's first character in *text*."""
+        self.sentences = []   # [(char offset, sentence)]
+        pos = 0
+        for sentence in sentences:
+            offset = text.find(sentence, pos)
+            if offset < 0:   # not found verbatim: keep the order, guess the place
+                offset = pos
+            self.sentences.append((offset, sentence))
+            pos = offset + len(sentence)
+        self.char_starts: List[float] = []
+        self.next = 0
+
+    def add_alignment(self, char_start_times) -> None:
+        """Append the start times of the next characters."""
+        self.char_starts.extend(float(t) for t in char_start_times)
+
+    def feed(self, chunks):
+        """Pass the audio of (audio, char start times) pairs on, recording the times."""
+        for audio, starts in chunks:
+            if starts:
+                self.add_alignment(starts)
+            if len(audio):
+                yield audio
+
+    def start_time(self, index: int) -> Optional[float]:
+        """Seconds into the audio where sentence *index* starts, or None if not known yet."""
+        offset = self.sentences[index][0]
+        if offset < len(self.char_starts):
+            return self.char_starts[offset]
+        return 0.0 if index == 0 else None
+
+    def remaining(self) -> bool:
+        """True while a sentence has not been returned by due()."""
+        return self.next < len(self.sentences)
+
+    def due(self, position_s: float) -> List[str]:
+        """Sentences that start at or before *position_s* and were not returned before."""
+        out = []
+        while self.next < len(self.sentences):
+            start = self.start_time(self.next)
+            if start is None or start > position_s:
+                break
+            out.append(self.sentences[self.next][1])
+            self.next += 1
+        return out
 
 
 def synthesize_elevenlabs(

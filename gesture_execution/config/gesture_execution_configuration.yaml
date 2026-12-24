@@ -20,6 +20,17 @@ gesture_action_server:
     # Enable verbose logging of gesture planning and joint trajectories.
     verbose_mode: true
 
+    # =========================================================================
+    # Pointing
+    # =========================================================================
+
+    # Seconds a deictic gesture keeps pointing before the arm goes back. Part
+    # of the goal's gesture_duration, not added to it: a 6 s gesture goes out
+    # in 1.5 s, points for 3 s and comes back in 1.5 s. Shortened when the
+    # gesture is too short for it; for a longer hold, raise gesture_duration
+    # in the behavior tree as well. Can be changed while the node runs.
+    deictic_hold_s: 3.0
+
     # Note: gesture descriptors (data/gesture.yaml) and the robot topic mapping
     # (data/pepper_topics.yaml) always load from fixed paths in the package
     # share directory and are deliberately not exposed as parameters.

@@ -34,7 +34,7 @@
  *   led_white_step (double, default: 0.06)
  *   led_dark_step (double, default: 0.04)
  *   led_fade_duration (double, default: 0.10)
- *   led_white_hold (double, default: 2.0)
+ *   led_white_hold (double, default: 4.2)
  *   led_dark_pause (double, default: 0.2)
  *   gesture_update_rate (double, default: 30.0)
  *   gesture_smoothing_factor (double, default: 0.15)

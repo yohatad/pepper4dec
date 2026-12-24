@@ -16,6 +16,11 @@
 // BehaviorTree.CPP includes
 #include <behaviortree_cpp/bt_factory.h>
 #include <behaviortree_cpp/loggers/groot2_publisher.h>
+
+// TF (TurnTo)
+#include <tf2_ros/buffer.h>
+#include <tf2_ros/transform_listener.h>
+
 // YAML includes
 #include <yaml-cpp/yaml.h>
 
@@ -27,6 +32,7 @@
 #include <mutex>
 #include <atomic>
 #include <chrono>
+#include <functional>
 #include <cmath>
 #include <optional>
 #include <csignal>
@@ -35,6 +41,7 @@
 #include <algorithm>
 #include <regex>
 #include <thread>
+#include <utility>
 #include <iomanip>
 
 // ROS includes
@@ -44,7 +51,10 @@
 #include <rclcpp_lifecycle/lifecycle_node.hpp>
 #include <std_msgs/msg/string.hpp>
 #include <ament_index_cpp/get_package_share_directory.hpp>
+
+#include "behavior_controller/behavior_controller_tree_monitor.h"
 #include <nav2_msgs/action/navigate_to_pose.hpp>
+#include <nav2_msgs/action/spin.hpp>
 #include <geometry_msgs/msg/pose_stamped.hpp>
 // BehaviorTree.ROS2 includes
 #include <behaviortree_ros2/bt_service_node.hpp>
@@ -92,7 +102,8 @@ struct RobotPose
  * @brief One exhibit entry from the environment knowledge base.
  *
  * Carries the description, the robot pose to navigate to, the point to gesture
- * at, and the sentence spoken when presenting the exhibit.
+ * at, what is said while pointing at it, and what is said after that, facing
+ * the visitor again (empty when the entry has no closing message).
  */
 struct LocationInfo
 {
@@ -100,6 +111,7 @@ struct LocationInfo
   RobotPose robotPose;
   Position3D gestureTarget;
   std::string gestureMessage;
+  std::string closingMessage;
 };
 
 /** @brief The ordered list of exhibit location IDs making up one tour. */
@@ -167,6 +179,14 @@ public:
   const std::unordered_map<std::string, std::string> & getUtilityPhrases();
   LocationInfo getLocationInfo(const std::string & locationId);
   TourSpec getTourSpecification();
+  /// Where the tours start and wait between visitors: the environment
+  /// knowledge base's standby_pose, or (4.0, 6.8, 90 deg), the DEC's, when it
+  /// has none. theta in degrees, as in the knowledge base.
+  RobotPose getStandbyPose() const {return standbyPose;}
+  /// The environment knowledge base's idle_animation (default true): false
+  /// skips the tours' AnimateBehavior/StopAnimateBehavior (blackboard
+  /// {idle_animation}).
+  bool isIdleAnimationEnabled() const {return idleAnimation;}
 
 private:
   KnowledgeManager() = default;
@@ -176,6 +196,8 @@ private:
   std::unordered_map<std::string, std::string> utilityPhrases;
   std::unordered_map<std::string, LocationInfo> locations;
   std::optional<TourSpec> tourSpec;
+  RobotPose standbyPose{4.0, 6.8, 90.0};
+  bool idleAnimation = true;
   bool loaded = false;
 
   // Non-copyable
@@ -324,6 +346,45 @@ public:
 };
 
 /**
+ * @brief How far to turn (radians, counter-clockwise positive) so that
+ *        @p bearing is at most @p within to the side of the heading, the short
+ *        way round: 0 when it already is, or when only a few degrees are missing.
+ */
+double turnNeeded(double heading, double bearing, double within);
+
+/**
+ * @class TurnTo
+ * @brief Turns Pepper on the spot: nav2_msgs::action::Spin  →  Nav2 /spin server
+ *
+ * Turns to the map heading "heading" (radians), or towards the map point
+ * (target_x, target_y) when those are given, and only until that direction is
+ * at most "within_deg" to one side. The turn starts from where Pepper stands
+ * now (TF map -> base_footprint), so a turn cut short does not add up with the
+ * next one. SUCCESS at once, without a goal, when no turn is needed.
+ */
+class TurnTo
+  : public BT::RosActionNode<nav2_msgs::action::Spin>
+{
+public:
+  TurnTo(
+    const std::string & name,
+    const BT::NodeConfig & config,
+    const BT::RosNodeParams & params,
+    std::shared_ptr<tf2_ros::Buffer> tf_buffer)
+  : BT::RosActionNode<nav2_msgs::action::Spin>(name, config, params),
+    tf_buffer_(std::move(tf_buffer)) {}
+
+  static BT::PortsList providedPorts();
+  bool setGoal(Goal & goal) override;
+  BT::NodeStatus onResultReceived(const WrappedResult & result) override;
+  BT::NodeStatus onFailure(BT::ActionNodeErrorCode error) override;
+
+private:
+  std::shared_ptr<tf2_ros::Buffer> tf_buffer_;
+  bool no_turn_needed_ = false;  ///< setGoal() sent no goal because none is needed
+};
+
+/**
  * @class SpeechRecognitionNode
  * @brief Wraps dec_interfaces::action::SpeechRecognition
  */
@@ -465,6 +526,71 @@ public:
 };
 
 /**
+ * @class SetBodyTurn
+ * @brief Calls /overt_attention/set_base_turn_enabled (std_srvs::srv::SetBool):
+ *        whether Pepper may turn its body to a visitor far to one side.
+ *
+ * Input port 'enabled' (bool). Otherwise as SetOvertAttention.
+ */
+class SetBodyTurn : public SetOvertAttention
+{
+public:
+  using SetOvertAttention::SetOvertAttention;
+  static BT::PortsList providedPorts();
+};
+
+/**
+ * @class CallbackGuard
+ * @brief Keeps a node's subscription callbacks from reaching it once it is gone.
+ *
+ * The executor runs subscription callbacks on its own threads, and rclcpp does
+ * not wait for a running callback when a subscription is destroyed. So when a
+ * tree is destroyed (on_configure replacing it, or a test ending), a callback
+ * could still be writing into one of its nodes: storing a message released the
+ * node's last one a second time, corrupting the heap. A callback made by wrap()
+ * runs under the guard's lock and does nothing once the guard is destroyed; the
+ * lock and the flag live as long as the callbacks.
+ *
+ * A node holds one as its last member, so that it is destroyed first, before
+ * anything its callbacks use.
+ */
+class CallbackGuard
+{
+public:
+  CallbackGuard() = default;
+  CallbackGuard(const CallbackGuard &) = delete;
+  CallbackGuard & operator=(const CallbackGuard &) = delete;
+
+  /// Waits for a running callback, then lets none run.
+  ~CallbackGuard()
+  {
+    std::lock_guard<std::mutex> lock(state_->mutex);
+    state_->open = false;
+  }
+
+  /// @p callback, run only while this guard exists.
+  template<typename MsgT>
+  std::function<void(std::shared_ptr<MsgT>)> wrap(
+    std::function<void(std::shared_ptr<MsgT>)> callback) const
+  {
+    return [state = state_, callback = std::move(callback)](std::shared_ptr<MsgT> msg) {
+             std::lock_guard<std::mutex> lock(state->mutex);
+             if (state->open) {
+               callback(std::move(msg));
+             }
+           };
+  }
+
+private:
+  struct State
+  {
+    std::mutex mutex;
+    bool open = true;
+  };
+  std::shared_ptr<State> state_ = std::make_shared<State>();
+};
+
+/**
  * @class ListenForSpeech
  * @brief Subscribes to /speech_event/text (standalone mode) and blocks (RUNNING)
  *        until a new transcription arrives after this node started, then returns
@@ -491,6 +617,7 @@ private:
   std::string latestText_;
   bool newTextAvailable_ = false;
   std::mutex mutex_;
+  CallbackGuard callbacks_;   ///< last: destroyed first (see CallbackGuard)
 };
 
 /**
@@ -544,6 +671,7 @@ private:
   rclcpp::Subscription<dec_interfaces::msg::FaceDetection>::SharedPtr sub_;
   dec_interfaces::msg::FaceDetection::SharedPtr latestMsg_;
   std::mutex mutex_;
+  CallbackGuard callbacks_;   ///< last: destroyed first (see CallbackGuard)
 };
 
 /**
@@ -571,6 +699,7 @@ private:
   dec_interfaces::msg::FaceDetection::SharedPtr latestMsg_;
   rclcpp::Time deadline_;
   std::mutex mutex_;
+  CallbackGuard callbacks_;   ///< last: destroyed first (see CallbackGuard)
 };
 
 /**
@@ -599,6 +728,7 @@ private:
   rclcpp::Time deadline_;
   rclcpp::Time gazeStart_;     // when continuous mutual gaze began; zero if not currently gazing
   std::mutex mutex_;
+  CallbackGuard callbacks_;   ///< last: destroyed first (see CallbackGuard)
 };
 
 /**
@@ -628,6 +758,7 @@ private:
   bool newTextAvailable_ = false;
   rclcpp::Time deadline_;
   std::mutex mutex_;
+  CallbackGuard callbacks_;   ///< last: destroyed first (see CallbackGuard)
 };
 
 //=============================================================================
@@ -677,9 +808,10 @@ public:
  * @class SelectExhibit
  * @brief Selects the exhibit at the front of exhibit_queue.
  *
- * Looks up the corresponding LocationInfo in KnowledgeManager and writes 7
+ * Looks up the corresponding LocationInfo in KnowledgeManager and writes 8
  * blackboard keys consumed by NavigateToLocation and PresentExhibit:
  *   {exhibit_speech}         ← LocationInfo.gestureMessage
+ *   {exhibit_closing_speech} ← LocationInfo.closingMessage
  *   {exhibit_goal_x/y/theta} ← LocationInfo.robotPose
  *   {exhibit_location_x/y/z} ← LocationInfo.gestureTarget
  * Does NOT pop the queue — that is deferred to PopExhibitFromList.
@@ -764,12 +896,31 @@ public:
 };
 
 /**
+ * @brief The visitor's answer from conversation_manager's classification:
+ * "yes" (AFFIRMATIVE), "no" (NEGATIVE), else "unclear". Only when the
+ * intent is missing or UNKNOWN, a reply of exactly "yes" or "no" counts.
+ */
+namespace behavior_controller
+{
+std::string classifyVisitorAnswer(const std::string & intent, const std::string & response);
+
+/**
+ * @brief A plain yes or no in the visitor's own words, without the LLM: "yes",
+ * "no", or "unclear". Also works when conversation_manager cannot classify (no
+ * network, no API credit). Strict about yes, which makes Pepper drive: a short
+ * sentence that starts with one and holds no negative.
+ */
+std::string plainVisitorAnswer(const std::string & utterance);
+}  // namespace behavior_controller
+
+/**
  * @class IsVisitorResponseYes
  * @brief Sends the raw visitor utterance to ConversationManager.
  *
  * The system prompt classifies AFFIRMATIVE utterances with answer="yes" and
  * NEGATIVE with answer="no". Returns SUCCESS if response == "yes", FAILURE
- * otherwise.
+ * otherwise. A plain yes or no (plainVisitorAnswer()) decides before the
+ * classification, and alone if conversation_manager fails.
  */
 class IsVisitorResponseYes
   : public BT::RosActionNode<dec_interfaces::action::ConversationManager>
@@ -786,6 +937,10 @@ public:
   BT::NodeStatus onFeedback(const std::shared_ptr<const Feedback> feedback) override;
   BT::NodeStatus onResultReceived(const WrappedResult & result) override;
   BT::NodeStatus onFailure(BT::ActionNodeErrorCode error) override;
+
+private:
+  // Sets {answer} and returns SUCCESS for "yes", without conversation_manager.
+  BT::NodeStatus decideWithoutLlm(const std::string & why);
 };
 
 //=============================================================================
@@ -848,6 +1003,7 @@ BT::Blackboard::Ptr createRootBlackboard();
  *   - robot_location_pose         (map: x, y numeric; theta in [0, 360])
  *   - gesture_target              (map: x, y, z numeric; z in [0, 3] m)
  *   - gesture_message_english     (string, may be empty)
+ *   - closing_message_english     (string, optional)
  *   - cultural_knowledge          (non-empty sequence of non-empty strings)
  *
  * Errors are logged via RCLCPP_ERROR and the function returns false on the
@@ -964,4 +1120,9 @@ private:
 
   /// Guard: true only after initializeTree() succeeds inside on_configure.
   bool tree_initialized_ = false;
+
+  /// Publishes the tree and its node statuses for bt_viewer (tree_monitor_enabled).
+  /// Declared after tree_, so it is destroyed first: it subscribes to the
+  /// tree's nodes.
+  std::unique_ptr<behavior_controller::TreeStatePublisher> tree_monitor_;
 };

@@ -152,7 +152,7 @@ octomap_cloud_filter:
     # Radius outlier removal for the isolated single-shot specks in the grid.
     # Keep the radius large: the per-scan cloud is sparse, and a small one
     # deletes real far returns. It does not remove clearing-ray spokes.
-    ror_min_neighbors: 0             # 0 = off
+    ror_min_neighbors: 3             # 0 = off
     ror_radius: 0.5                  # m
 
 # =============================================================================

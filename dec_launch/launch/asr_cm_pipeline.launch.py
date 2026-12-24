@@ -1,5 +1,9 @@
 """
-asr_cm_pipeline.launch.py: launch the ASR -> ConversationManager -> SpeechWithFeedback pipeline.
+asr_cm_pipeline.launch.py: launch the ASR -> ConversationManager -> speech pipeline.
+
+The reply is spoken by Pepper's own NAOqi voice (SpeechWithFeedback), or with
+tts:=text_to_speech by the text_to_speech node (ElevenLabs or Kokoro), for
+languages NAOqi cannot speak, e.g. Amharic with ElevenLabs eleven_v4.
 
 Nodes started:
     speech_event/speech_event (node: speech_recognition)
@@ -8,14 +12,17 @@ Nodes started:
     conversation_manager/conversation_manager (node: conversation_manager)
         RAG + LLM; serves the /conversation_manager action. Gets its package
         YAML, then the collection_name/verbose_mode launch overrides.
+    text_to_speech/text_to_speech (node: text_to_speech), tts:=text_to_speech only
+        Speaks the replies (/text_to_speech), with its package YAML's engine
+        or tts_engine. Started through text_to_speech.launch.py.
     behavior_controller/behavior_controller (node: behavior_controller)
-        BehaviorTree.CPP executor running asr_cm_tts_pipeline.xml. Gets its
-        package YAML, with scenario_specification forced to
-        asr_cm_tts_pipeline.
+        BehaviorTree.CPP executor running asr_cm_tts_pipeline.xml (NAOqi
+        voice) or asr_cm_text_to_speech_pipeline.xml (tts:=text_to_speech).
+        Gets its package YAML, with scenario_specification forced to it.
     nav2_lifecycle_manager/lifecycle_manager (node:
     lifecycle_manager_asr_cm_pipeline)
-        Drives configure -> activate for the three lifecycle nodes above, in
-        that order. Without it they stay UNCONFIGURED and the pipeline does
+        Drives configure -> activate for the lifecycle nodes above, in that
+        order. Without it they stay UNCONFIGURED and the pipeline does
         nothing.
 
 Launch arguments:
@@ -24,6 +31,11 @@ Launch arguments:
     verbose_mode (default: "false")
         Verbose logging on conversation_manager. behavior_controller, which
         also declares verbose_mode, reads it from its own config file.
+    tts (default: "naoqi")
+        Who speaks the replies: "naoqi" (Pepper's voice, SpeechWithFeedback)
+        or "text_to_speech" (the text_to_speech node).
+    tts_engine (default: "" = text_to_speech's configured engine)
+        tts:=text_to_speech only: elevenlabs_pepper, kokoro_pepper, ...
 
 Configuration:
     Each node is given its package config YAML as parameters (the nodes do
@@ -36,9 +48,12 @@ Prerequisites (start separately before this launch):
     naoqi_driver's own launch leaves audio off. SpeechWithFeedback connects to
     /naoqi_driver/speech_with_feedback, which naoqi_driver serves.
 
+    tts:=text_to_speech with an ElevenLabs engine needs ELEVENLABS_API_KEY.
+
 Usage:
     ros2 launch dec_launch asr_cm_pipeline.launch.py
     ros2 launch dec_launch asr_cm_pipeline.launch.py verbose_mode:=true
+    ros2 launch dec_launch asr_cm_pipeline.launch.py tts:=text_to_speech
 
 Each node's ROS interface is documented in its application file.
 
@@ -55,10 +70,14 @@ within the DEC project.
 
 import os
 from launch import LaunchDescription
-from launch.actions import DeclareLaunchArgument, LogInfo
+from launch.actions import (DeclareLaunchArgument, IncludeLaunchDescription, LogInfo,
+                            OpaqueFunction)
+from launch.launch_description_sources import PythonLaunchDescriptionSource
 from launch.substitutions import LaunchConfiguration
 from launch_ros.actions import Node
 from ament_index_python.packages import get_package_share_directory
+
+TTS_CHOICES = ('naoqi', 'text_to_speech')
 
 
 def generate_launch_description():
@@ -127,22 +146,79 @@ def generate_launch_description():
         }],
     )
 
+    declare_tts = DeclareLaunchArgument(
+        'tts',
+        default_value='naoqi',
+        description='Who speaks the replies: naoqi (Pepper\'s voice) or '
+                    'text_to_speech (the text_to_speech node: ElevenLabs, Kokoro)'
+    )
+
+    declare_tts_engine = DeclareLaunchArgument(
+        'tts_engine',
+        default_value='',
+        description='tts:=text_to_speech only: the text_to_speech engine; '
+                    'empty = its configuration\'s'
+    )
+
+    return LaunchDescription([
+        declare_collection_name,
+        declare_verbose,
+        declare_tts,
+        declare_tts_engine,
+
+        LogInfo(msg='[asr_cm_pipeline] Starting speech_event...'),
+        speech_event_node,
+
+        LogInfo(msg='[asr_cm_pipeline] Starting conversation_manager...'),
+        conversation_manager_node,
+
+        OpaqueFunction(function=_speech_and_behavior,
+                       args=[behavior_controller_config]),
+    ])
+
+
+def _speech_and_behavior(context, behavior_controller_config):
+    """Who speaks (tts), the matching tree, and the lifecycle manager."""
+    tts = LaunchConfiguration('tts').perform(context).strip()
+    if tts not in TTS_CHOICES:
+        raise RuntimeError('tts must be one of %s, not %r' % (TTS_CHOICES, tts))
+    actions = []
+    managed = ['speech_recognition', 'conversation_manager']
+
+    if tts == 'text_to_speech':
+        # Its own launch file: its configuration, and the tts_engine override
+        # done the way its parameters need (a second YAML).
+        actions += [
+            LogInfo(msg='[asr_cm_pipeline] Starting text_to_speech...'),
+            IncludeLaunchDescription(
+                PythonLaunchDescriptionSource(os.path.join(
+                    get_package_share_directory('text_to_speech'), 'launch',
+                    'text_to_speech.launch.py')),
+                launch_arguments={
+                    'tts_engine': LaunchConfiguration('tts_engine'),
+                }.items()),
+        ]
+        managed.append('text_to_speech')
+        scenario = 'asr_cm_text_to_speech_pipeline'
+    else:
+        # SpeechWithFeedback connects to /naoqi_driver/speech_with_feedback,
+        # which is served by naoqi_driver (started separately).
+        scenario = 'asr_cm_tts_pipeline'
+
     # 3. Behavior controller — package YAML, scenario pinned to this pipeline
-    #    SpeechWithFeedback connects to /naoqi_driver/speech_with_feedback
-    #    which is served by naoqi_driver (started separately).
     behavior_controller_node = Node(
         package='behavior_controller',
         executable='behavior_controller',
         name='behavior_controller',
         output='screen',
         parameters=[behavior_controller_config, {
-            'scenario_specification': 'asr_cm_tts_pipeline',
+            'scenario_specification': scenario,
         }],
     )
 
     # ── Launch description ────────────────────────────────────────────────────
 
-    # All three nodes above are lifecycle nodes: they come up UNCONFIGURED and
+    # All the nodes above are lifecycle nodes: they come up UNCONFIGURED and
     # do nothing until something drives them to active. dec_system.launch.py
     # uses nav2_lifecycle_manager for this; without one here the pipeline
     # launched cleanly and then sat idle. bond_timeout is 0.0 because these
@@ -155,27 +231,14 @@ def generate_launch_description():
         parameters=[{
             'autostart': True,
             'bond_timeout': 0.0,
-            'node_names': [
-                'speech_recognition',
-                'conversation_manager',
-                'behavior_controller',
-            ],
+            'node_names': managed + ['behavior_controller'],
         }],
     )
 
-    return LaunchDescription([
-        declare_collection_name,
-        declare_verbose,
-
-        LogInfo(msg='[asr_cm_pipeline] Starting speech_event...'),
-        speech_event_node,
-
-        LogInfo(msg='[asr_cm_pipeline] Starting conversation_manager...'),
-        conversation_manager_node,
-
-        LogInfo(msg='[asr_cm_pipeline] Starting behavior_controller (asr_cm_tts_pipeline.xml)...'),
+    return actions + [
+        LogInfo(msg=f'[asr_cm_pipeline] Starting behavior_controller ({scenario}.xml)...'),
         behavior_controller_node,
 
         LogInfo(msg='[asr_cm_pipeline] Starting lifecycle manager (configure -> activate)...'),
         lifecycle_manager_node,
-    ])
+    ]

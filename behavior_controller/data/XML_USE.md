@@ -136,7 +136,7 @@ makes the action fail.
 | `bow_nod_angle` | input | int64 | `0` | Bow/nod angle in degrees |
 | `location_x` | input | double | `0.0` | Target X (metres) |
 | `location_y` | input | double | `0.0` | Target Y (metres) |
-| `location_z` | input | double | `0.0` | Target Z (metres) |
+| `location_z` | input | double | `0.0` | Target height above the floor (metres) |
 | `message` | output | string | — | Result message from the action server |
 | `elapsed_seconds` | output | float | — | Feedback: elapsed time in seconds |
 
@@ -170,6 +170,29 @@ Sends a `nav2_msgs/NavigateToPose` goal to the `/navigate_to_pose` action server
 | `frame_id` | input | string | `map` | Coordinate frame for the goal pose |
 | `distance_remaining` | output | float | — | Feedback: metres remaining to goal |
 | `recoveries` | output | int | — | Feedback: number of Nav2 recovery attempts |
+
+---
+
+### `TurnTo` — Turn on the Spot
+
+Sends a `nav2_msgs/Spin` goal to the `/spin` action server: turns to a heading, or towards a point in the map, the short way round and no farther than needed. It starts from Pepper's pose at that moment (TF `map -> base_footprint`). Returns SUCCESS when done, at once when no turn is needed; FAILURE when the pose is unknown or Nav2 stops the turn.
+
+```xml
+<!-- Until the exhibit is at most 70 degrees to one side: pointing fails past 90 -->
+<Action ID="TurnTo"
+        target_x="{exhibit_location_x}"
+        target_y="{exhibit_location_y}"
+        within_deg="70"/>
+
+<!-- Back to the stop's heading, towards the visitors -->
+<Action ID="TurnTo" heading="{exhibit_goal_theta}"/>
+```
+
+| Port | Direction | Type | Default | Description |
+|------|-----------|------|---------|-------------|
+| `heading` | input | double | — | Heading to turn to, in the map (radians) |
+| `target_x`, `target_y` | input | double | — | Turn towards this point instead (metres, map) |
+| `within_deg` | input | double | `0.0` | Stop turning once the direction is this far to the side (degrees) |
 
 ---
 
@@ -253,6 +276,21 @@ Calls the `/overt_attention/set_enabled` service (std_srvs/SetBool) to enable or
 | Port | Direction | Type | Default | Description |
 |------|-----------|------|---------|-------------|
 | `enabled` | input | bool | `true` | `true` = enable attention, `false` = disable |
+| `message` | output | string | — | Response message from the service |
+
+---
+
+### `SetBodyTurn` — Turning to the Visitor
+
+Calls the `/overt_attention/set_base_turn_enabled` service (std_srvs/SetBool): whether Pepper may turn its body to a visitor who stays far to one side. It only turns while attention is on and Nav2 has no goal. The tours switch it off before each drive and on again once Pepper has pointed at the exhibit (pointing fails at a target behind the robot), in `ForceSuccess`, so that a tour goes on without it.
+
+```xml
+<ForceSuccess><Action ID="SetBodyTurn" enabled="true"/></ForceSuccess>
+```
+
+| Port | Direction | Type | Default | Description |
+|------|-----------|------|---------|-------------|
+| `enabled` | input | bool | `true` | `true` = may turn the body, `false` = may not |
 | `message` | output | string | — | Response message from the service |
 
 ---
@@ -359,9 +397,11 @@ from the `visitor_cooldown` parameter.
 | `brief_goodbye_speech` | string | `cultureKnowledgeBase.yaml` `utility_phrases` | `SpeechWithFeedback` |
 | `exhibit_goal_x` | double | `SelectExhibit` | `Navigate` |
 | `exhibit_goal_y` | double | `SelectExhibit` | `Navigate` |
-| `exhibit_goal_theta` | double | `SelectExhibit` (radians; the KB gives degrees) | `Navigate` |
-| `exhibit_location_x` | double | `SelectExhibit` | `Gesture` |
-| `exhibit_location_y` | double | `SelectExhibit` | `Gesture` |
+| `exhibit_goal_theta` | double | `SelectExhibit` (radians; the KB gives degrees) | `Navigate`, `TurnTo` |
+| `exhibit_speech` | string | `SelectExhibit` (`gesture_message_english`) | `TTS`, while pointing |
+| `exhibit_closing_speech` | string | `SelectExhibit` (`closing_message_english`, optional) | `TTS`, after pointing |
+| `exhibit_location_x` | double | `SelectExhibit` | `TurnTo`, `Gesture` |
+| `exhibit_location_y` | double | `SelectExhibit` | `TurnTo`, `Gesture` |
 | `exhibit_location_z` | double | `SelectExhibit` | `Gesture` |
 | `tour_declined` | string | `SetBlackboardValue` | `CheckBlackboard` |
 | `tour_failed` | string | `SetBlackboardValue` | `CheckBlackboard` |

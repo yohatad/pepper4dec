@@ -1,8 +1,9 @@
 #!/usr/bin/env bash
 # fetch_test_bags.sh
 #
-# Download the CSSR4Africa RealSense test bags (ROS2) from Hugging Face for
-# the face_detection and person_detection bag-replay tests.
+# Download the CSSR4Africa test bags (ROS2) from Hugging Face: the RealSense
+# bags for the face_detection and person_detection bag-replay tests, and the
+# four-microphone sound detection bags (/audio, naoqi_bridge_msgs/AudioBuffer).
 #
 #   Source: https://huggingface.co/cssr4africa/dec_unit_test_data_files
 #           (ROS2 copies of https://huggingface.co/cssr4africa/cssr4africa_unit_tests_data_files,
@@ -12,7 +13,8 @@
 # Each bag holds every recorded topic (colour, aligned depth, camera_info,
 # /tf_static), 15 fps, rosbag2 metadata version 8 (readable by Humble). The
 # person_detection recordings are byte-identical to face_detection ones, so
-# each is downloaded once (about 370 MB in all) and copied. If the dataset is
+# each is downloaded once (about 370 MB in all) and copied. The sound bags
+# add about 35 MB under <OUT>/sound_detection/. If the dataset is
 # private, export PEPPER4DEC_HF_TOKEN (a read token for cssr4africa).
 #
 # Usage: scripts/fetch_test_bags.sh
@@ -73,5 +75,19 @@ for p in "${!PERSON[@]}"; do
   mkdir -p "$(dirname "$dst")"
   cp -rl "$src" "$dst"  # hard links: no second copy on disk
   echo "copy  $dst (= ${PERSON[$p]})"
+done
+for n in sound_angle sound_distance sound_noise; do
+  dst="$OUT/sound_detection/$n"
+  if [[ -f "$dst/metadata.yaml" ]]; then
+    echo "have  $dst"
+    continue
+  fi
+  rm -rf "$dst.part"
+  mkdir -p "$dst.part"
+  name=sound_detection_test_input_$n
+  echo "fetch $name"
+  get "sound_detection_test/data/$name/$name.db3" "$dst.part/$name.db3"
+  get "sound_detection_test/data/$name/metadata.yaml" "$dst.part/metadata.yaml"
+  mv "$dst.part" "$dst"
 done
 echo "Test bags ready in $OUT"

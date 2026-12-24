@@ -15,8 +15,8 @@
   <depend>naoqi_bridge_msgs</depend>
   <depend>dec_interfaces</depend>
   <depend>ament_index_python</depend>
-  <!-- numpy and scipy are imported at module scope by the denoiser, localization
-       and implementation modules. The heavier deps (librosa, pyroomacoustics,
+  <!-- numpy and scipy are imported at module scope by the front end, localization
+       and implementation modules. The heavier deps (pyroomacoustics,
        faster_whisper, onnxruntime) stay undeclared on purpose: they live
        in the dedicated venvs, and their tests skip when absent. -->
   <depend>python3-numpy</depend>

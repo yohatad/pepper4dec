@@ -1,7 +1,7 @@
 /* gesture_execution_interface.h
  *
  * Lifecycle node implementing Pepper's gesture execution action server,
- * providing deictic, iconic, bowing, and nodding gestures with
+ * providing deictic, iconic, bowing, nodding and head-shaking gestures with
  * elapsed-time feedback. Loads gesture descriptors and topic mappings
  * from YAML, computes the joint trajectories needed to perform a
  * requested gesture (using inverse kinematics for deictic pointing via
@@ -31,6 +31,8 @@
 #include <dec_interfaces/action/gesture.hpp>
 #include "gesture_execution/gesture_pepper_kinematics.h"
 
+#include <tf2_ros/buffer.h>
+#include <tf2_ros/transform_listener.h>
 #include <yaml-cpp/yaml.h>
 
 #include <string>
@@ -40,6 +42,7 @@
 #include <mutex>
 #include <atomic>
 #include <memory>
+#include <utility>
 
 #include <rclcpp/rclcpp.hpp>
 #include <rclcpp_action/rclcpp_action.hpp>
@@ -47,18 +50,19 @@
 #include <sensor_msgs/msg/joint_state.hpp>
 #include <nav_msgs/msg/odometry.hpp>
 #include <geometry_msgs/msg/point.hpp>
+#include <std_msgs/msg/bool.hpp>
 #include <visualization_msgs/msg/marker.hpp>
 #include <naoqi_bridge_msgs/msg/joint_angles_trajectory.hpp>
 
-// ── Constants ─────────────────────────────────────────────────────────────────
-constexpr int64_t MIN_GESTURE_DURATION_MS = 1000;
-constexpr int64_t MAX_GESTURE_DURATION_MS = 5000;
+#include "gesture_execution/gesture_timing.h"
+#include "gesture_execution/head_motion.h"
 
-constexpr double UPPER_ARM_LENGTH = 150.0;
+// ── Constants ─────────────────────────────────────────────────────────────────
+// Gesture durations: gesture_timing.h (gesture_duration is the total time).
+
 constexpr double SHOULDER_OFFSET_X = -57.0;
 constexpr double SHOULDER_OFFSET_Y = 149.74;
 constexpr double SHOULDER_OFFSET_Z = 86.82;
-constexpr double TORSO_HEIGHT = 0.0;
 
 constexpr double MIN_RSHOULDER_PITCH = -2.0857;
 constexpr double MAX_RSHOULDER_PITCH = 2.0857;
@@ -233,6 +237,11 @@ private:
   bool executeIconicGesture(const std::string & gesture_name, int64_t duration_ms);
   bool executeBowingGesture(int64_t bow_angle, int64_t duration_ms);
   bool executeNoddingGesture(int64_t nod_angle, int64_t duration_ms);
+  bool executeShakingGesture(int64_t shake_angle, int64_t duration_ms);
+  // The head's {HeadPitch, HeadYaw} from /joint_states, once it stands still.
+  std::pair<double, double> settledHead();
+  // /gesture_execution/head_busy: true while a gesture moves the head.
+  void publishHeadBusy(bool busy);
 
   // Publishes a JointAnglesTrajectory directly from already-flattened,
   // joint-major joint_angles/times (one entry per (joint, waypoint) pair).
@@ -249,6 +258,12 @@ private:
     const std::vector<std::vector<double>> & waypoints,
     double total_duration, bool use_bezier = true);
 
+  // The same with each waypoint's own time (s from the start, increasing).
+  void moveJointsBezier(
+    const std::vector<std::string> & joint_names,
+    const std::vector<std::vector<double>> & waypoints,
+    const std::vector<double> & times, bool use_bezier = true);
+
   void publishDeicticVisualization(
     double target_x, double target_y, double target_z,
     double shoulder_x, double shoulder_y, double shoulder_z, int arm);
@@ -259,8 +274,23 @@ private:
   RobotTopics topics_;
   HomePositions home_positions_;
 
+  /// The robot's map pose for a deictic gesture, and where it came from:
+  /// TF map -> base_footprint now (as Nav2 sees it), else the latest
+  /// /localization/pose. False when neither is available.
+  bool currentRobotPose(RobotPose & pose, std::string & source);
+
+  // Guards robot_pose_, robot_pose_stamp_ and joint_states_, which the
+  // sensor callbacks write while a gesture runs on another thread.
+  std::mutex state_mutex_;
   RobotPose robot_pose_;
+  rclcpp::Time robot_pose_stamp_{0, 0, RCL_ROS_TIME};
+  bool robot_pose_received_ = false;
   std::unordered_map<std::string, double> joint_states_;
+  // Sensor callbacks in their own group, so pose updates go on during a
+  // gesture (the action's execute blocks the node's default group).
+  rclcpp::CallbackGroup::SharedPtr sensor_callback_group_;
+  std::shared_ptr<tf2_ros::Buffer> tf_buffer_;
+  std::shared_ptr<tf2_ros::TransformListener> tf_listener_;
   std::atomic<bool> executing_{false};
   std::atomic<bool> feedback_stop_{false};
   bool lifecycle_active_ = false;
@@ -268,6 +298,7 @@ private:
   rclcpp_lifecycle::LifecyclePublisher<naoqi_bridge_msgs::msg::JointAnglesTrajectory>::SharedPtr
     joint_traj_pub_;
   rclcpp_lifecycle::LifecyclePublisher<visualization_msgs::msg::Marker>::SharedPtr marker_pub_;
+  rclcpp_lifecycle::LifecyclePublisher<std_msgs::msg::Bool>::SharedPtr head_busy_pub_;
   rclcpp::Subscription<sensor_msgs::msg::JointState>::SharedPtr joint_sub_;
   rclcpp::Subscription<nav_msgs::msg::Odometry>::SharedPtr pose_sub_;
   rclcpp_action::Server<GestureAction>::SharedPtr action_server_;

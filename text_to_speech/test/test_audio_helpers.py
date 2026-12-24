@@ -262,3 +262,56 @@ def test_robot_chunks_reassemble_the_whole_stream():
 
 def test_robot_chunks_on_empty_generator():
     assert list(tts.iter_robot_chunks(iter([]), 24_000)) == []
+
+
+# ─────────────────────────────────────────────────────────────────────────────
+# strip_naoqi_tags
+# ─────────────────────────────────────────────────────────────────────────────
+
+@pytest.mark.parametrize("text,expected", [
+    ("Sure, \\pau=150\\ enjoy the next video.", "Sure, enjoy the next video."),
+    ("\\rspd=85\\Welcome to the center.", "Welcome to the center."),
+    ("One \\mrk=1\\ two \\rst\\ three", "One two three"),
+    ("No tags here.", "No tags here."),
+    ("\\pau=500\\", ""),
+])
+def test_strip_naoqi_tags(text, expected):
+    assert tts.strip_naoqi_tags(text) == expected
+
+
+def test_strip_naoqi_tags_leaves_ordinary_backslashes_alone():
+    assert tts.strip_naoqi_tags("C:\\temp is a path") == "C:\\temp is a path"
+
+
+# ---------------------------------------------------------------------------
+# StreamPacer
+# ---------------------------------------------------------------------------
+
+class _Clock:
+    def __init__(self):
+        self.t = 100.0
+
+    def __call__(self):
+        return self.t
+
+
+def test_stream_pacer_does_not_fall_behind():
+    # Each send takes 25 ms: sleeping the pacer's wait keeps the sends on
+    # schedule, lead_s ahead of playback, instead of 25 ms later per chunk.
+    clock = _Clock()
+    pacer = tts.StreamPacer(lead_s=0.15, clock=clock)
+    assert pacer.wait() == 0.0
+    for _ in range(100):
+        clock.t += 0.025                      # the send itself
+        pacer.sent(0.341)
+        clock.t += pacer.wait()
+    assert abs(clock.t - (100.0 + 0.025 + 100 * 0.341 - 0.15)) < 1e-9
+    assert abs(pacer.remaining() - 0.15) < 1e-9
+
+
+def test_stream_pacer_never_waits_when_behind():
+    clock = _Clock()
+    pacer = tts.StreamPacer(lead_s=0.15, clock=clock)
+    pacer.sent(0.1)
+    clock.t += 1.0                            # a slow synthesiser
+    assert pacer.wait() == 0.0 and pacer.remaining() == 0.0

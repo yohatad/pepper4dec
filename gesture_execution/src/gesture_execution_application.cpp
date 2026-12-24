@@ -27,6 +27,7 @@
  * Parameters (config/gesture_execution_configuration.yaml, under
  * gesture_action_server/ros__parameters):
  *   verbose_mode (bool, default: false)
+ *   deictic_hold_s (double, default: 3.0)
  *   Gesture and topic data always load from fixed paths (data/gesture.yaml,
  *   data/pepper_topics.yaml) — not configurable via parameters.
  *
@@ -59,6 +60,8 @@ int main(int argc, char ** argv)
 {
   return dec_common::runNode<GestureExecutionNode>(
     argc, argv,
+    // Two threads: a gesture blocks the action's callback group while it
+    // runs; the sensor callbacks (joint states, robot pose) have their own.
     {"gesture_execution v1.0 — This program comes with ABSOLUTELY NO WARRANTY.",
-      "gesture_execution"});
+      "gesture_execution", 2});
 }

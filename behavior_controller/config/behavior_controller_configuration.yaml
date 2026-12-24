@@ -42,3 +42,8 @@ behavior_controller:
 
     # Enable verbose logging of tree construction and per-tick state.
     verbose_mode: true
+
+    # Publish the tree and every node status change (/behavior_controller/tree,
+    # /behavior_controller/tree_status) for the live Groot2-style viewer:
+    # ros2 run behavior_controller bt_viewer.py, then http://localhost:8070.
+    tree_monitor_enabled: true

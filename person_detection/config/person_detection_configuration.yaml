@@ -9,10 +9,10 @@ person_detection:
     # =========================================================================
     # Camera Settings
     # =========================================================================
-    camera: "pepper"
-    use_compressed: false
-    image_timeout: 2.0
-    verbose_mode: false
+    camera: "pepper"   # "pepper", "realsense" or "video"
+    use_compressed: false   # Use compressed image topics
+    image_timeout: 2.0   # Shut down this long after a video ends (s)
+    verbose_mode: false   # OpenCV visualization windows and detailed logging
 
     # =========================================================================
     # Detection Settings
@@ -26,7 +26,7 @@ person_detection:
     # =========================================================================
     # ByteTrack Tracking Parameters (supervision package)
     # =========================================================================
-    track_threshold: 0.45
+    track_threshold: 0.45   # Confidence threshold for tracking
 
     # Number of frames to keep lost tracks before removing (integer)
     track_buffer: 30

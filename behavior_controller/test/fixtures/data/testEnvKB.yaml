@@ -16,6 +16,7 @@ locations:
       y: 2.0
       z: 0.75
     gesture_message_english: "This is the test start."
+    closing_message_english: "That was the test start."
     cultural_knowledge: ["TestNorm"]
 
   booth:

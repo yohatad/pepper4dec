@@ -13,8 +13,8 @@ bt_navigator:
     default_server_timeout: 20
     wait_for_service_timeout: 5
 
-    default_nav_to_pose_bt_xml:
-      /opt/ros/humble/share/nav2_bt_navigator/behavior_trees/navigate_to_pose_w_replanning_and_recovery.xml
+    # default_nav_to_pose_bt_xml is set by pepper_navigation/nav2_nodes.py:
+    # behavior_trees/navigate_to_pose_no_backup.xml (Nav2's default without BackUp).
     plugin_lib_names:
       - nav2_compute_path_to_pose_action_bt_node
       - nav2_compute_path_through_poses_action_bt_node
@@ -63,6 +63,10 @@ bt_navigator:
 
 controller_server:
   ros__parameters:
+    # Pepper's measured base velocity, already in base_footprint. Without it
+    # the controller reads Nav2's default /odom, which nothing publishes, so
+    # MPPI planned every cycle as if the robot were standing still.
+    odom_topic: /pepper_odom
     use_sim_time: false
     controller_frequency: 20.0
     min_x_velocity_threshold: 0.001
@@ -140,7 +144,7 @@ controller_server:
         enabled: true
         cost_power: 1
         cost_weight: 3.0
-        threshold_to_consider: 0.5
+        threshold_to_consider: 0.15  # m; turn to the goal heading only once on the spot (cannot reverse)
       PathAlignCritic:
         enabled: true
         cost_power: 1
@@ -187,11 +191,21 @@ local_costmap:
       height: 10
       resolution: 0.05
       robot_radius: 0.25
-      # RealSense only: the L2 was too noisy here. It still feeds the global
-      # costmap and the collision monitor. A layer runs only if named here.
-      plugins: ["voxel_layer", "inflation_layer"]                  # in use
+      # Sensors: RealSense only -- the L2 was too noisy here. It still feeds
+      # the global costmap and the collision monitor. Plus the static map, for
+      # the walls the camera cannot see. A layer runs only if named here.
+      plugins: ["static_layer", "stvl_layer", "inflation_layer"]   # in use
+      # plugins: ["voxel_layer", "inflation_layer"]                # RealSense, plain voxel layer
       # plugins: ["l2_voxel", "inflation_layer"]                   # L2 only
       # plugins: ["l2_voxel", "voxel_layer", "inflation_layer"]    # both
+      static_layer:
+        # The map's walls, all round the robot. The RealSense layer sees only
+        # a ~63 deg cone ahead, so without this MPPI knew nothing to the sides
+        # or behind (turning on the spot, corners, doorways). Unknown map cells
+        # load as free here (track_unknown_space false); the global costmap
+        # keeps them unknown for the planner.
+        plugin: "nav2_costmap_2d::StaticLayer"
+        map_subscribe_transient_local: true
       inflation_layer:
         plugin: "nav2_costmap_2d::InflationLayer"
         cost_scaling_factor: 4.0
@@ -200,6 +214,66 @@ local_costmap:
         # MPPI's CostCritic steers on this gradient, and ~4 cm was too thin.
         inflation_radius: 0.35
 
+      # RealSense on the spatio-temporal voxel layer (ros-humble-spatio-temporal-
+      # voxel-layer). The plain voxel_layer below freed a voxel only when a ray
+      # crossed it on the way to a return ABOVE 0.10 m: a person who stepped
+      # away left a column of marks with open floor behind it and nothing to
+      # clear it. Here every voxel decays on its own, and any voxel inside the
+      # camera's view that is no longer seen decays much faster.
+      stvl_layer:
+        plugin: "spatio_temporal_voxel_layer/SpatioTemporalVoxelLayer"
+        enabled: true
+        voxel_decay: 1.5              # s, linear: out-of-view marks last this long;
+                                      # short, so people beside Pepper leave no wall
+        decay_model: 0                # 0 linear, 1 exponential, -1 persistent
+        voxel_size: 0.05
+        # false, as before: never-seen cells stay free, not NO_INFORMATION.
+        track_unknown_space: false
+        mark_threshold: 0             # any marked voxel marks the cell
+        update_footprint_enabled: true
+        combination_method: 1         # Max, as every layer here (see voxel_layer)
+        origin_z: 0.0
+        publish_voxel_map: false      # CPU; true only for the 3D RViz view
+        transform_tolerance: 0.2
+        mapping_mode: false
+        map_save_duration: 60.0
+        observation_sources: realsense_mark realsense_clear
+
+        realsense_mark:
+          topic: /camera/depth/color/points
+          data_type: PointCloud2
+          marking: true
+          clearing: false
+          obstacle_range: 2.5
+          # Same band as voxel_layer: body tilt lifts floor returns with range.
+          min_obstacle_height: 0.15
+          max_obstacle_height: 1.30
+          expected_update_rate: 0.0
+          observation_persistence: 0.0
+          inf_is_valid: false
+          filter: "voxel"             # downsample to voxel_size before marking
+          voxel_min_points: 0
+          clear_after_reading: true
+
+        realsense_clear:
+          # Frustum clearing: voxels inside the camera's view that the current
+          # frame does not re-observe decay with decay_acceleration.
+          # The cloud's frame is camera_depth_optical_frame (z forward), as
+          # model_type 0 expects.
+          topic: /camera/depth/color/points
+          data_type: PointCloud2
+          marking: false
+          clearing: true
+          min_z: 0.1
+          max_z: 3.0
+          # Slightly inside the colour-aligned D435i view (~69 x 42 deg), so the
+          # frustum never clears what the camera did not actually see.
+          horizontal_fov_angle: 1.10
+          vertical_fov_angle: 0.68
+          decay_acceleration: 15.0    # 1/s^2
+          model_type: 0               # 0 depth camera, 1 3D lidar
+
+      # Inert: not in plugins. The previous RealSense layer, kept to switch back.
       voxel_layer:
         plugin: "nav2_costmap_2d::VoxelLayer"
         enabled: true
@@ -287,7 +361,60 @@ global_costmap:
       robot_radius: 0.25
       resolution: 0.05
       track_unknown_space: true
-      plugins: ["static_layer", "voxel_layer", "inflation_layer"]
+      plugins: ["static_layer", "stvl_layer", "inflation_layer"]
+      # plugins: ["static_layer", "voxel_layer", "inflation_layer"]   # plain L2 voxel layer
+      # plugins: ["static_layer", "inflation_layer"]                  # static map only
+
+      # The L2 on the spatio-temporal voxel layer, MARKING ONLY: every mark
+      # fades after voxel_decay, and anything really there is re-marked on
+      # every scan. The plain voxel_layer below freed a voxel only when an L2
+      # ray crossed it on the way to a return above 0.10 m, so a person who
+      # walked off left marks (and their inflation) for many seconds. STVL's
+      # own frustum clearing is not used: its lidar model assumes an upright,
+      # level sensor, and the L2 is mounted pitched ~66 deg.
+      stvl_layer:
+        plugin: "spatio_temporal_voxel_layer/SpatioTemporalVoxelLayer"
+        enabled: true
+        voxel_decay: 1.5              # s, linear: a mark not re-seen is gone after this;
+                                      # 5 s let a walking person leave a ~5 m wall (no path)
+        decay_model: 0                # 0 linear, 1 exponential, -1 persistent
+        voxel_size: 0.05              # = resolution
+        # false: cells it has no reading for add nothing, so the static map shows.
+        track_unknown_space: false
+        # Voxels in a column needed to mark the cell. Marks accumulate over the
+        # decay window, so a person or a chair fills a column within a few scans
+        # while a thin band of floor or ghost returns does not -- the job
+        # voxel_layer's mark_threshold 3 (at 0.10 m voxels) did.
+        mark_threshold: 4
+        update_footprint_enabled: true
+        # Max, so a live reading can't erase a wall from the static map.
+        combination_method: 1
+        origin_z: 0.0
+        publish_voxel_map: false      # CPU; true only for the 3D RViz view
+        transform_tolerance: 0.2
+        mapping_mode: false
+        map_save_duration: 60.0
+        observation_sources: points_mark
+
+        points_mark:
+          topic: /points
+          data_type: PointCloud2
+          marking: true
+          clearing: false
+          obstacle_range: 4.0
+          # 0.15, not voxel_layer's 0.10: the floor reads high with range (body
+          # tilt, and the L2 itself ~3 cm high near the robot), and here marks
+          # accumulate instead of being cleared every scan.
+          min_obstacle_height: 0.15
+          max_obstacle_height: 1.30
+          expected_update_rate: 0.0
+          observation_persistence: 0.0
+          inf_is_valid: false
+          filter: "voxel"             # downsample to voxel_size before marking
+          voxel_min_points: 0
+          clear_after_reading: true
+
+      # Inert: not in plugins. The previous L2 layer, kept to switch back.
       voxel_layer:
         plugin: "nav2_costmap_2d::VoxelLayer"
         enabled: true
@@ -319,10 +446,11 @@ global_costmap:
         map_subscribe_transient_local: true
       inflation_layer:
         plugin: "nav2_costmap_2d::InflationLayer"
-        cost_scaling_factor: 4.0
-        # Above the 0.255 m inscribed radius (~9 cm band), low enough for
-        # doorways.
-        inflation_radius: 0.35
+        cost_scaling_factor: 3.0
+        # 0.5 here, 0.35 in the local costmap: a ~25 cm band past the 0.255 m
+        # inscribed radius keeps planned routes off the walls and in the
+        # middle of corridors. It only adds cost, so doorways stay open.
+        inflation_radius: 0.5
       always_send_full_costmap: true
 
 planner_server:
@@ -400,9 +528,10 @@ collision_monitor:
     PolygonSlow:
       # Longer ahead, tighter at the sides than a 0.80 m circle, which slowed
       # the robot in 83% of corridor scans.
+      # Sides 0.38, was 0.45: fewer slowdowns in doorways and between tables.
       type: "polygon"
-      points: [0.90, 0.30, 0.90, -0.30, 0.55, -0.45, -0.35, -0.45, -0.35, 0.45,
-            0.55, 0.45]
+      points: [0.90, 0.30, 0.90, -0.30, 0.55, -0.38, -0.35, -0.38, -0.35, 0.38,
+            0.55, 0.38]
       action_type: "slowdown"
       slowdown_ratio: 0.3
       max_points: 10

@@ -1,0 +1,32 @@
+{
+  "description": "What is said in the three CSSR4Africa sound detection recordings (D4.2.3), for scoring speech recognition. Transcribed by listening through faster-whisper-large-v3-turbo segment by segment and reconciling the variants; the scripts are the recording team's own test lines, not published text. sound_angle repeats one sentence while the talker walks from the robot's right to its left; only the six complete repetitions in the first 25 s are scored (a seventh is cut off by the end of the recording). Articles and unit spellings are normalised away when scoring, as the recordings do not settle them.",
+  "channel_map": [3, 5, 0, 2],
+  "recordings": [
+    {
+      "name": "sound_noise",
+      "wav": "sound_noise.wav",
+      "segments": [
+        {"start": 0.0, "end": 39.6, "text": "this is testing the speech detection for the sound detection node i'll be taking pauses between number five ten and fifteen one two three four five six seven eight nine ten eleven twelve thirteen fourteen fifteen sixteen seventeen eighteen nineteen twenty"}
+      ]
+    },
+    {
+      "name": "sound_distance",
+      "wav": "sound_distance.wav",
+      "segments": [
+        {"start": 0.0, "end": 22.8, "text": "this is a sound detection test at 0.6 meters this is a sound detection test at 1.2 meters this is sound detection test at 1.8 meters in front of the robot at 0 degrees"}
+      ]
+    },
+    {
+      "name": "sound_angle",
+      "wav": "sound_angle.wav",
+      "segments": [
+        {"start": 1.2, "end": 5.2, "text": "this is sound detection test for cssr for africa"},
+        {"start": 5.2, "end": 9.2, "text": "this is sound detection test for cssr for africa"},
+        {"start": 9.2, "end": 13.3, "text": "this is sound detection test for cssr for africa"},
+        {"start": 13.3, "end": 17.6, "text": "this is sound detection test for cssr for africa"},
+        {"start": 17.6, "end": 21.4, "text": "this is sound detection test for cssr for africa"},
+        {"start": 21.4, "end": 25.2, "text": "this is sound detection test for cssr for africa"}
+      ]
+    }
+  ]
+}

@@ -1,10 +1,17 @@
 #!/usr/bin/env python3
-"""Resolve a launch file to the concrete nodes + parameter files it will start.
+r"""Resolve a launch file to the concrete nodes + parameter files it will start.
 
 A verification net for refactoring launch files: snapshot before, snapshot after,
 diff. Catches a parameter that stops reaching the estimator -- which
 `--show-args loads OK` does not, and which otherwise surfaces only as bad
 odometry some minutes into a run.
+
+Usage, from the package directory; compare against the snapshots in
+test/launch_baselines/, and regenerate those only deliberately:
+
+    SNAP_OUT=after.json python3 test/resolve_launch.py \
+        $(ros2 pkg prefix --share pepper_slam)/launch/fastlio_odometry.launch.py
+    diff <(jq -S . test/launch_baselines/fl_odom.json) <(jq -S . after.json)
 """
 import io
 import json

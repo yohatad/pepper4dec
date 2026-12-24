@@ -41,47 +41,21 @@ pip install -r ~/ros2_ws/src/pepper4dec/conversation_manager/requirements.txt
 ```
 
 ## 🔧 Configuration
-The configuration is managed via `config/conversation_manager_configuration.yaml`. The file must be present for the node to start.
 
-| Parameter                | Description                                                     | Range/Values            | Default Value                    |
-|--------------------------|-----------------------------------------------------------------|-------------------------|----------------------------------|
-| `llm_base_url`           | LLM API endpoint URL                                            | String (URL)            | `http://localhost:8080/v1`       |
-| `llm_model`              | LLM model name                                                  | String                  | `HuggingFaceTB/SmolLM3-3B`       |
-| `embedding_model`        | Sentence-transformer embedding model                            | String                  | `all-MiniLM-L6-v2`               |
-| `retrieval_mode`         | `rag` (vector search) or `full_context` (send entire KB)        | `rag` \| `full_context` | `rag`                            |
-| `similarity_threshold`   | Similarity threshold for document retrieval                     | `[0.0 – 1.0]`           | `0.15`                           |
-| `top_k`                  | Number of documents retrieved for context                       | Positive integer        | `10`                             |
-| `max_history_turns`      | Past turns kept in conversation memory                          | Positive integer        | `15`                             |
-| `context_turns`          | Recent turns included in each LLM request                       | Positive integer        | `10`                             |
-| `max_response_sentences` | Target answer length; controls the LLM token budget             | Positive integer        | `3`                              |
-| `data_default_path`      | Path to the JSON knowledge base (relative to package share dir) | String (path)           | `./data/upanzi_data.json`        |
-| `collection_name`        | ChromaDB collection name (`rag` mode only)                      | String                  | `upanzi_knowledge`               |
-| `verbose_mode`           | Enable verbose logging                                          | Boolean                 | `false`                          |
+The main parameters, from `config/conversation_manager_configuration.yaml` (the node
+does not start without it); the file lists the rest (retrieval thresholds, history
+length, the ChromaDB collection) with comments:
 
-> **Note:**
-> - The LLM API key is provided via the `LLM_API_KEY` environment variable, never as a ROS parameter.
-> - The committed `config/conversation_manager_configuration.yaml` overrides several code
->   defaults above (`llm_base_url: https://api.deepseek.com/v1`, `llm_model: deepseek-chat`,
->   `top_k: 5`, `verbose_mode: true`).
-> - The configuration file is required for node startup.
+| Parameter | Description | Value |
+|-----------|-------------|-------|
+| `llm_base_url` | OpenAI-compatible LLM endpoint | `https://api.deepseek.com/v1` |
+| `llm_model` | LLM model name | `deepseek-chat` |
+| `retrieval_mode` | `rag` (vector search) or `full_context` (send the whole knowledge base) | `rag` |
+| `data_default_path` | JSON knowledge base, relative to the package share | `./data/upanzi_data.json` |
+| `max_response_sentences` | Target answer length; sets the LLM token budget | `3` |
+| `verbose_mode` | Verbose logging | `true` |
 
-### Example Configuration File (`config/conversation_manager_configuration.yaml`)
-```yaml
-conversation_manager:
-  ros__parameters:
-    llm_base_url: https://api.deepseek.com/v1
-    llm_model: deepseek-chat
-    embedding_model: all-MiniLM-L6-v2
-    retrieval_mode: rag
-    similarity_threshold: 0.15
-    top_k: 5
-    max_history_turns: 15
-    context_turns: 10
-    max_response_sentences: 3
-    data_default_path: ./data/upanzi_data.json
-    collection_name: upanzi_knowledge
-    verbose_mode: true
-```
+The LLM API key comes from the `LLM_API_KEY` environment variable, never from a ROS parameter.
 
 ## 🚀 Running
 

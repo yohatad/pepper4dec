@@ -3,7 +3,7 @@
 # ===========================================
 /**:
   ros__parameters:
-    use_compressed: false
+    use_compressed: false   # Use compressed image topics
     camera_type: "pepper"   # Camera to use: "pepper" or "realsense"
 
 # ===========================================
@@ -11,20 +11,20 @@
 # ===========================================
 saliency_node:
   ros__parameters:
-    publish_map: true
+    publish_map: true   # Publish the saliency map visualization
 
     # Saliency computation parameters
-    use_depth_weighting: true
-    depth_min_m: 0.3
-    depth_max_m: 10.0
-    depth_weight_min: 0.2
-    min_peak: 0.5
+    use_depth_weighting: true   # Weight saliency by depth proximity
+    depth_min_m: 0.3   # Depth range considered for weighting (m)
+    depth_max_m: 10.0   # Depth range considered for weighting (m)
+    depth_weight_min: 0.2   # Depth weight applied outside that range
+    min_peak: 0.5   # Minimum saliency score to count as a peak
 
     # Multi-peak parameters
-    num_peaks: 5
+    num_peaks: 5   # Most saliency peaks reported
 
     # Processing rate
-    process_hz: 1.0
+    process_hz: 1.0   # Saliency computation rate (Hz)
 
 # ===========================================
 # Attention controller node params
@@ -34,45 +34,92 @@ overt_attention:
     # Log every target switch and head command (chatty; off for normal runs).
     verbose_mode: false
     # System
-    start_enabled: true
-    move_to_default_on_disable: true
-    default_yaw: 0.0
-    default_pitch: -0.2
-    default_move_speed: 0.1
+    start_enabled: true   # Attention active at startup
+    move_to_default_on_disable: true   # Move the head to the default pose when disabled
+    default_yaw: 0.0   # Default head pose (rad)
+    default_pitch: -0.2   # Default head pose (rad)
+    default_move_speed: 0.1   # ALMotion speed moving to the default pose
 
-    # Joint limits for saliency
-    saliency_yaw_lim: 1.2
-    saliency_pitch_up: 0.3
-    saliency_pitch_dn: -0.3
+    # Joint limits for saliency. HeadPitch is positive looking DOWN, so
+    # saliency_pitch_up is the downward limit and saliency_pitch_dn the upward
+    # one. 0.0 keeps saliency at or above level: below it Pepper's camera sees
+    # mostly floor and table edges, which outscore everything else and pull
+    # the head down while nobody is in view.
+    saliency_yaw_lim: 1.2   # Head yaw limit for saliency targets (rad)
+    saliency_pitch_up: 0.0   # Downward pitch limit for saliency targets (rad)
+    saliency_pitch_dn: -0.3   # Upward pitch limit for saliency targets (rad)
 
     # Face parameters
-    face_timeout: 2.0
-    engaged_priority_bonus: 2.0
-    face_switch_cooldown: 1.0
-    prefer_closer_faces: true
-    max_face_distance: 5.0
+    face_timeout: 2.0   # Time after losing faces before switching to saliency (s)
+    engaged_priority_bonus: 2.0   # Priority multiplier for engaged (mutual-gaze) faces
+    face_switch_cooldown: 1.0   # Minimum time between switching tracked faces (s)
+    prefer_closer_faces: true   # Prefer nearer faces when scoring candidates
+    max_face_distance: 5.0   # Farthest face tracked (m)
+
+    # Distance filter: faces and persons farther than max_attention_distance
+    # are ignored (passers-by at the back of the room). Pepper's camera has no
+    # depth, so distance is estimated from size: fx * width_m / box width.
+    # width_m is the detector's box width at fx 525 (the camera_info default),
+    # calibrated on the robot on 2026-11-27: at 2.0 m the face box was 82 px
+    # and the person box 195 px. Boxes are wider than the face/body itself,
+    # so these are not anatomical widths. 0 = no limit.
+    max_attention_distance: 2.0
+    face_width_m: 0.31
+    person_width_m: 0.74
+
+    # Person parameters: a person in view without a detected face (often a
+    # close visitor whose face is above the frame). The head aims at the top
+    # of their box, or tilts up while the box reaches the top edge, until a
+    # face is detected. Faces always win; saliency waits person_timeout.
+    person_attention: true
+    person_timeout: 1.5          # s without a person before saliency resumes
+    person_head_fraction: 0.12   # head centre, fraction of box height from the top
+    person_top_margin_px: 8.0    # box top this close to the image top: head cut off
+    person_lookup_step: 0.12     # rad to tilt up per update while the head is cut off
 
     # Stability parameters (anti-jitter)
     min_angular_change_deg: 2.0   # Dead-zone: skip cmd if head already close
     target_smoothing_alpha: 0.4   # EMA weight for new target (0=frozen, 1=raw)
 
     # Saliency parameters
-    saliency_min_score: 0.30
-    saliency_min_cooldown: 1.5
-    saliency_max_dwell: 3.0
-    switch_score_ratio: 1.4
-    same_target_threshold_deg: 5.0
+    saliency_min_score: 0.30   # Minimum saliency score to consider switching to it
+    saliency_min_cooldown: 1.5   # Minimum dwell before switching saliency targets (s)
+    saliency_max_dwell: 3.0   # Longest stay on one saliency target (s)
+    # With no saliency peak inside the limits for this long (the strongest
+    # spots are past the edge the head is turned to), go back to
+    # default_yaw/default_pitch.
+    saliency_recenter_timeout: 4.0   # (s)
+    switch_score_ratio: 1.4   # Score ratio needed to switch saliency targets
+    same_target_threshold_deg: 5.0   # Peaks closer than this are the same target (deg)
 
     # Inhibition of Return (IOR)
-    enable_ior: true
-    ior_max_suppression: 0.9
-    ior_half_life: 3.0
-    ior_radius_deg: 15.0
+    enable_ior: true   # Inhibition of Return: avoid revisiting the same salient spot
+    ior_max_suppression: 0.9   # Strongest suppression of a visited location
+    ior_half_life: 3.0   # Half-life of the IOR decay (s)
+    ior_radius_deg: 15.0   # Angular radius of a suppressed region (deg)
 
 # ===========================================
 # Visualization node params
 # ===========================================
+    # Turning the body towards a visitor who stays far to one side (their face,
+    # or their body when the face is not detected), so
+    # the head does not stay at an extreme. /overt_attention/set_base_turn_enabled
+    # switches it at runtime. Never while a goal of base_turn_cancel_actions is
+    # active or something else drives; it waits for base_turn_wait_actions.
+    base_turn_enabled: false
+    base_turn_start_deg: 40.0        # a visitor beyond this ...
+    base_turn_dwell: 2.5             # ... for this long (s), about in one place, starts a turn
+    base_turn_stop_deg: 8.0          # close enough to straight ahead
+    base_turn_max_speed: 0.3         # rad/s, as Nav2
+    base_turn_lost_timeout: 1.5      # stop when nobody is seen for this long (s)
+    base_turn_head_limit_deg: 60.0   # the head goes no farther to a face while this is on
+    # /cmd_vel_raw is the start of Nav2's safety chain (collision monitor,
+    # sensor_guard). Without navigation running nothing listens there: set
+    # /cmd_vel, where only the driver's own bumper stop protects a rotation.
+    base_turn_cmd_vel_topic: "/cmd_vel_raw"
+    base_turn_odom_topic: "/pepper_odom"
+
 attention_visualization:
   ros__parameters:
-    show_face_ids: true
-    show_depth: true
+    show_face_ids: true   # Draw face IDs on the overlay
+    show_depth: true   # Draw per-face depth on the overlay

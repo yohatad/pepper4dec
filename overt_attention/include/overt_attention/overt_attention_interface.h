@@ -50,12 +50,19 @@
 #include <sensor_msgs/msg/camera_info.hpp>
 #include <sensor_msgs/msg/joint_state.hpp>
 #include <std_msgs/msg/float32_multi_array.hpp>
+#include <action_msgs/msg/goal_status_array.hpp>
+#include <geometry_msgs/msg/twist.hpp>
 #include <geometry_msgs/msg/vector3.hpp>
+#include <nav_msgs/msg/odometry.hpp>
 #include <geometry_msgs/msg/point.hpp>
+#include <std_msgs/msg/bool.hpp>
 #include <std_srvs/srv/set_bool.hpp>
 #include <naoqi_bridge_msgs/msg/joint_angles_with_speed.hpp>
 #include <dec_interfaces/msg/face_detection.hpp>
+#include <dec_interfaces/msg/person_detection.hpp>
 #include <opencv2/opencv.hpp>
+
+#include "overt_attention/base_turn.h"
 
 //=============================================================================
 // Shared configuration / helpers
@@ -75,8 +82,7 @@ struct TopicsConfig
 
   struct
   {
-    std::string pepper;
-    std::string realsense;
+    std::string realsense;   // Pepper's own depth camera is not used
     bool use_compressed = false;
   } depth;
 
@@ -93,11 +99,9 @@ struct TopicsConfig
   } camera_info;
 
   std::string face;
-  std::string audio;
+  std::string person;
   std::string target_angles;
-  std::string joint_state;
   std::string joint_angles;
-  std::string trajectory;
 };
 
 // Load topics configuration from a YAML file located under a package's share directory.
@@ -226,9 +230,9 @@ private:
   bool publish_map_flag_ = true;
   int down_w_ = 160;
   int down_h_ = 120;
-  double min_peak_ = 0.25;
+  double min_peak_ = 0.5;
   double overlay_alpha_ = 0.4;
-  int num_peaks_ = 10;
+  int num_peaks_ = 5;
   int peak_min_dist_ = 50;
   double process_hz_ = 1.0;
 
@@ -280,7 +284,7 @@ class OvertAttentionNode : public rclcpp_lifecycle::LifecycleNode
 public:
   using CallbackReturn = rclcpp_lifecycle::node_interfaces::LifecycleNodeInterface::CallbackReturn;
 
-  OvertAttentionNode();
+  explicit OvertAttentionNode(const rclcpp::NodeOptions & options = rclcpp::NodeOptions());
 
   // Parameters are declared once in the constructor; the rest of the
   // resources follow the lifecycle transitions below.
@@ -326,6 +330,10 @@ private:
   void onCamInfo(const sensor_msgs::msg::CameraInfo::SharedPtr msg);
   void onJointStates(const sensor_msgs::msg::JointState::SharedPtr msg);
   void onFaces(const dec_interfaces::msg::FaceDetection::SharedPtr msg);
+  void onPersons(const dec_interfaces::msg::PersonDetection::SharedPtr msg);
+  // Depth if known, else fx * real_width / width_px; 0 when neither is known.
+  double estimateDistance(double depth, double width_px, double real_width_m) const;
+  bool withinAttentionDistance(double depth, double width_px, double real_width_m) const;
   void onSaliency(const std_msgs::msg::Float32MultiArray::SharedPtr msg);
 
   void moveHeadToDefault();
@@ -338,6 +346,14 @@ private:
   void publishHead(
     double yaw, double pitch, double score = 0.0,
     const std::string & source = "unknown", bool force = false);
+
+  // Turning the body towards a visitor far to the side (base_turn.h).
+  void configureBaseTurn();
+  void baseTurnTick();
+  void stopBase();
+  void publishHeadCommand(double yaw, double pitch);
+  // Farthest head yaw for faces and persons.
+  double faceYawLimit() const;
 
   TopicsConfig topics_config_;
 
@@ -354,9 +370,9 @@ private:
   double face_pitch_dn_ = -0.7;
 
   // Joint limits for saliency
-  double saliency_yaw_lim_ = 1.8;
-  double saliency_pitch_up_ = 0.4;
-  double saliency_pitch_dn_ = -0.7;
+  double saliency_yaw_lim_ = 1.2;
+  double saliency_pitch_up_ = 0.0;
+  double saliency_pitch_dn_ = -0.3;
 
   // Face parameters
   double face_timeout_ = 2.0;
@@ -364,6 +380,19 @@ private:
   double face_switch_cooldown_ = 1.0;
   bool prefer_closer_ = true;
   double max_face_distance_ = 5.0;
+
+  // Distance filter: faces and persons farther than this are ignored. Pepper's
+  // camera has no depth, so distance is estimated from size when depth is 0.
+  double max_attention_distance_ = 2.0;  // m, 0 = no limit
+  double face_width_m_ = 0.31;           // face box width at fx 525 (calibrated)
+  double person_width_m_ = 0.74;         // person box width at fx 525 (calibrated)
+
+  // Person parameters: a person in view without a detected face
+  bool person_attention_ = true;
+  double person_timeout_ = 1.5;         // s
+  double person_head_fraction_ = 0.12;  // head centre, as a fraction of box height
+  double person_top_margin_px_ = 8.0;   // box this close to the top: head is cut off
+  double person_lookup_step_ = 0.12;    // rad to look up while the head is cut off
 
   // Stability parameters (anti-jitter)
   double min_angular_change_ = 0.0;    // radians
@@ -373,6 +402,7 @@ private:
   double saliency_min_ = 0.30;
   double min_cooldown_ = 1.5;
   double max_dwell_ = 3.0;
+  double saliency_recenter_timeout_ = 4.0;  // s without a target before recentering
   double switch_ratio_ = 1.4;
   double same_target_threshold_ = 0.0;    // radians
 
@@ -386,6 +416,18 @@ private:
 
   // Enable/disable state
   bool attention_enabled_ = true;
+
+  // True while gesture_execution moves the head (nod, head_shake, pointing,
+  // bow): head commands wait, tracking state is kept.
+  bool head_held_ = false;
+
+  // Turning the body
+  bool base_turn_enabled_ = false;
+  double base_turn_head_limit_ = 60.0 * M_PI / 180.0;
+  overt_attention::BaseTurn base_turn_;
+  double other_driver_time_ = -1e9;   // last /cmd_vel that cannot be ours
+  int stop_commands_ = 0;             // zero velocities still to send
+  std::unordered_map<std::string, bool> cancel_actions_, wait_actions_;   // topic -> active
 
   // Camera intrinsics
   std::optional<double> fx_, fy_, cx_, cy_;
@@ -402,8 +444,12 @@ private:
   std::optional<std::string> current_face_id_;
   std::optional<std::pair<double, double>> current_face_location_;
 
+  // Person state
+  double last_person_time_ = 0.0;
+
   // Saliency state
   double last_saliency_cmd_time_ = 0.0;
+  double last_reenter_time_ = 0.0;   // last saliency_reenter head command
   std::optional<std::pair<double, double>> current_saliency_target_;
   double current_saliency_score_ = 0.0;
 
@@ -411,15 +457,24 @@ private:
   std::vector<VisitedLocation> visited_locations_;
 
   rclcpp::Subscription<dec_interfaces::msg::FaceDetection>::SharedPtr sub_faces_;
+  rclcpp::Subscription<dec_interfaces::msg::PersonDetection>::SharedPtr sub_persons_;
   rclcpp::Subscription<std_msgs::msg::Float32MultiArray>::SharedPtr sub_saliency_;
   rclcpp::Subscription<sensor_msgs::msg::CameraInfo>::SharedPtr sub_caminfo_;
   rclcpp::Subscription<sensor_msgs::msg::JointState>::SharedPtr sub_joint_states_;
+  rclcpp::Subscription<std_msgs::msg::Bool>::SharedPtr sub_head_busy_;
 
   rclcpp_lifecycle::LifecyclePublisher<naoqi_bridge_msgs::msg::JointAnglesWithSpeed>::SharedPtr
     pub_head_;
   rclcpp_lifecycle::LifecyclePublisher<geometry_msgs::msg::Vector3>::SharedPtr pub_target_;
 
   rclcpp::Service<std_srvs::srv::SetBool>::SharedPtr srv_enable_;
+
+  rclcpp::Subscription<nav_msgs::msg::Odometry>::SharedPtr sub_odom_;
+  rclcpp::Subscription<geometry_msgs::msg::Twist>::SharedPtr sub_cmd_vel_;
+  std::vector<rclcpp::Subscription<action_msgs::msg::GoalStatusArray>::SharedPtr> sub_actions_;
+  rclcpp_lifecycle::LifecyclePublisher<geometry_msgs::msg::Twist>::SharedPtr pub_base_;
+  rclcpp::Service<std_srvs::srv::SetBool>::SharedPtr srv_base_turn_;
+  rclcpp::TimerBase::SharedPtr base_turn_timer_;
 };
 
 //=============================================================================

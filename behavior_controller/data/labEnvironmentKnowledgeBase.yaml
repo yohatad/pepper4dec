@@ -1,72 +1,91 @@
-# Environment Knowledge Base
+# Environment Knowledge Base: the Robotics and AI Lab, Carnegie Mellon University Africa
+#
+# Poses are on pepper_map_20261126_aligned_fixed (the navigation default):
+# x, y in metres in the map; theta in degrees (0 = +x, 90 = +y). Each exhibit
+# stop faces the visitors; the exhibit may be behind Pepper, which turns to
+# point at it and back. gesture_message_english is said while pointing,
+# closing_message_english (optional) after that, facing the visitors again.
+# Gesture targets are the exhibits' own places, picked on the map.
 tour_specification: [1, 2, 3, 4, 5]
+
+# Where the tour starts and Pepper waits between visitors: the first stop.
+standby_pose:
+  x: 0.62
+  y: 0.02
+  theta: 0.5
 
 # Replace the culture knowledge base's phrases of the same name. The first
 # stop introduces the place, so the welcome stays short where it does.
 utility_phrases:
   english:
-    welcome_speech: "Hello! Welcome to the Robotics Lab! I'm Pepper, your friendly robot tour guide."
-    query_tour_speech: "Would you like me to guide you through the Upanzi lab?"
+    welcome_speech: "Hello! Welcome to the Robotics and AI Lab! I'm Pepper, your friendly robot tour guide."
+    query_tour_speech: "Would you like me to guide you through the Robotics and AI Lab?"
 
 locations:
   1:
     robot_location_description: "Pepper's starting location"
     robot_location_pose:
-      x: 4.4
-      y: 7.8
-      theta: 270.0
+      x: 0.62
+      y: 0.02
+      theta: 0.5
     gesture_target:
       x: 0.0
       y: 0.0
       z: 0.0
-    gesture_message_english: "Welcome the the robotics lab at Carnegie Mellon University Africa. I will give you a short tour. I hope you enjoy it"
+    gesture_message_english: "Welcome to the Robotics and AI Lab at Carnegie Mellon University Africa. I will give you a short tour. I hope you enjoy it"
     cultural_knowledge: ["SymbolicShapeRespect", "BowExtentRespect"]
 
   2:
-    robot_location_description: "Lynxmotion"
+    # The Roomba is almost straight behind Pepper.
+    robot_location_description: "Roomba"
     robot_location_pose:
-      x: 1.7
-      y: 6.0
-      theta: 270.0
+      x: 4.28
+      y: 0.48
+      theta: 287.1
     gesture_target:
-      x: 0.6
-      y: 4.8
-      z: 0.82
-    gesture_message_english: "This is the Lynxmotion robot. We use it for teaching robot manipulation"
+      x: 4.21
+      y: 1.54
+      z: 0.5
+    gesture_message_english: "This is the Roomba."
+    closing_message_english: "We use it for teaching mobile robotics"
     cultural_knowledge: ["DeicticShape"]
 
   3:
-    robot_location_description: "Roomba"
+    # The Lynxmotion is behind Pepper's right side.
+    robot_location_description: "Lynxmotion"
     robot_location_pose:
-      x: 2.3
-      y: 5.1
-      theta: 270.0
+      x: 1.78
+      y: -3.55
+      theta: 77.5
     gesture_target:
-      x: 3.2
-      y: 3.0
-      z: 0.82
-    gesture_message_english: "This is the Roomba. We use it for teaching mobile robotics"
+      x: 2.03
+      y: -4.78
+      z: 0.5
+    gesture_message_english: "This is the Lynxmotion robot."
+    closing_message_english: "We use it for teaching robot manipulation"
     cultural_knowledge: ["DeicticShape"]
 
   4:
+    # The other Pepper is on Pepper's left.
     robot_location_description: "The (other) Pepper robot"
     robot_location_pose:
-      x: 3.5
-      y: 6.3
-      theta: 180.0
+      x: 1.71
+      y: -1.85
+      theta: 47.0
     gesture_target:
-      x: 2.0
-      y: 7.8
-      z: 0.82
-    gesture_message_english: "This is the Pepper humanoid robot. We use it for research in social robotics and human-robot interaction"
+      x: 0.54
+      y: -0.94
+      z: 0.5
+    gesture_message_english: "This is the Pepper humanoid robot."
+    closing_message_english: "We use it for research in social robotics and human-robot interaction"
     cultural_knowledge: ["DeicticShape"]
 
   5:
     robot_location_description: "Pepper's starting location"
     robot_location_pose:
-      x: 4.4
-      y: 7.8
-      theta: 270.0
+      x: 0.62
+      y: 0.02
+      theta: 0.5
     gesture_target:
       x: 0.0
       y: 0.0

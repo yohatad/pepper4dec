@@ -213,7 +213,8 @@ BT::PortsList GestureNode::providedPorts()
     BT::InputPort<std::string>("action_name", "/gesture_execution", "Action server name"),
     BT::InputPort<std::string>("gesture_type", "", "Gesture type (e.g. iconic, deictic, bow, nod)"),
     BT::InputPort<std::string>("gesture_name", "", "Gesture name (e.g. welcome, wave, shake)"),
-    BT::InputPort<int64_t>("gesture_duration", 0, "Duration in ms"),
+    BT::InputPort<int64_t>(
+      "gesture_duration", 0, "Total duration in ms (0 = the gesture's default)"),
     BT::InputPort<int64_t>("bow_nod_angle", 0, "Bow/nod angle in degrees"),
     BT::InputPort<double>("location_x", 0.0, "Target x (metres)"),
     BT::InputPort<double>("location_y", 0.0, "Target y (metres)"),
@@ -407,6 +408,102 @@ BT::NodeStatus Navigate::onFailure(BT::ActionNodeErrorCode error)
   RCLCPP_ERROR(
     rclcpp::get_logger("behavior_controller"),
     "[Navigate] Action error: %s", toStr(error));
+  return BT::NodeStatus::FAILURE;
+}
+
+//=============================================================================
+// TurnTo
+// Action: nav2_msgs::action::Spin
+//
+// Goal fields:
+//   float32                     target_yaw      – relative, radians
+//   builtin_interfaces/Duration time_allowance
+//
+// Result fields:
+//   builtin_interfaces/Duration total_elapsed_time
+//
+// Feedback fields:
+//   float32 angular_distance_traveled
+//=============================================================================
+
+double turnNeeded(double heading, double bearing, double within)
+{
+  // Not worth a goal: less than the localization and Nav2's own precision.
+  constexpr double kSmallestTurn = 3.0 * M_PI / 180.0;
+  const double off = std::remainder(bearing - heading, 2.0 * M_PI);
+  const double turn = std::abs(off) - std::max(0.0, within);
+  return turn < kSmallestTurn ? 0.0 : std::copysign(turn, off);
+}
+
+BT::PortsList TurnTo::providedPorts()
+{
+  return {
+    BT::InputPort<std::string>("action_name", "/spin", "Action server name"),
+    BT::InputPort<double>("heading", "Heading to turn to, in the map (radians)"),
+    BT::InputPort<double>("target_x", "Turn towards this point instead: map x (metres)"),
+    BT::InputPort<double>("target_y", "Turn towards this point instead: map y (metres)"),
+    BT::InputPort<double>(
+      "within_deg", 0.0,
+      "Stop turning once the direction is this far to the side of Pepper's heading (degrees)"),
+  };
+}
+
+bool TurnTo::setGoal(Goal & goal)
+{
+  const auto logger = rclcpp::get_logger("behavior_controller");
+  no_turn_needed_ = false;
+
+  const auto heading = getInput<double>("heading");
+  const auto target_x = getInput<double>("target_x");
+  const auto target_y = getInput<double>("target_y");
+  if (!heading && !(target_x && target_y)) {
+    RCLCPP_ERROR(logger, "[TurnTo] Missing input port(s): heading, or target_x and target_y");
+    return false;
+  }
+
+  geometry_msgs::msg::Transform pose;
+  try {
+    pose = tf_buffer_->lookupTransform("map", "base_footprint", tf2::TimePointZero).transform;
+  } catch (const tf2::TransformException & e) {
+    RCLCPP_ERROR(logger, "[TurnTo] Robot pose unknown: %s", e.what());
+    return false;
+  }
+  const auto & q = pose.rotation;
+  const double yaw =
+    std::atan2(2.0 * (q.w * q.z + q.x * q.y), 1.0 - 2.0 * (q.y * q.y + q.z * q.z));
+  const double bearing = target_x && target_y ?
+    std::atan2(
+    target_y.value() - pose.translation.y, target_x.value() - pose.translation.x) :
+    heading.value();
+  const double within = getInput<double>("within_deg").value_or(0.0) * M_PI / 180.0;
+
+  const double turn = turnNeeded(yaw, bearing, within);
+  if (turn == 0.0) {
+    no_turn_needed_ = true;
+    return false;
+  }
+  goal.target_yaw = static_cast<float>(turn);
+  // Enough at half of Nav2's slowest rotation (0.15 rad/s, nav2_params_*.yaml).
+  goal.time_allowance = rclcpp::Duration::from_seconds(5.0 + std::abs(turn) / 0.075);
+
+  RCLCPP_INFO(logger, "[TurnTo] Turning %+.0f deg", turn * 180.0 / M_PI);
+  return true;
+}
+
+BT::NodeStatus TurnTo::onResultReceived(const WrappedResult & result)
+{
+  // RosActionNode sends aborted and cancelled goals to onFailure().
+  return result.code == rclcpp_action::ResultCode::SUCCEEDED ?
+         BT::NodeStatus::SUCCESS : BT::NodeStatus::FAILURE;
+}
+
+BT::NodeStatus TurnTo::onFailure(BT::ActionNodeErrorCode error)
+{
+  if (error == BT::ActionNodeErrorCode::INVALID_GOAL && no_turn_needed_) {
+    return BT::NodeStatus::SUCCESS;
+  }
+  RCLCPP_WARN(
+    rclcpp::get_logger("behavior_controller"), "[TurnTo] Did not turn: %s", toStr(error));
   return BT::NodeStatus::FAILURE;
 }
 
@@ -800,7 +897,7 @@ bool SetOvertAttention::setRequest(Request::SharedPtr & request)
   if (!enabled) {
     RCLCPP_ERROR(
       rclcpp::get_logger("behavior_controller"),
-      "[SetOvertAttention] Missing required input port 'enabled'");
+      "[%s] Missing required input port 'enabled'", registrationName().c_str());
     return false;
   }
 
@@ -809,7 +906,7 @@ bool SetOvertAttention::setRequest(Request::SharedPtr & request)
   if (ConfigManager::instance().isVerbose()) {
     RCLCPP_INFO(
       rclcpp::get_logger("behavior_controller"),
-      "[SetOvertAttention] Request → enabled=%s",
+      "[%s] Request → enabled=%s", registrationName().c_str(),
       request->data ? "true" : "false");
   }
   return true;
@@ -822,14 +919,15 @@ BT::NodeStatus SetOvertAttention::onResponseReceived(const Response::SharedPtr &
   if (!response->success) {
     RCLCPP_WARN(
       rclcpp::get_logger("behavior_controller"),
-      "[SetOvertAttention] Service returned failure: %s", response->message.c_str());
+      "[%s] Service returned failure: %s", registrationName().c_str(),
+      response->message.c_str());
     return BT::NodeStatus::FAILURE;
   }
 
   if (ConfigManager::instance().isVerbose()) {
     RCLCPP_INFO(
       rclcpp::get_logger("behavior_controller"),
-      "[SetOvertAttention] %s", response->message.c_str());
+      "[%s] %s", registrationName().c_str(), response->message.c_str());
   }
   return BT::NodeStatus::SUCCESS;
 }
@@ -838,8 +936,25 @@ BT::NodeStatus SetOvertAttention::onFailure(BT::ServiceNodeErrorCode error)
 {
   RCLCPP_ERROR(
     rclcpp::get_logger("behavior_controller"),
-    "[SetOvertAttention] Service error: %s", toStr(error));
+    "[%s] Service error: %s", registrationName().c_str(), toStr(error));
   return BT::NodeStatus::FAILURE;
+}
+
+//=============================================================================
+// SetBodyTurn
+// Service: /overt_attention/set_base_turn_enabled  (std_srvs::srv::SetBool)
+//
+// Whether Pepper may turn its body to a visitor far to one side.
+//=============================================================================
+
+BT::PortsList SetBodyTurn::providedPorts()
+{
+  return {
+    BT::InputPort<std::string>(
+      "service_name", "/overt_attention/set_base_turn_enabled", "Service name"),
+    BT::InputPort<bool>("enabled", true, "true = may turn the body, false = may not"),
+    BT::OutputPort<std::string>("message", "Response message from the service"),
+  };
 }
 
 //=============================================================================
@@ -868,11 +983,11 @@ CheckFaceDetected::CheckFaceDetected(
 : BT::StatefulActionNode(name, config), node_(node)
 {
   sub_ = node_->create_subscription<dec_interfaces::msg::FaceDetection>(
-    "/face_detection/data", 10,
-    [this](const dec_interfaces::msg::FaceDetection::SharedPtr msg) {
-      std::lock_guard<std::mutex> lock(mutex_);
-      latestMsg_ = msg;
-    });
+    "/face_detection/data", 10, callbacks_.wrap<dec_interfaces::msg::FaceDetection>(
+      [this](const dec_interfaces::msg::FaceDetection::SharedPtr msg) {
+        std::lock_guard<std::mutex> lock(mutex_);
+        latestMsg_ = msg;
+      }));
 }
 
 BT::PortsList CheckFaceDetected::providedPorts()
@@ -986,12 +1101,12 @@ ListenForSpeech::ListenForSpeech(
 : BT::StatefulActionNode(name, config), node_(node)
 {
   sub_ = node_->create_subscription<std_msgs::msg::String>(
-    "/speech_event/text", 10,
-    [this](const std_msgs::msg::String::SharedPtr msg) {
-      std::lock_guard<std::mutex> lock(mutex_);
-      latestText_ = msg->data;
-      newTextAvailable_ = true;
-    });
+    "/speech_event/text", 10, callbacks_.wrap<std_msgs::msg::String>(
+      [this](const std_msgs::msg::String::SharedPtr msg) {
+        std::lock_guard<std::mutex> lock(mutex_);
+        latestText_ = msg->data;
+        newTextAvailable_ = true;
+      }));
 }
 
 BT::PortsList ListenForSpeech::providedPorts()
@@ -1060,11 +1175,11 @@ IsVisitorDiscovered::IsVisitorDiscovered(
 : BT::StatefulActionNode(name, config), node_(node)
 {
   sub_ = node_->create_subscription<dec_interfaces::msg::FaceDetection>(
-    "/face_detection/data", 10,
-    [this](const dec_interfaces::msg::FaceDetection::SharedPtr msg) {
-      std::lock_guard<std::mutex> lock(mutex_);
-      latestMsg_ = msg;
-    });
+    "/face_detection/data", 10, callbacks_.wrap<dec_interfaces::msg::FaceDetection>(
+      [this](const dec_interfaces::msg::FaceDetection::SharedPtr msg) {
+        std::lock_guard<std::mutex> lock(mutex_);
+        latestMsg_ = msg;
+      }));
 }
 
 BT::PortsList IsVisitorDiscovered::providedPorts()
@@ -1138,11 +1253,11 @@ IsMutualGazeDiscovered::IsMutualGazeDiscovered(
 : BT::StatefulActionNode(name, config), node_(node)
 {
   sub_ = node_->create_subscription<dec_interfaces::msg::FaceDetection>(
-    "/face_detection/data", 10,
-    [this](const dec_interfaces::msg::FaceDetection::SharedPtr msg) {
-      std::lock_guard<std::mutex> lock(mutex_);
-      latestMsg_ = msg;
-    });
+    "/face_detection/data", 10, callbacks_.wrap<dec_interfaces::msg::FaceDetection>(
+      [this](const dec_interfaces::msg::FaceDetection::SharedPtr msg) {
+        std::lock_guard<std::mutex> lock(mutex_);
+        latestMsg_ = msg;
+      }));
 }
 
 BT::PortsList IsMutualGazeDiscovered::providedPorts()
@@ -1150,6 +1265,15 @@ BT::PortsList IsMutualGazeDiscovered::providedPorts()
   return {
     BT::InputPort<double>("timeout", 10.0, "Overall timeout in seconds"),
     BT::InputPort<double>("min_duration", 0.5, "Seconds of continuous gaze required to succeed"),
+    BT::InputPort<double>(
+      "max_distance", 0.0,
+      "Ignore faces farther than this (m); 0 = no limit. Without depth (Pepper's camera) "
+      "the distance is estimated from the face box width"),
+    BT::InputPort<double>(
+      "focal_length_px", 525.0, "Camera focal length in pixels, for the size estimate"),
+    BT::InputPort<double>(
+      "face_width_m", 0.31,
+      "Face box width at focal_length_px (calibrated on Pepper: 82 px at 2 m)"),
   };
 }
 
@@ -1189,9 +1313,26 @@ BT::NodeStatus IsMutualGazeDiscovered::onRunning()
     return BT::NodeStatus::RUNNING;
   }
 
+  const double maxDistance = getInput<double>("max_distance").value_or(0.0);
+  const double focal = getInput<double>("focal_length_px").value_or(525.0);
+  const double faceWidth = getInput<double>("face_width_m").value_or(0.31);
   bool anyMutualGaze = false;
-  for (bool gaze : msg->mutual_gaze) {
-    if (gaze) {anyMutualGaze = true; break;}
+  for (size_t i = 0; i < msg->mutual_gaze.size(); ++i) {
+    if (!msg->mutual_gaze[i]) {
+      continue;
+    }
+    if (maxDistance > 0.0) {
+      // Depth when known, else focal * real width / box width; unknown: keep.
+      double distance = i < msg->centroids.size() ? msg->centroids[i].z : 0.0;
+      if (distance <= 0.0 && i < msg->width.size() && msg->width[i] > 0.0f) {
+        distance = focal * faceWidth / msg->width[i];
+      }
+      if (distance > maxDistance) {
+        continue;  // eye contact from too far away to be the visitor
+      }
+    }
+    anyMutualGaze = true;
+    break;
   }
 
   if (!anyMutualGaze) {
@@ -1247,12 +1388,12 @@ GetVisitorResponse::GetVisitorResponse(
 : BT::StatefulActionNode(name, config), node_(node)
 {
   sub_ = node_->create_subscription<std_msgs::msg::String>(
-    "/speech_event/text", 10,
-    [this](const std_msgs::msg::String::SharedPtr msg) {
-      std::lock_guard<std::mutex> lock(mutex_);
-      latestText_ = msg->data;
-      newTextAvailable_ = true;
-    });
+    "/speech_event/text", 10, callbacks_.wrap<std_msgs::msg::String>(
+      [this](const std_msgs::msg::String::SharedPtr msg) {
+        std::lock_guard<std::mutex> lock(mutex_);
+        latestText_ = msg->data;
+        newTextAvailable_ = true;
+      }));
 }
 
 BT::PortsList GetVisitorResponse::providedPorts()
@@ -1448,7 +1589,7 @@ BT::NodeStatus IsListWithExhibit::tick()
 //=============================================================================
 // SelectExhibit
 // SyncActionNode — reads the front location ID from exhibit_queue, looks up
-// its LocationInfo, and writes 7 blackboard keys for navigation and presentation.
+// its LocationInfo, and writes 8 blackboard keys for navigation and presentation.
 //=============================================================================
 
 BT::PortsList SelectExhibit::providedPorts()
@@ -1458,6 +1599,9 @@ BT::PortsList SelectExhibit::providedPorts()
       "exhibit_list", "{exhibit_queue}",
       "Queue of remaining location IDs"),
     BT::OutputPort<std::string>("exhibit_speech", "Gesture message (gesture_message_english)"),
+    BT::OutputPort<std::string>(
+      "exhibit_closing_speech",
+      "Said after pointing, facing the visitor (closing_message_english; empty when absent)"),
     BT::OutputPort<double>("exhibit_goal_x", "Navigation goal x (metres)"),
     BT::OutputPort<double>("exhibit_goal_y", "Navigation goal y (metres)"),
     BT::OutputPort<double>("exhibit_goal_theta", "Navigation goal heading (radians)"),
@@ -1481,6 +1625,7 @@ BT::NodeStatus SelectExhibit::tick()
   LocationInfo info = KnowledgeManager::instance().getLocationInfo(locationId);
 
   setOutput("exhibit_speech", info.gestureMessage);
+  setOutput("exhibit_closing_speech", info.closingMessage);
   setOutput("exhibit_goal_x", info.robotPose.x);
   setOutput("exhibit_goal_y", info.robotPose.y);
   // The knowledge base gives the heading in degrees; Navigate takes radians.
@@ -1668,6 +1813,89 @@ BT::PortsList IsVisitorResponseYes::providedPorts()
   };
 }
 
+namespace behavior_controller
+{
+std::string classifyVisitorAnswer(const std::string & intent, const std::string & response)
+{
+  if (intent == "AFFIRMATIVE") {
+    return "yes";
+  }
+  if (intent == "NEGATIVE") {
+    return "no";
+  }
+  if (intent.empty() || intent == "UNKNOWN") {
+    std::string reply = TextUtils::toLowerCase(response);
+    reply.erase(0, reply.find_first_not_of(" \t\n.!"));
+    reply.erase(reply.find_last_not_of(" \t\n.!") + 1);
+    if (reply == "yes" || reply == "no") {
+      return reply;
+    }
+  }
+  return "unclear";
+}
+
+std::string plainVisitorAnswer(const std::string & utterance)
+{
+  // " lower case words ", with punctuation gone and apostrophes dropped.
+  std::string text = TextUtils::toLowerCase(utterance);
+  for (size_t at; (at = text.find("\u2019")) != std::string::npos; ) {
+    text.erase(at, std::string("\u2019").size());
+  }
+  std::string words = " ";
+  for (const unsigned char c : text) {
+    if (std::isalnum(c)) {
+      words += static_cast<char>(c);
+    } else if (c != '\'' && words.back() != ' ') {
+      words += ' ';
+    }
+  }
+  if (words.back() != ' ') {
+    words += ' ';
+  }
+  auto has = [&words](const std::string & phrase) {
+      return words.find(" " + phrase + " ") != std::string::npos;
+    };
+  auto has_any = [&has](const std::vector<std::string> & phrases) {
+      return std::any_of(phrases.begin(), phrases.end(), has);
+    };
+
+  // Overheard talk, or neither a yes nor a no.
+  constexpr int kMaxWords = 8;
+  if (std::count(words.begin(), words.end(), ' ') - 1 > kMaxWords ||
+    has_any({"dont know", "not sure", "no idea", "no problem", "dont mind"}))
+  {
+    return "unclear";
+  }
+  if (words == " why not ") {
+    return "yes";
+  }
+  const bool no = has_any(
+    {"no", "nope", "nah", "not", "never", "dont", "wont", "maybe later", "another time",
+      "some other time"});
+
+  for (bool filler = true; filler; ) {
+    filler = false;
+    for (const std::string word : {" um ", " uh ", " oh ", " ah ", " hmm ", " well ", " so "}) {
+      if (words.rfind(word, 0) == 0) {
+        words.erase(0, word.size() - 1);
+        filler = true;
+      }
+    }
+  }
+  bool yes = false;
+  for (const std::string start : {"yes", "yeah", "yep", "yup", "sure", "ok", "okay", "of course",
+      "absolutely", "definitely", "certainly", "please", "lets go", "id love", "id like",
+      "i would love", "i would like", "sounds good"})
+  {
+    yes = yes || words.rfind(" " + start + " ", 0) == 0;
+  }
+  if (yes == no) {
+    return "unclear";
+  }
+  return yes ? "yes" : "no";
+}
+}  // namespace behavior_controller
+
 bool IsVisitorResponseYes::setGoal(Goal & goal)
 {
   auto response = getInput<std::string>("visitor_response");
@@ -1700,18 +1928,30 @@ BT::NodeStatus IsVisitorResponseYes::onResultReceived(const WrappedResult & resu
     RCLCPP_WARN(
       rclcpp::get_logger("behavior_controller"),
       "[IsVisitorResponseYes] ConversationManager action failed");
-    setOutput("answer", std::string{});
-    return BT::NodeStatus::FAILURE;
+    return decideWithoutLlm("conversation_manager failed");
   }
 
-  const std::string answer = TextUtils::toLowerCase(result.result->response);
+  // The classification is conversation_manager's intent. Its response is a
+  // spoken reply, which for anything but a yes or a no is a chat sentence:
+  // on Pepper an overheard "I'm going to go to the next video." came back as
+  // "Sure, \pau=150\ enjoy the next video..." and was used as the answer.
+  // Only when the intent could not be parsed (UNKNOWN) is a bare "yes"/"no"
+  // reply taken instead.
+  // A plain "yes please" or "no thank you" needs no LLM, and it can be wrong
+  // about one: deepseek-chat called "Yes please." ASK_EXHIBIT_QUESTION.
+  const std::string utterance = getInput<std::string>("visitor_response").value_or("");
+  std::string answer = behavior_controller::plainVisitorAnswer(utterance);
+  if (answer == "unclear") {
+    answer = behavior_controller::classifyVisitorAnswer(
+      result.result->intent, result.result->response);
+  }
   setOutput("answer", answer);
   const bool yes = (answer == "yes");
 
   RCLCPP_INFO(
     rclcpp::get_logger("behavior_controller"),
-    "[IsVisitorResponseYes] classified answer=\"%s\" → %s",
-    result.result->response.c_str(), yes ? "SUCCESS" : "FAILURE");
+    "[IsVisitorResponseYes] intent=%s → answer \"%s\" → %s",
+    result.result->intent.c_str(), answer.c_str(), yes ? "SUCCESS" : "FAILURE");
 
   return yes ? BT::NodeStatus::SUCCESS : BT::NodeStatus::FAILURE;
 }
@@ -1721,7 +1961,20 @@ BT::NodeStatus IsVisitorResponseYes::onFailure(BT::ActionNodeErrorCode error)
   RCLCPP_ERROR(
     rclcpp::get_logger("behavior_controller"),
     "[IsVisitorResponseYes] Action error: %s", toStr(error));
-  return BT::NodeStatus::FAILURE;
+  return decideWithoutLlm(toStr(error));
+}
+
+BT::NodeStatus IsVisitorResponseYes::decideWithoutLlm(const std::string & why)
+{
+  const std::string utterance = getInput<std::string>("visitor_response").value_or("");
+  const std::string answer =
+    utterance.empty() ? "" : behavior_controller::plainVisitorAnswer(utterance);
+  setOutput("answer", answer);
+  RCLCPP_WARN(
+    rclcpp::get_logger("behavior_controller"),
+    "[IsVisitorResponseYes] No classification (%s); from the words \"%s\" → \"%s\"",
+    why.c_str(), utterance.c_str(), answer.c_str());
+  return answer == "yes" ? BT::NodeStatus::SUCCESS : BT::NodeStatus::FAILURE;
 }
 
 namespace behavior_controller
@@ -1746,6 +1999,7 @@ void registerNodes(BT::BehaviorTreeFactory & factory, const BT::RosNodeParams & 
   factory.registerNodeType<AnimateBehaviorNode>("AnimateBehavior", params);
   factory.registerNodeType<StopAnimateBehavior>("StopAnimateBehavior", params);
   factory.registerNodeType<SetOvertAttention>("SetOvertAttention", params);
+  factory.registerNodeType<SetBodyTurn>("SetBodyTurn", params);
   factory.registerNodeType<SetSpeechListening>("SetSpeechListening", params);
   factory.registerNodeType<GestureNode>("Gesture", params);
   factory.registerNodeType<Navigate>("Navigate", params);
@@ -1753,6 +2007,28 @@ void registerNodes(BT::BehaviorTreeFactory & factory, const BT::RosNodeParams & 
   factory.registerNodeType<ConversationManagerNode>("ConversationManager", params);
   factory.registerNodeType<SpeechWithFeedbackNode>("SpeechWithFeedback", params);
   factory.registerNodeType<TTSNode>("TTS", params);
+
+  // TurnTo needs Pepper's pose: one TF listener for all of a tree's TurnTo
+  // nodes, started with the first, so trees without one do not listen.
+  struct Tf
+  {
+    std::shared_ptr<tf2_ros::Buffer> buffer;
+    std::unique_ptr<tf2_ros::TransformListener> listener;
+  };
+  factory.registerBuilder<TurnTo>(
+    "TurnTo",
+    [params, node_handle, tf = std::make_shared<Tf>()](
+      const std::string & name, const BT::NodeConfig & config) {
+      if (!tf->buffer) {
+        tf->buffer = std::make_shared<tf2_ros::Buffer>(node_handle->get_clock());
+        tf->listener =
+        std::make_unique<tf2_ros::TransformListener>(*tf->buffer, node_handle, true);
+      }
+      // The node keeps the listener alive with the buffer: the factory, and
+      // this builder with it, is gone once the tree is built.
+      return std::make_unique<TurnTo>(
+        name, config, params, std::shared_ptr<tf2_ros::Buffer>(tf, tf->buffer.get()));
+    });
 
   // Nodes that require the node handle at construction time
   factory.registerBuilder<CheckFaceDetected>(
@@ -1792,6 +2068,14 @@ BT::Blackboard::Ptr createRootBlackboard()
   for (const auto & [phraseId, phrase] : KnowledgeManager::instance().getUtilityPhrases()) {
     blackboard->set(phraseId, phrase);
   }
+  // The tours' start and standby pose ({standby_x/y/theta}, theta in radians,
+  // as Navigate takes it).
+  const auto standby = KnowledgeManager::instance().getStandbyPose();
+  blackboard->set<double>("standby_x", standby.x);
+  blackboard->set<double>("standby_y", standby.y);
+  blackboard->set<double>("standby_theta", standby.theta * M_PI / 180.0);
+  // The tours skip their idle animation when the knowledge base turns it off.
+  blackboard->set<bool>("idle_animation", KnowledgeManager::instance().isIdleAnimationEnabled());
   // The tours' Sleep between visitors (visitor_cooldown, in seconds).
   const double cooldown = std::max(0.0, ConfigManager::instance().getVisitorCooldown());
   blackboard->set<unsigned>(
@@ -1828,7 +2112,8 @@ BT::Tree initializeTree(
     RCLCPP_INFO(
       logger,
       "[initializeTree] Registered nodes: AnimateBehavior, StopAnimateBehavior, "
-      "SetOvertAttention, SetSpeechListening, Gesture, Navigate, SpeechRecognition, "
+      "SetOvertAttention, SetBodyTurn, SetSpeechListening, Gesture, Navigate, TurnTo, "
+      "SpeechRecognition, "
       "ConversationManager, SpeechWithFeedback, TTS, CheckFaceDetected, ListenForSpeech");
     RCLCPP_INFO(logger, "[initializeTree] Loading tree: %s", xmlPath.c_str());
   }

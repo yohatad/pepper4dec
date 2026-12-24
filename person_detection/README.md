@@ -39,23 +39,17 @@ Download the required ONNX model files to the `models/` directory:
 
 ## 🔧 Configuration
 
-Configuration is managed via ROS2 parameters, loaded from `config/person_detection_configuration.yaml`
-(`ros2 param get/set /person_detection <name>` also works at runtime):
+The main parameters, from `config/person_detection_configuration.yaml`
+(`ros2 param get/set /person_detection <name>` also works at runtime); the file lists
+the rest (the ByteTrack tracker, the image timeout) with comments:
 
-| Parameter | Description | Default |
-|-----------|-------------|---------|
-| `camera` | Camera type to use (`realsense`, `pepper`, or `video`) | `pepper` |
-| `use_compressed` | Use compressed ROS image topics | `false` |
-| `confidence_threshold` | Confidence threshold for person detection | `0.6` |
-| `target_classes` | List of target classes to detect (or `all`) | `[person]` |
-| `track_threshold` | Confidence threshold for tracking (ByteTrack) | `0.45` |
-| `track_buffer` | Number of frames to keep lost tracks before removing | `30` |
-| `match_threshold` | IoU threshold for matching detections to tracks | `0.8` |
-| `frame_rate` | Expected frame rate of the video stream (fps) | `30` |
-| `image_timeout` | Timeout for shutting down after video ends (s) | `2.0` |
-| `verbose_mode` | Enable visualization and detailed logging | `false` |
-
-> **Note:** Enabling `verbose_mode` (`true`) activates real-time visualization via OpenCV windows.
+| Parameter | Description | Value |
+|-----------|-------------|-------|
+| `camera` | `pepper`, `realsense` or `video` | `pepper` |
+| `use_compressed` | Use compressed image topics | `false` |
+| `confidence_threshold` | Detection confidence threshold | `0.6` |
+| `target_classes` | Classes to detect (or `all`) | `[person]` |
+| `verbose_mode` | Real-time visualization in OpenCV windows, and detailed logging | `false` |
 
 ## 🚀 Running
 

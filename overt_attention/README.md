@@ -35,63 +35,24 @@ source install/setup.bash
 
 ## 🔧 Configuration
 
-Configuration is managed via ROS2 parameters, loaded from `config/overt_attention_configuration.yaml`
-(`ros2 param get/set <node> <name>` also works at runtime). The package has three nodes, each with
-its own parameter set; a shared `/**` block applies `use_compressed`/`camera_type` to all three.
+The main parameters, from `config/overt_attention_configuration.yaml`
+(`ros2 param get/set <node> <name>` also works at runtime). The package has three
+nodes, each with its own section; a shared `/**` block sets the camera for all three.
+The file lists the rest (head limits and default pose, target-switching and
+anti-jitter thresholds, Inhibition of Return tuning, the overlay) with comments:
 
-**Shared (`/**`, all nodes)**
-
-| Parameter | Description | Default |
-|-----------|-------------|---------|
-| `use_compressed` | Use compressed ROS image topics | `false` |
-| `camera_type` | Camera to use: `"pepper"` or `"realsense"` | `pepper` |
-
-**`saliency_node`**
-
-| Parameter | Description | Default |
-|-----------|-------------|---------|
-| `publish_map` | Publish saliency map visualization | `true` |
-| `use_depth_weighting` | Weight saliency by depth proximity | `true` |
-| `depth_min_m` / `depth_max_m` | Depth range considered for weighting (m) | `0.3` / `10.0` |
-| `depth_weight_min` | Minimum depth weight applied outside range | `0.2` |
-| `min_peak` | Minimum saliency score to count as a peak | `0.5` |
-| `num_peaks` | Max number of saliency peaks to report | `5` |
-| `process_hz` | Saliency computation rate (Hz) | `1.0` |
-
-**`overt_attention`**
-
-| Parameter | Description | Default |
-|-----------|-------------|---------|
-| `start_enabled` | Whether attention is active on startup | `true` |
-| `verbose_mode` | Log every target switch and head command | `false` |
-| `move_to_default_on_disable` | Move head to default pose when disabled | `true` |
-| `default_yaw` / `default_pitch` | Default head pose (radians) | `0.0` / `-0.2` |
-| `default_move_speed` | ALMotion speed used moving to default pose | `0.1` |
-| `saliency_yaw_lim` | Head yaw joint limit for saliency (radians) | `1.2` |
-| `saliency_pitch_up` / `saliency_pitch_dn` | Head pitch limits for saliency (radians) | `0.3` / `-0.3` |
-| `face_timeout` | Time after losing faces before switching to saliency (s) | `2.0` |
-| `engaged_priority_bonus` | Priority multiplier for engaged (mutual-gaze) faces | `2.0` |
-| `face_switch_cooldown` | Minimum time between switching tracked faces (s) | `1.0` |
-| `prefer_closer_faces` | Prefer nearer faces when scoring candidates | `true` |
-| `max_face_distance` | Max face depth considered for tracking (m) | `5.0` |
-| `min_angular_change_deg` | Dead-zone: skip a head command if already this close (deg) | `2.0` |
-| `target_smoothing_alpha` | EMA weight for new target (0=frozen, 1=raw) | `0.4` |
-| `saliency_min_score` | Minimum saliency score to consider switching to it | `0.30` |
-| `saliency_min_cooldown` | Minimum dwell before switching saliency targets (s) | `1.5` |
-| `saliency_max_dwell` | Max time to stay on one saliency target (s) | `3.0` |
-| `switch_score_ratio` | Required score ratio to switch saliency targets | `1.4` |
-| `same_target_threshold_deg` | Angular threshold to treat a saliency peak as "the same" | `5.0` |
-| `enable_ior` | Enable Inhibition of Return | `true` |
-| `ior_max_suppression` | Max suppression strength for a visited location | `0.9` |
-| `ior_half_life` | Half-life for IOR decay (s) | `3.0` |
-| `ior_radius_deg` | Angular radius of an IOR-suppressed region (deg) | `15.0` |
-
-**`attention_visualization`**
-
-| Parameter | Description | Default |
-|-----------|-------------|---------|
-| `show_face_ids` | Draw face IDs on the overlay | `true` |
-| `show_depth` | Draw per-face depth on the overlay | `true` |
+| Parameter | Node | Description | Value |
+|-----------|------|-------------|-------|
+| `camera_type` | all | `pepper` or `realsense` | `pepper` |
+| `use_compressed` | all | Use compressed image topics | `false` |
+| `start_enabled` | `overt_attention` | Attention active at startup | `true` |
+| `face_timeout` | `overt_attention` | Time after losing faces before switching to saliency (s) | `2.0` |
+| `max_face_distance` | `overt_attention` | Farthest face tracked (m) | `5.0` |
+| `max_attention_distance` | `overt_attention` | Ignore faces and persons farther than this (m); without depth (Pepper's camera) the distance is estimated from the box width (`face_width_m`, `person_width_m`); `0` = no limit | `2.0` |
+| `person_attention` | `overt_attention` | Follow a person whose face is not detected: aim at the top of their box | `true` |
+| `enable_ior` | `overt_attention` | Inhibition of Return: avoid revisiting the same salient spot | `true` |
+| `verbose_mode` | `overt_attention` | Log every target switch and head command | `false` |
+| `process_hz` | `saliency_node` | Saliency computation rate (Hz) | `1.0` |
 
 Topic names (face detection, saliency, camera, joint angles, target angles) are configured separately
 via `data/pepper_topics.yaml`, keyed by `camera_type` (`pepper` vs `realsense`).
@@ -122,9 +83,12 @@ Camera/depth/camera-info topics are resolved from `data/pepper_topics.yaml` base
 |-------|------|-------------|
 | `/face_detection/data` | `dec_interfaces/msg/FaceDetection` | Face detection messages (`overt_attention`) |
 | `/pepper/front/image_raw` | `sensor_msgs/Image` | RGB image from camera (`saliency_node`, `attention_visualization`) |
-| `/naoqi_driver/camera/depth/image_raw` | `sensor_msgs/Image` | Depth image (`saliency_node`, if `use_depth_weighting`) |
+| `/camera/aligned_depth_to_color/image_raw_custom` | `sensor_msgs/Image` | RealSense depth image (`saliency_node`, if `use_depth_weighting`; never with Pepper's camera) |
 | `/pepper/front/camera_info` | `sensor_msgs/CameraInfo` | Camera intrinsics (`attention_visualization`) |
 | `/joint_states` | `sensor_msgs/JointState` | Current head position (`overt_attention`) |
+| `/pepper_odom` | `nav_msgs/Odometry` | How far the body has turned (`overt_attention`) |
+| `/cmd_vel`, `<action>/_action/status` | `geometry_msgs/Twist`, `action_msgs/GoalStatusArray` | Whether something else drives the base, or a gesture runs (`overt_attention`) |
+| `/gesture_execution/head_busy` | `std_msgs/Bool` (latched) | While true a gesture moves the head: no head commands are sent; the tracked face is kept and followed again afterwards |
 
 With `camera_type: "realsense"`, these resolve instead to `/camera/color/image_raw_custom`,
 `/camera/aligned_depth_to_color/image_raw_custom`, and `/camera/color/camera_info`. When
@@ -135,6 +99,7 @@ With `camera_type: "realsense"`, these resolve instead to `/camera/color/image_r
 | Topic | Type | Description |
 |-------|------|-------------|
 | `/joint_angles` | `naoqi_bridge_msgs/msg/JointAnglesWithSpeed` | Head joint commands |
+| `/cmd_vel_raw` | `geometry_msgs/Twist` | Rotation towards a visitor far to the side (`base_turn_cmd_vel_topic`; off by default) |
 | `/overt_attention/target_angles` | `geometry_msgs/msg/Vector3` | Current attention target (yaw, pitch, score) |
 | `/overt_attention/saliency_peak` | `std_msgs/msg/Float32MultiArray` | Detected saliency peaks |
 | `/overt_attention/visualization` | `sensor_msgs/Image` | Annotated visualization overlay |
@@ -144,6 +109,26 @@ With `camera_type: "realsense"`, these resolve instead to `/camera/color/image_r
 | Service | Type | Description |
 |---------|------|-------------|
 | `/overt_attention/set_enabled` | `std_srvs/SetBool` | Enable/disable the attention system |
+| `/overt_attention/set_base_turn_enabled` | `std_srvs/SetBool` | Allow/forbid turning the body |
+
+## 🔄 Turning the Body
+
+With `base_turn_enabled` (off by default, or the service above, which the tours
+use: `SetBodyTurn`), Pepper turns its
+body towards a visitor who stays more than 40° to one side for 2.5 s, until
+they are within 8° of straight ahead. The head turns back as the body turns, so the
+gaze stays on them, and never goes past 60° for a face. Someone walking past does
+not start a turn. The body turns at 0.3 rad/s at most and stops if
+
+- nobody is seen for 1.5 s, the odometry stops, or the turn takes too long;
+- Nav2 has a goal, or something else publishes `/cmd_vel`;
+- attention or turning is switched off.
+
+During a gesture (`/gesture_execution`, `/animate_behavior`) it stands still and
+then goes on. The velocity goes to `/cmd_vel_raw`, through Nav2's collision monitor;
+without navigation running, set `base_turn_cmd_vel_topic` to `/cmd_vel`.
+
+`scripts/base_turn_fake_driver.py` tries it without the robot, against a fake driver.
 
 ## ⚖️ Attention Prioritization Logic
 

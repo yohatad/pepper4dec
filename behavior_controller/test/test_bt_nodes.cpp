@@ -52,6 +52,7 @@ using AnimateBehavior = dec_interfaces::action::AnimateBehavior;
 using ConversationManager = dec_interfaces::action::ConversationManager;
 using Gesture = dec_interfaces::action::Gesture;
 using NavigateToPose = nav2_msgs::action::NavigateToPose;
+using Spin = nav2_msgs::action::Spin;
 using SpeechRecognition = dec_interfaces::action::SpeechRecognition;
 using SpeechWithFeedback = naoqi_bridge_msgs::action::SpeechWithFeedback;
 using TTS = dec_interfaces::action::TTS;
@@ -182,6 +183,59 @@ TEST_F(BtRosTest, HaltingAnActionNodeBeforeItsSecondGoalIsAnsweredIsSafe) {
   }, ::testing::ExitedWithCode(0), "");
 }
 
+// On Pepper (2026-11-29) behavior_controller crashed (SIGSEGV) on the first
+// tick of an AnimateBehavior goal. animate_behavior answered every cancel only
+// after the node's server_timeout, so the cancelled goal's result arrived
+// while the node was not being ticked and waited in its executor. The next
+// goal's first tick processed it while goal_handle_ was still null (it is
+// reset when a goal is sent, until the server answers), and BT.ROS2's result
+// callback dereferenced the null handle. The late result must be ignored.
+TEST_F(BtRosTest, ALateResultOfACanceledGoalDoesNotCrashTheNextGoal) {
+  ::testing::GTEST_FLAG(death_test_style) = "threadsafe";
+  EXPECT_EXIT(
+  {
+    auto server = serveAction<AnimateBehavior>(
+      "/animate_behavior", [](const AnimateBehavior::Goal &) {
+        Reply<AnimateBehavior> reply;
+        reply.outcome = Outcome::kRunUntilCanceled;
+        reply.cancel_delay = std::chrono::milliseconds(2500);   // server_timeout is 2 s
+        return reply;
+      });
+    auto tree = treeFromText(
+      R"(<Parallel success_count="1" failure_count="1">
+           <AnimateBehavior duration_seconds="0"/>
+           <Sleep msec="300"/>
+         </Parallel>)");
+    if (tickUntilDone(tree) != NodeStatus::SUCCESS) {   // halts the goal; its result is late
+      std::_Exit(1);
+    }
+    // Not ticked meanwhile, as between two tour stops: the late result queues up.
+    std::this_thread::sleep_for(std::chrono::milliseconds(1500));
+    // The crash needs that result processed before the server accepts the
+    // next goal; a server slow to accept holds that window open every time.
+    server->setAcceptDelay(std::chrono::milliseconds(500));
+    if (tickUntilDone(tree) != NodeStatus::SUCCESS) {   // the second goal
+      std::_Exit(1);
+    }
+    std::_Exit(server->goals().size() == 2u ? 0 : 1);
+  }, ::testing::ExitedWithCode(0), "");
+}
+
+// A server that finishes a goal in the same instant it accepts it: its result
+// can arrive before tick() has stored the goal handle, and must still count.
+TEST_F(BtRosTest, AResultArrivingWithTheGoalAcceptanceIsNotLost) {
+  auto server = serveAction<AnimateBehavior>(
+    "/animate_behavior", [](const AnimateBehavior::Goal &) {
+      auto reply = withMessage<AnimateBehavior>(true, "instant");
+      reply.delay = std::chrono::milliseconds(0);
+      return reply;
+    });
+  auto tree = treeFromText(R"(<AnimateBehavior duration_seconds="1" message="{message}"/>)");
+  for (int run = 0; run < 20; ++run) {
+    ASSERT_EQ(tickUntilDone(tree), NodeStatus::SUCCESS) << "run " << run;
+  }
+}
+
 TEST_F(BtRosTest, GestureSendsEveryPort) {
   auto server = serveAction<Gesture>(
     "/gesture_execution", [](const Gesture::Goal &) {
@@ -257,6 +311,87 @@ TEST_F(BtRosTest, NavigateWithoutGoalSendsNothing) {
     });
   auto tree = treeFromText(R"(<Navigate goal_y="1.0"/>)");
 
+  EXPECT_EQ(tickUntilDone(tree), NodeStatus::FAILURE);
+  EXPECT_TRUE(server->goals().empty());
+}
+
+TEST(TurnNeeded, TurnsTheShortWayAndOnlyAsFarAsNeeded) {
+  constexpr double deg = M_PI / 180.0;
+  const auto turn = [deg](double heading, double bearing, double within) {
+      return turnNeeded(heading * deg, bearing * deg, within * deg) / deg;
+    };
+  EXPECT_NEAR(turn(0, 90, 0), 90, 1e-9);
+  EXPECT_NEAR(turn(350, 10, 0), 20, 1e-9);     // across 0
+  EXPECT_NEAR(turn(10, 350, 0), -20, 1e-9);
+  EXPECT_NEAR(turn(293.7, 51.8, 70), 48.1, 1e-9);
+  EXPECT_NEAR(turn(77.6, 263.1, 70), -104.5, 1e-9);
+  EXPECT_EQ(turn(127.5, 138, 70), 0);          // already in reach
+  EXPECT_EQ(turn(0, 2, 0), 0);                 // too little to bother
+  EXPECT_EQ(turn(0, -71, 70), 0);
+}
+
+/// TurnTo tests: /spin recorded, Pepper at (1, 2) facing 90 deg, the pose known to the tree.
+class TurnToTest : public BtRosTest
+{
+protected:
+  BT::Tree turnTree(const std::string & ports, Outcome outcome = Outcome::kSucceed)
+  {
+    server_ = serveAction<Spin>(
+      "/spin", [outcome](const Spin::Goal &) {
+        Reply<Spin> reply;
+        reply.outcome = outcome;
+        return reply;
+      });
+    setRobotPose(1.0, 2.0, M_PI / 2.0);
+    auto tree = treeFromText("<TurnTo " + ports + "/>");
+    std::this_thread::sleep_for(milliseconds(500));   // the pose arrives
+    return tree;
+  }
+
+  std::shared_ptr<bt_test::StubActionServer<Spin>> server_;
+};
+
+TEST_F(TurnToTest, TurnsToAHeading) {
+  auto tree = turnTree(R"(heading="3.14159265")");
+  ASSERT_EQ(tickUntilDone(tree), NodeStatus::SUCCESS);
+  const auto goals = server_->goals();
+  ASSERT_EQ(goals.size(), 1u);
+  EXPECT_NEAR(goals[0].target_yaw, M_PI / 2.0, 1e-4);
+  // Nav2 turns at 0.15 to 0.3 rad/s: at least 10 s for this one.
+  EXPECT_GT(goals[0].time_allowance.sec, 15);
+}
+
+TEST_F(TurnToTest, TurnsUntilAPointIsWithinReach) {
+  // Straight behind and a little to the right: turns right, to 70 deg from it.
+  auto tree = turnTree(R"(target_x="1.5" target_y="0.0" within_deg="70")");
+  ASSERT_EQ(tickUntilDone(tree), NodeStatus::SUCCESS);
+  const auto goals = server_->goals();
+  ASSERT_EQ(goals.size(), 1u);
+  const double off = std::atan2(-2.0, 0.5) - M_PI / 2.0;
+  EXPECT_NEAR(goals[0].target_yaw, off + 70.0 * M_PI / 180.0, 1e-4);
+}
+
+TEST_F(TurnToTest, SucceedsWithoutTurningWhenThePointIsInReach) {
+  auto tree = turnTree(R"(target_x="2.0" target_y="3.0" within_deg="70")");
+  EXPECT_EQ(tickUntilDone(tree), NodeStatus::SUCCESS);
+  EXPECT_TRUE(server_->goals().empty());
+}
+
+TEST_F(TurnToTest, FailsWhenNav2StopsTheTurn) {
+  auto tree = turnTree(R"(heading="0.0")", Outcome::kAbort);
+  EXPECT_EQ(tickUntilDone(tree), NodeStatus::FAILURE);
+  EXPECT_EQ(server_->goals().size(), 1u);
+}
+
+TEST_F(TurnToTest, FailsWithoutADirection) {
+  auto tree = turnTree(R"(target_x="2.0")");
+  EXPECT_EQ(tickUntilDone(tree), NodeStatus::FAILURE);
+  EXPECT_TRUE(server_->goals().empty());
+}
+
+TEST_F(BtRosTest, TurnToFailsWhenThePoseIsUnknown) {
+  auto server = serveAction<Spin>("/spin", [](const Spin::Goal &) {return Reply<Spin>();});
+  auto tree = treeFromText(R"(<TurnTo heading="1.0"/>)");
   EXPECT_EQ(tickUntilDone(tree), NodeStatus::FAILURE);
   EXPECT_TRUE(server->goals().empty());
 }
@@ -384,13 +519,86 @@ TEST_F(BtRosTest, TtsSendsTextAndMapsResult) {
   EXPECT_EQ(tree.rootBlackboard()->get<std::string>("message"), "spoken");
 }
 
+TEST(VisitorAnswer, ComesFromTheIntentNotTheReplyText) {
+  using behavior_controller::classifyVisitorAnswer;
+  EXPECT_EQ(classifyVisitorAnswer("AFFIRMATIVE", "yes"), "yes");
+  EXPECT_EQ(classifyVisitorAnswer("NEGATIVE", "no"), "no");
+  // The chat reply from Pepper's test tour: unclear, however it is worded.
+  EXPECT_EQ(
+    classifyVisitorAnswer("OFF_TOPIC", "Sure, \\pau=150\\ enjoy the next video."), "unclear");
+  EXPECT_EQ(classifyVisitorAnswer("SOCIAL_SMALL_TALK", "yes"), "unclear");
+  EXPECT_EQ(classifyVisitorAnswer("AFFIRMATIVE", "Sure, let's go!"), "yes");
+  // Intent not parsed: a bare yes/no reply still counts, anything else is unclear.
+  EXPECT_EQ(classifyVisitorAnswer("UNKNOWN", " Yes. "), "yes");
+  EXPECT_EQ(classifyVisitorAnswer("", "no"), "no");
+  EXPECT_EQ(classifyVisitorAnswer("UNKNOWN", "Yes, the cafe is open."), "unclear");
+}
+
+TEST(VisitorAnswer, PlainYesAndNoNeedNoLlm) {
+  using behavior_controller::plainVisitorAnswer;
+  for (const char * s : {"Yes.", "Yes please!", "Yeah, sure.", "Um, okay", "Of course", "Sure",
+      "I'd love to.", "I\u2019d love a tour", "Why not?", "Yes, I would like a tour please."})
+  {
+    EXPECT_EQ(plainVisitorAnswer(s), "yes") << s;
+  }
+  for (const char * s : {"No.", "No thank you.", "No, thank you.", "Nope", "Not now.",
+      "I don't want to.", "Maybe later.", "Uh, no", "Sorry, not today."})
+  {
+    EXPECT_EQ(plainVisitorAnswer(s), "no") << s;
+  }
+  // Doubtful, or overheard: ask again rather than drive off.
+  for (const char * s : {"", "Thank you.", "I don't know.", "I'm not sure.", "Yes, no, wait.",
+      "Of course not.", "What is this?", "I'm sure you know the way.", "No problem.", "Maybe",
+      "Yesterday we went there", "Yes and then I told them we should go to the office"})
+  {
+    EXPECT_EQ(plainVisitorAnswer(s), "unclear") << s;
+  }
+}
+
+TEST_F(BtRosTest, IsVisitorResponseYesWorksWhenTheLlmDoesNot) {
+  // conversation_manager without API credit: an apology, intent UNKNOWN.
+  serveAction<ConversationManager>(
+    "/conversation_manager", [](const ConversationManager::Goal &) {
+      Reply<ConversationManager> reply;
+      reply.result.success = true;
+      reply.result.intent = "UNKNOWN";
+      reply.result.response = "I'm sorry, I couldn't generate a response. Please try again.";
+      return reply;
+    });
+  const std::vector<std::vector<std::string>> cases{
+    {"Yes please.", "yes"}, {"No thank you.", "no"}, {"What is this?", "unclear"}};
+  for (const auto & c : cases) {
+    SCOPED_TRACE(c[0]);
+    auto tree = treeFromText(
+      R"(<IsVisitorResponseYes visitor_response="{visitor_response}" answer="{answer}"/>)");
+    tree.rootBlackboard()->set("visitor_response", c[0]);
+    EXPECT_EQ(
+      tickUntilDone(tree), c[1] == "yes" ? NodeStatus::SUCCESS : NodeStatus::FAILURE);
+    EXPECT_EQ(tree.rootBlackboard()->get<std::string>("answer"), c[1]);
+  }
+}
+
+TEST_F(BtRosTest, APlainYesBeatsAWrongClassification) {
+  serveAction<ConversationManager>(
+    "/conversation_manager", [](const ConversationManager::Goal &) {
+      Reply<ConversationManager> reply;
+      reply.result.success = true;
+      reply.result.intent = "ASK_EXHIBIT_QUESTION";   // deepseek-chat, 2026-12-09
+      return reply;
+    });
+  auto tree = treeFromText(R"(<IsVisitorResponseYes visitor_response="Yes please."/>)");
+  EXPECT_EQ(tickUntilDone(tree), NodeStatus::SUCCESS);
+}
+
 TEST_F(BtRosTest, IsVisitorResponseYesFollowsTheClassifiedAnswer) {
   auto server = serveAction<ConversationManager>(
     "/conversation_manager", [](const ConversationManager::Goal & goal) {
       Reply<ConversationManager> reply;
       reply.result.success = true;
-      // The conversation manager answers "yes"/"no"; case must not matter.
-      reply.result.response = goal.prompt.rfind("yes", 0) == 0 ? "Yes" : "no";
+      // As conversation_manager answers: an intent, and "yes"/"no" as the reply.
+      const bool yes = goal.prompt.rfind("yes", 0) == 0;
+      reply.result.intent = yes ? "AFFIRMATIVE" : "NEGATIVE";
+      reply.result.response = yes ? "Yes" : "no";
       return reply;
     });
 
@@ -407,6 +615,25 @@ TEST_F(BtRosTest, IsVisitorResponseYesFollowsTheClassifiedAnswer) {
     ASSERT_TRUE(tree.rootBlackboard()->get("visitor_answer", answer));
     EXPECT_EQ(answer, expected == NodeStatus::SUCCESS ? "yes" : "no");
   }
+}
+
+// What happened on Pepper: an overheard sentence, classified OFF_TOPIC, came
+// back with a chat reply. The answer must be "unclear", so the tour asks again.
+TEST_F(BtRosTest, IsVisitorResponseYesTreatsAChatReplyAsUnclear) {
+  serveAction<ConversationManager>(
+    "/conversation_manager", [](const ConversationManager::Goal &) {
+      Reply<ConversationManager> reply;
+      reply.result.success = true;
+      reply.result.intent = "OFF_TOPIC";
+      reply.result.response = "Sure, \\pau=150\\ enjoy the next video.";
+      return reply;
+    });
+  auto tree = treeFromText(R"(<IsVisitorResponseYes visitor_response="{visitor_response}"/>)");
+  tree.rootBlackboard()->set("visitor_response", std::string("I'm going to go to the next video."));
+  EXPECT_EQ(tickUntilDone(tree), NodeStatus::FAILURE);
+  std::string answer;
+  ASSERT_TRUE(tree.rootBlackboard()->get("visitor_answer", answer));
+  EXPECT_EQ(answer, "unclear");
 }
 
 TEST_F(BtRosTest, ActionNodeFailsWhenItsServerIsMissing) {
@@ -466,6 +693,23 @@ TEST_F(BtRosTest, SetOvertAttentionSendsTheEnabledFlag) {
   EXPECT_FALSE(requests[0].data);
   EXPECT_TRUE(requests[1].data);
   EXPECT_EQ(tree.rootBlackboard()->get<std::string>("message"), "ok");
+}
+
+TEST_F(BtRosTest, SetBodyTurnCallsItsOwnService) {
+  auto attention = serveService<SetBool>("/overt_attention/set_enabled");
+  auto server = serveService<SetBool>("/overt_attention/set_base_turn_enabled");
+  auto tree = treeFromText(
+    R"(<Sequence>
+         <SetBodyTurn enabled="true"/>
+         <SetBodyTurn enabled="false"/>
+       </Sequence>)");
+
+  ASSERT_EQ(tickUntilDone(tree), NodeStatus::SUCCESS);
+  const auto requests = server->requests();
+  ASSERT_EQ(requests.size(), 2u);
+  EXPECT_TRUE(requests[0].data);
+  EXPECT_FALSE(requests[1].data);
+  EXPECT_TRUE(attention->requests().empty());
 }
 
 TEST_F(BtRosTest, SetSpeechListeningSendsTheFlagAndMapsFailure) {
@@ -565,6 +809,51 @@ TEST_F(BtRosTest, IsMutualGazeDiscoveredTimesOutWithoutGaze) {
   EXPECT_EQ(tickUntilDone(tree, milliseconds(3000)), NodeStatus::FAILURE);
 }
 
+// Pepper's camera has no depth: z = 0 and distance comes from the box width.
+// 525 * 0.31 / 30 px = 5.4 m (passer-by); / 120 px = 1.4 m (visitor).
+TEST_F(BtRosTest, IsMutualGazeDiscoveredIgnoresEyeContactFromFarAway) {
+  publishEvery<FaceDetection>(
+    "/face_detection/data", milliseconds(50), []() {
+      auto msg = bt_test::faces({true});
+      msg.centroids[0].z = 0.0;
+      msg.width[0] = 30.0f;
+      return msg;
+    });
+  auto tree = treeFromText(
+    R"(<IsMutualGazeDiscovered timeout="0.6" min_duration="0.1" max_distance="2.0"/>)");
+
+  EXPECT_EQ(tickUntilDone(tree, milliseconds(3000)), NodeStatus::FAILURE);
+}
+
+TEST_F(BtRosTest, IsMutualGazeDiscoveredAcceptsAVisitorWithinRange) {
+  publishEvery<FaceDetection>(
+    "/face_detection/data", milliseconds(50), []() {
+      auto msg = bt_test::faces({true});
+      msg.centroids[0].z = 0.0;
+      msg.width[0] = 120.0f;
+      return msg;
+    });
+  auto tree = treeFromText(
+    R"(<IsMutualGazeDiscovered timeout="3.0" min_duration="0.1" max_distance="2.0"/>)");
+
+  EXPECT_EQ(tickUntilDone(tree), NodeStatus::SUCCESS);
+}
+
+TEST_F(BtRosTest, IsMutualGazeDiscoveredPrefersMeasuredDepthOverSize) {
+  // A small box, but the depth camera says 1.2 m: in range.
+  publishEvery<FaceDetection>(
+    "/face_detection/data", milliseconds(50), []() {
+      auto msg = bt_test::faces({true});
+      msg.centroids[0].z = 1.2;
+      msg.width[0] = 30.0f;
+      return msg;
+    });
+  auto tree = treeFromText(
+    R"(<IsMutualGazeDiscovered timeout="3.0" min_duration="0.1" max_distance="2.0"/>)");
+
+  EXPECT_EQ(tickUntilDone(tree), NodeStatus::SUCCESS);
+}
+
 TEST_F(BtRosTest, GetVisitorResponseIgnoresSpeechFromBeforeItStarted) {
   auto tree = treeFromText(
     R"(<GetVisitorResponse timeout="5.0" visitor_response="{visitor_response}"/>)");
@@ -602,6 +891,43 @@ TEST_F(BtRosTest, ListenForSpeechIgnoresSpeechFromBeforeItStarted) {
   EXPECT_EQ(tree.rootBlackboard()->get<std::string>("heard"), "tell me about the lab");
 }
 
+// A tree is destroyed while the executor's threads deliver messages to its
+// nodes: at the end of every test here, and in behavior_controller when
+// on_configure replaces the tree. rclcpp does not wait for a subscription's
+// running callback when the subscription goes, so a callback must not reach
+// a node that is gone (CallbackGuard). Messages arrive every millisecond on
+// every topic a node subscribes to while trees holding all those nodes are
+// built and destroyed. Before CallbackGuard, AddressSanitizer reported a heap
+// use after free here within seconds (IsVisitorDiscovered storing a face
+// message into a node being destroyed), and the scenario tests failed now and
+// then with "free(): corrupted unsorted chunks".
+TEST_F(BtRosTest, NodesCanBeDestroyedWhileTheirMessagesArrive) {
+  publishEvery<FaceDetection>(
+    "/face_detection/data", milliseconds(1), []() {return bt_test::faces({true});});
+  const auto words = []() {
+      StringMsg msg;
+      msg.data = "yes";
+      return msg;
+    };
+  publishEvery<StringMsg>("/speech_event/text", milliseconds(1), words);
+
+  int trees = 0;
+  const auto until = std::chrono::steady_clock::now() + std::chrono::seconds(5);
+  while (std::chrono::steady_clock::now() < until) {
+    auto tree = treeFromText(
+      R"(<Sequence>
+           <CheckFaceDetected/>
+           <IsVisitorDiscovered/>
+           <IsMutualGazeDiscovered/>
+           <GetVisitorResponse/>
+           <ListenForSpeech/>
+         </Sequence>)");
+    std::this_thread::sleep_for(milliseconds(20));   // its nodes receiving
+    ++trees;
+  }
+  EXPECT_GT(trees, 50);
+}
+
 //=============================================================================
 // Tour-loop and blackboard nodes (no ROS traffic; fixture knowledge base:
 // tour [1, booth])
@@ -613,12 +939,14 @@ TEST_F(BtRosTest, TourLoopNodesWalkTheExhibitQueueInOrder) {
     R"(<Sequence>
          <RetrieveListOfExhibits exhibit_list="{exhibit_queue}"/>
          <IsListWithExhibit/>
-         <SelectExhibit exhibit_speech="{first_speech}" exhibit_goal_x="{first_x}"
+         <SelectExhibit exhibit_speech="{first_speech}"
+           exhibit_closing_speech="{first_closing}" exhibit_goal_x="{first_x}"
            exhibit_goal_y="{first_y}" exhibit_location_x="{first_target_x}"
            exhibit_location_y="{first_target_y}" exhibit_location_z="{first_target_z}"/>
          <PopExhibitFromList remaining_count="{after_first}"/>
          <IsListWithExhibit/>
-         <SelectExhibit exhibit_goal_x="{second_x}" exhibit_goal_y="{second_y}"
+         <SelectExhibit exhibit_closing_speech="{second_closing}"
+           exhibit_goal_x="{second_x}" exhibit_goal_y="{second_y}"
            exhibit_location_x="{second_target_x}"/>
          <PopExhibitFromList remaining_count="{after_second}"/>
          <Inverter><IsListWithExhibit/></Inverter>
@@ -627,6 +955,8 @@ TEST_F(BtRosTest, TourLoopNodesWalkTheExhibitQueueInOrder) {
   ASSERT_EQ(tickUntilDone(tree), NodeStatus::SUCCESS);
   auto bb = tree.rootBlackboard();
   EXPECT_EQ(bb->get<std::string>("first_speech"), "This is the test start.");
+  EXPECT_EQ(bb->get<std::string>("first_closing"), "That was the test start.");
+  EXPECT_EQ(bb->get<std::string>("second_closing"), "");
   EXPECT_DOUBLE_EQ(bb->get<double>("first_x"), 4.0);
   EXPECT_DOUBLE_EQ(bb->get<double>("first_y"), 0.5);
   EXPECT_DOUBLE_EQ(bb->get<double>("first_target_x"), 1.0);

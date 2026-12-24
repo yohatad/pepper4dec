@@ -19,6 +19,7 @@ find_package(rclcpp_lifecycle REQUIRED)
 find_package(std_msgs REQUIRED)
 find_package(std_srvs REQUIRED)
 find_package(geometry_msgs REQUIRED)
+find_package(nav_msgs REQUIRED)
 find_package(sensor_msgs REQUIRED)
 find_package(dec_interfaces REQUIRED)
 find_package(naoqi_bridge_msgs REQUIRED)
@@ -40,6 +41,7 @@ ament_target_dependencies(animate_behavior
   std_msgs
   std_srvs
   geometry_msgs
+  nav_msgs
   sensor_msgs
   dec_interfaces
   naoqi_bridge_msgs
@@ -79,6 +81,9 @@ if(BUILD_TESTING)
     src/animate_behavior_motion.cpp
   )
   target_include_directories(test_animate_behavior_motion PRIVATE include)
+
+  ament_add_gtest(test_animate_behavior_turn test/test_animate_behavior_turn.cpp)
+  target_include_directories(test_animate_behavior_turn PRIVATE include)
 endif()
 
 ament_package()

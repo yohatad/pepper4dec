@@ -1,0 +1,425 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>BT Live Viewer</title>
+<style>
+  :root {
+    --bg: #1b1d22; --grid: #2a2d34; --panel: #23262d; --panel-2: #2b2f37;
+    --text: #e6e8eb; --muted: #9aa1ab; --border: #3a3f48;
+    --node: #2c3038; --node-text: #e6e8eb;
+    --k-control: #5b6472; --k-decorator: #7c4dbe; --k-action: #2563c9;
+    --k-condition: #0f8a7e; --k-subtree: #a8641a; --k-undefined: #555;
+    --s-idle: #4b5260; --s-running: #f5a524; --s-success: #2fb35a;
+    --s-failure: #e5484d; --s-skipped: #6b7280;
+  }
+  * { box-sizing: border-box; }
+  html, body { margin: 0; height: 100%; background: var(--bg); color: var(--text);
+    font: 13px/1.35 system-ui, -apple-system, "Segoe UI", Roboto, sans-serif; overflow: hidden; }
+  #app { display: grid; grid-template-rows: auto 1fr; height: 100%; }
+  header { display: flex; align-items: center; gap: 10px; padding: 8px 12px;
+    background: var(--panel); border-bottom: 1px solid var(--border); flex-wrap: wrap; }
+  header h1 { font-size: 14px; margin: 0 6px 0 0; font-weight: 600; }
+  .conn { display: inline-flex; align-items: center; gap: 6px; color: var(--muted); }
+  .dot { width: 9px; height: 9px; border-radius: 50%; background: var(--s-failure); }
+  .dot.on { background: var(--s-success); }
+  button { background: var(--panel-2); color: var(--text); border: 1px solid var(--border);
+    border-radius: 6px; padding: 4px 10px; font: inherit; cursor: pointer; }
+  button:hover { border-color: #5a6170; }
+  button.active { border-color: var(--s-running); color: var(--s-running); }
+  .legend { display: flex; gap: 10px; margin-left: auto; color: var(--muted); flex-wrap: wrap; }
+  .legend span { display: inline-flex; align-items: center; gap: 5px; }
+  .sw { width: 12px; height: 12px; border-radius: 3px; border: 2px solid; background: transparent; }
+  main { display: grid; grid-template-columns: 1fr 340px; min-height: 0; }
+  #canvas { position: relative; min-width: 0; min-height: 0; cursor: grab;
+    background-color: var(--bg);
+    background-image: radial-gradient(var(--grid) 1px, transparent 1px);
+    background-size: 22px 22px; }
+  #canvas.drag { cursor: grabbing; }
+  svg { width: 100%; height: 100%; display: block; }
+  aside { background: var(--panel); border-left: 1px solid var(--border); display: flex;
+    flex-direction: column; min-height: 0; }
+  aside section { padding: 10px 12px; border-bottom: 1px solid var(--border); }
+  aside h2 { font-size: 11px; text-transform: uppercase; letter-spacing: .06em; color: var(--muted);
+    margin: 0 0 6px; font-weight: 600; }
+  #now { font-size: 13px; }
+  #now .leaf { font-weight: 600; color: var(--s-running); }
+  #path { color: var(--muted); font-size: 12px; margin-top: 4px; word-break: break-word; }
+  #details { font-size: 12px; }
+  #details table { border-collapse: collapse; width: 100%; }
+  #details td { padding: 2px 4px; vertical-align: top; border-top: 1px solid var(--border); word-break: break-word; }
+  #details td:first-child { color: var(--muted); white-space: nowrap; }
+  #logsec { flex: 1; min-height: 0; display: flex; flex-direction: column; border-bottom: none; }
+  #log { overflow: auto; font: 12px/1.4 ui-monospace, SFMono-Regular, Menlo, monospace; flex: 1; }
+  #log div { padding: 1px 0; white-space: nowrap; }
+  #log .t { color: var(--muted); }
+  .st-RUNNING { color: var(--s-running); } .st-SUCCESS { color: var(--s-success); }
+  .st-FAILURE { color: var(--s-failure); } .st-IDLE, .st-SKIPPED { color: var(--muted); }
+  .empty { color: var(--muted); padding: 40px; text-align: center; position: absolute; inset: 0;
+    display: flex; align-items: center; justify-content: center; }
+  /* nodes */
+  .nbox { fill: var(--node); stroke-width: 2.5; }
+  .nhead { }
+  .ntitle { fill: #fff; font-weight: 600; font-size: 12.5px; }
+  .nsub { fill: #e8eaee; opacity: .85; font-size: 11px; }
+  .nport { fill: var(--muted); font-size: 11px; font-family: ui-monospace, SFMono-Regular, Menlo, monospace; }
+  .nport tspan.v { fill: var(--node-text); }
+  .node { cursor: pointer; }
+  .node.RUNNING .nbox { filter: drop-shadow(0 0 6px rgba(245,165,36,.75)); }
+  .edge { fill: none; stroke: var(--s-idle); stroke-width: 2; }
+  .badge { fill: #00000055; }
+  .badgetext { fill: #fff; font-size: 11px; }
+  .sel .nbox { stroke-dasharray: 5 3; }
+  @media (max-width: 800px) {
+    main { grid-template-columns: 1fr; grid-template-rows: 1fr 40%; }
+    aside { border-left: none; border-top: 1px solid var(--border); }
+    .legend { display: none; }
+  }
+</style>
+</head>
+<body>
+<div id="app">
+  <header>
+    <h1>BT Live Viewer</h1>
+    <span class="conn"><span id="conndot" class="dot"></span><span id="conntext">connecting…</span></span>
+    <span id="scenario" style="color:var(--muted)"></span>
+    <button id="fit" title="Fit the whole tree in view">Fit</button>
+    <button id="follow" class="active" title="Open the running branch and keep it in view">Follow</button>
+    <button id="expand" title="Open every subtree">Expand all</button>
+    <button id="collapse" title="Close every subtree">Collapse subtrees</button>
+    <div class="legend">
+      <span><i class="sw" style="border-color:var(--s-running)"></i>Running</span>
+      <span><i class="sw" style="border-color:var(--s-success)"></i>Success</span>
+      <span><i class="sw" style="border-color:var(--s-failure)"></i>Failure</span>
+      <span><i class="sw" style="border-color:var(--s-idle)"></i>Idle</span>
+      <span title="Finished earlier; BT.CPP has reset it to idle"><i class="sw" style="border-color:var(--s-success);opacity:.45"></i>Last result</span>
+    </div>
+  </header>
+  <main>
+    <div id="canvas">
+      <svg id="svg"><g id="world"><g id="edges"></g><g id="nodes"></g></g></svg>
+      <div id="empty" class="empty">Waiting for behavior_controller to publish its tree…<br>
+        (tree_monitor_enabled must be true; the tree is sent when the node is configured)</div>
+    </div>
+    <aside>
+      <section>
+        <h2>Now running</h2>
+        <div id="now">—</div>
+        <div id="path"></div>
+      </section>
+      <section>
+        <h2>Selected node</h2>
+        <div id="details" style="color:var(--muted)">Click a node to see its ports.</div>
+      </section>
+      <section id="logsec">
+        <h2>Transitions <label style="float:right;text-transform:none;letter-spacing:0;font-weight:400">
+          <input type="checkbox" id="showidle"> show IDLE</label></h2>
+        <div id="log"></div>
+      </section>
+    </aside>
+  </main>
+</div>
+<script>
+(() => {
+  const NS = 'http://www.w3.org/2000/svg';
+  const W = 210, HEAD = 34, LINE = 15, PAD = 8, MAXPORTS = 4, GAPX = 26, GAPY = 52;
+  const KIND_COLOR = { Control: '--k-control', Decorator: '--k-decorator', Action: '--k-action',
+    Condition: '--k-condition', SubTree: '--k-subtree', Undefined: '--k-undefined' };
+  const STATUS_COLOR = { IDLE: '--s-idle', RUNNING: '--s-running', SUCCESS: '--s-success',
+    FAILURE: '--s-failure', SKIPPED: '--s-skipped' };
+  const css = v => getComputedStyle(document.documentElement).getPropertyValue(v).trim();
+
+  // last: each node's last SUCCESS/FAILURE, shown faded once BT.CPP resets it to IDLE (as Groot2 does)
+  let root = null, byUid = new Map(), parent = new Map(), status = new Map(), last = new Map();
+  let collapsed = new Set(), selected = null, follow = true;
+  let view = { x: 40, y: 30, k: 1 };
+  const world = document.getElementById('world');
+  const svg = document.getElementById('svg');
+  const canvas = document.getElementById('canvas');
+
+  // ── tree bookkeeping ──────────────────────────────────────────────────────
+  function index(node, par) {
+    byUid.set(node.uid, node);
+    if (par) parent.set(node.uid, par.uid);
+    node.children.forEach(c => index(c, node));
+  }
+  function count(node) { return node.children.reduce((n, c) => n + 1 + count(c), 0); }
+  function title(n) {
+    if (n.kind === 'SubTree') return n.name || n.type;
+    return n.type;
+  }
+  function subtitle(n) {
+    return (n.name && n.name !== n.type && n.kind !== 'SubTree') ? n.name : '';
+  }
+  function shownPorts(n) {
+    return n.kind === 'SubTree' ? [] : n.ports.filter(p => p.name !== '_autoremap');
+  }
+  function height(n) {
+    const ports = shownPorts(n).length;
+    const lines = Math.min(ports, MAXPORTS) + (ports > MAXPORTS ? 1 : 0);
+    return HEAD + (subtitle(n) ? 13 : 0) + (lines ? lines * LINE + PAD : 0);
+  }
+
+  // ── layout: children side by side, parent centred above ───────────────────
+  function layout(n, x, y) {
+    n._y = y; n._h = height(n);
+    const kids = collapsed.has(n.uid) ? [] : n.children;
+    if (!kids.length) { n._x = x; n._w = W; return W; }
+    const rowY = y + rowHeight(n) + GAPY;
+    let cx = x, total = 0;
+    kids.forEach((c, i) => { const w = layout(c, cx, rowY); cx += w + GAPX; total += w + (i ? GAPX : 0); });
+    n._w = Math.max(total, W);
+    n._x = x + (total - W) / 2;
+    return n._w;
+  }
+  function rowHeight(n) {   // tallest sibling row, so edges start below the box
+    return n._h;
+  }
+
+  // ── drawing ───────────────────────────────────────────────────────────────
+  function el(tag, attrs, parentEl) {
+    const e = document.createElementNS(NS, tag);
+    for (const k in attrs) e.setAttribute(k, attrs[k]);
+    if (parentEl) parentEl.appendChild(e);
+    return e;
+  }
+  function clip(s, n) { return s.length > n ? s.slice(0, n - 1) + '…' : s; }
+
+  function draw() {
+    const edges = document.getElementById('edges'), nodes = document.getElementById('nodes');
+    edges.textContent = ''; nodes.textContent = '';
+    if (!root) return;
+    layout(root, 0, 0);
+    (function walk(n) {
+      const kids = collapsed.has(n.uid) ? [] : n.children;
+      kids.forEach(c => {
+        const x1 = n._x + W / 2, y1 = n._y + n._h, x2 = c._x + W / 2, y2 = c._y;
+        const my = (y1 + y2) / 2;
+        el('path', { d: `M${x1},${y1} C${x1},${my} ${x2},${my} ${x2},${y2}`, class: 'edge', 'data-uid': c.uid }, edges);
+        walk(c);
+      });
+      drawNode(n, nodes);
+    })(root);
+    restyle();
+  }
+
+  function drawNode(n, layer) {
+    const g = el('g', { class: 'node', transform: `translate(${n._x},${n._y})`, 'data-uid': n.uid }, layer);
+    el('rect', { class: 'nbox', width: W, height: n._h, rx: 8 }, g);
+    const head = el('path', { class: 'nhead',
+      d: `M0,8 a8,8 0 0 1 8,-8 h${W - 16} a8,8 0 0 1 8,8 v${HEAD - 8 + (subtitle(n) ? 13 : 0)} h${-W} z`,
+      fill: css(KIND_COLOR[n.kind] || '--k-undefined') }, g);
+    head.style.pointerEvents = 'none';
+    const t = el('text', { class: 'ntitle', x: 10, y: 21 }, g);
+    t.textContent = clip(title(n), 26);
+    if (n.kind === 'SubTree') {
+      const hidden = count(n);
+      const label = collapsed.has(n.uid) ? `+${hidden}` : '−';
+      el('rect', { class: 'badge', x: W - 46, y: 8, width: 38, height: 18, rx: 9 }, g);
+      const b = el('text', { class: 'badgetext', x: W - 27, y: 21, 'text-anchor': 'middle' }, g);
+      b.textContent = label;
+    } else {
+      const k = el('text', { class: 'nsub', x: W - 10, y: 21, 'text-anchor': 'end' }, g);
+      k.textContent = n.kind;
+    }
+    let y = HEAD;
+    if (subtitle(n)) {
+      const s = el('text', { class: 'nsub', x: 10, y: y + 6 }, g);
+      s.textContent = clip(subtitle(n), 30); y += 13;
+    }
+    const ports = shownPorts(n);
+    ports.slice(0, MAXPORTS).forEach((p, i) => {
+      const pt = el('text', { class: 'nport', x: 10, y: y + PAD + 8 + i * LINE }, g);
+      const a = document.createElementNS(NS, 'tspan');
+      a.textContent = (p.dir === 'out' ? '◂ ' : '▸ ') + p.name + ': ';
+      const v = document.createElementNS(NS, 'tspan'); v.setAttribute('class', 'v');
+      v.textContent = clip(p.value, Math.max(4, 30 - p.name.length));
+      pt.appendChild(a); pt.appendChild(v);
+    });
+    if (ports.length > MAXPORTS) {
+      const more = el('text', { class: 'nport', x: 10, y: y + PAD + 8 + MAXPORTS * LINE }, g);
+      more.textContent = `… ${ports.length - MAXPORTS} more`;
+    }
+    g.addEventListener('click', ev => {
+      ev.stopPropagation();
+      selected = n.uid;
+      if (n.kind === 'SubTree' && ev.offsetY !== undefined) {
+        const pt = toWorld(ev.clientX, ev.clientY);
+        if (pt.y - n._y < HEAD) {   // header click toggles the subtree
+          collapsed.has(n.uid) ? collapsed.delete(n.uid) : collapsed.add(n.uid);
+          draw();
+        }
+      }
+      showDetails(n); restyle();
+    });
+  }
+
+  function restyle() {
+    document.querySelectorAll('#nodes .node').forEach(g => {
+      const uid = +g.dataset.uid, st = status.get(uid) || 'IDLE';
+      g.setAttribute('class', `node ${st}${uid === selected ? ' sel' : ''}`);
+      const box = g.querySelector('.nbox');
+      const prev = st === 'IDLE' ? last.get(uid) : null;
+      box.setAttribute('stroke', css(STATUS_COLOR[prev || st] || '--s-idle'));
+      box.setAttribute('stroke-opacity', prev ? 0.45 : 1);
+      // a collapsed subtree shows the status of what runs inside it
+      const n = byUid.get(uid);
+      if (n && collapsed.has(uid) && st === 'IDLE' && anyInside(n, 'RUNNING')) {
+        g.querySelector('.nbox').setAttribute('stroke', css('--s-running'));
+      }
+    });
+    document.querySelectorAll('#edges .edge').forEach(e => {
+      const st = status.get(+e.dataset.uid) || 'IDLE';
+      const prev = st === 'IDLE' ? last.get(+e.dataset.uid) : null;
+      e.setAttribute('stroke', css(STATUS_COLOR[prev || st] || '--s-idle'));
+      e.setAttribute('stroke-opacity', prev ? 0.45 : 1);
+      e.setAttribute('stroke-width', st === 'RUNNING' ? 3 : 2);
+    });
+    updateNow();
+  }
+  function anyInside(n, st) { return n.children.some(c => status.get(c.uid) === st || anyInside(c, st)); }
+
+  // ── side panel ────────────────────────────────────────────────────────────
+  function deepestRunning() {
+    let best = null, depth = -1;
+    (function walk(n, d) {
+      if (status.get(n.uid) === 'RUNNING' && d > depth && !n.children.some(c => status.get(c.uid) === 'RUNNING')) {
+        best = n; depth = d;
+      }
+      n.children.forEach(c => walk(c, d + 1));
+    })(root, 0);
+    return best;
+  }
+  function ancestors(uid) {
+    const out = [];
+    for (let p = parent.get(uid); p !== undefined; p = parent.get(p)) out.unshift(byUid.get(p));
+    return out;
+  }
+  function updateNow() {
+    const now = document.getElementById('now'), path = document.getElementById('path');
+    const leaf = root && deepestRunning();
+    if (!leaf) { now.textContent = '—'; path.textContent = ''; return; }
+    now.innerHTML = '';
+    const s = document.createElement('span'); s.className = 'leaf';
+    s.textContent = title(leaf) + (subtitle(leaf) ? ` (${subtitle(leaf)})` : '');
+    now.appendChild(s);
+    const p = shownPorts(leaf).find(p => /say|text|goal_x|gesture|behavior|location|timeout/.test(p.name));
+    if (p) { const d = document.createElement('div'); d.style.color = 'var(--muted)';
+      d.textContent = `${p.name}: ${clip(p.value, 80)}`; now.appendChild(d); }
+    path.textContent = ancestors(leaf.uid).filter(a => a.kind === 'SubTree' || a.name !== a.type)
+      .map(a => a.kind === 'SubTree' ? title(a) : a.name).join(' › ');
+  }
+  function showDetails(n) {
+    const d = document.getElementById('details'); d.style.color = 'var(--text)'; d.innerHTML = '';
+    const tbl = document.createElement('table');
+    const row = (k, v) => { const tr = tbl.insertRow(); tr.insertCell().textContent = k; tr.insertCell().textContent = v; };
+    row('type', n.type); row('name', n.name); row('kind', n.kind); row('status', status.get(n.uid) || 'IDLE');
+    row('uid', n.uid);
+    n.ports.forEach(p => row((p.dir === 'out' ? '◂ ' : '▸ ') + p.name, p.value));
+    d.appendChild(tbl);
+  }
+  function logLine(uid, st, t) {
+    if (st === 'IDLE' && !document.getElementById('showidle').checked) return;
+    const n = byUid.get(uid); if (!n) return;
+    const log = document.getElementById('log'), div = document.createElement('div');
+    const time = new Date(t * 1000).toLocaleTimeString([], { hour12: false }) + '.' +
+      String(Math.floor((t % 1) * 1000)).padStart(3, '0');
+    div.innerHTML = '<span class="t"></span> <span class="st"></span> <span class="n"></span>';
+    div.children[0].textContent = time;
+    div.children[1].textContent = st.padEnd(7); div.children[1].className = 'st-' + st;
+    div.children[2].textContent = title(n) + (subtitle(n) ? ` (${subtitle(n)})` : '');
+    log.prepend(div);
+    while (log.children.length > 300) log.lastChild.remove();
+  }
+
+  // ── pan / zoom / follow ───────────────────────────────────────────────────
+  function apply() { world.setAttribute('transform', `translate(${view.x},${view.y}) scale(${view.k})`); }
+  function toWorld(cx, cy) {
+    const r = svg.getBoundingClientRect();
+    return { x: (cx - r.left - view.x) / view.k, y: (cy - r.top - view.y) / view.k };
+  }
+  function fit() {
+    if (!root) return;
+    const r = svg.getBoundingClientRect();
+    let maxX = 0, maxY = 0;
+    byUid.forEach(n => { if (n._x !== undefined && visible(n)) { maxX = Math.max(maxX, n._x + W); maxY = Math.max(maxY, n._y + n._h); } });
+    view.k = Math.min(1.2, Math.min((r.width - 40) / maxX, (r.height - 40) / maxY));
+    view.x = (r.width - maxX * view.k) / 2; view.y = 20; apply();
+  }
+  function visible(n) { return ancestors(n.uid).every(a => !collapsed.has(a.uid)); }
+  function centerOn(n) {
+    const r = svg.getBoundingClientRect();
+    view.k = Math.max(view.k, 0.6);
+    view.x = r.width / 2 - (n._x + W / 2) * view.k; view.y = r.height / 2 - (n._y + n._h / 2) * view.k; apply();
+  }
+  let drag = null;
+  canvas.addEventListener('mousedown', e => { drag = { x: e.clientX, y: e.clientY, vx: view.x, vy: view.y };
+    canvas.classList.add('drag'); });
+  window.addEventListener('mousemove', e => { if (!drag) return;
+    view.x = drag.vx + e.clientX - drag.x; view.y = drag.vy + e.clientY - drag.y; apply();
+    if (Math.abs(e.clientX - drag.x) + Math.abs(e.clientY - drag.y) > 4) setFollow(false); });
+  window.addEventListener('mouseup', () => { drag = null; canvas.classList.remove('drag'); });
+  canvas.addEventListener('wheel', e => {
+    e.preventDefault();
+    const r = svg.getBoundingClientRect(), mx = e.clientX - r.left, my = e.clientY - r.top;
+    const k = Math.min(3, Math.max(0.1, view.k * Math.exp(-e.deltaY * 0.0015)));
+    view.x = mx - (mx - view.x) * k / view.k; view.y = my - (my - view.y) * k / view.k; view.k = k; apply();
+  }, { passive: false });
+  function setFollow(on) { follow = on; document.getElementById('follow').classList.toggle('active', on); }
+  document.getElementById('fit').onclick = () => { setFollow(false); fit(); };
+  document.getElementById('follow').onclick = () => { setFollow(!follow); doFollow(true); };
+  document.getElementById('expand').onclick = () => { collapsed.clear(); draw(); fit(); };
+  document.getElementById('collapse').onclick = () => {
+    byUid.forEach(n => { if (n.kind === 'SubTree' && n !== root) collapsed.add(n.uid); }); draw(); fit(); };
+  document.getElementById('showidle').onchange = () => {};
+
+  let lastLeaf = null;
+  function doFollow(force) {
+    if (!follow || !root) return;
+    const leaf = deepestRunning(); if (!leaf) return;
+    let changed = false;
+    ancestors(leaf.uid).forEach(a => { if (collapsed.has(a.uid)) { collapsed.delete(a.uid); changed = true; } });
+    if (changed) draw();
+    if (force || changed || leaf !== lastLeaf) centerOn(leaf);
+    lastLeaf = leaf;
+  }
+
+  // ── data ──────────────────────────────────────────────────────────────────
+  function onTree(data) {
+    const msg = JSON.parse(data);
+    root = msg.root; byUid = new Map(); parent = new Map(); status = new Map(); last = new Map(); collapsed = new Set();
+    document.getElementById('empty').style.display = root ? 'none' : 'flex';
+    document.getElementById('scenario').textContent = 'scenario: ' + msg.scenario;
+    if (!root) return;
+    index(root, null);
+    byUid.forEach(n => { if (n.kind === 'SubTree' && n !== root) collapsed.add(n.uid); });
+    collapsed.delete(root.uid);
+    draw(); fit();
+  }
+  function onStatus(data) {
+    if (!root) return;
+    const msg = JSON.parse(data);
+    if (msg.snapshot) for (const k in msg.snapshot) status.set(+k, msg.snapshot[k]);
+    (msg.changes || []).forEach(([uid, st, t]) => {
+      status.set(uid, st); logLine(uid, st, t);
+      if (st === 'SUCCESS' || st === 'FAILURE') last.set(uid, st);
+      else if (st === 'RUNNING') last.delete(uid);
+    });
+    restyle(); doFollow(false);
+    if (selected !== null && byUid.has(selected)) showDetails(byUid.get(selected));
+  }
+  function connect() {
+    const es = new EventSource('/events');
+    const dot = document.getElementById('conndot'), txt = document.getElementById('conntext');
+    es.onopen = () => { dot.classList.add('on'); txt.textContent = 'live'; };
+    es.onerror = () => { dot.classList.remove('on'); txt.textContent = 'reconnecting…'; };
+    es.addEventListener('tree', e => onTree(e.data));
+    es.addEventListener('status', e => onStatus(e.data));
+  }
+  window.addEventListener('resize', () => { if (!follow) return; doFollow(true); });
+  apply(); connect();
+})();
+</script>
+</body>
+</html>

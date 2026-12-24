@@ -55,6 +55,7 @@ using AnimateBehavior = dec_interfaces::action::AnimateBehavior;
 using ConversationManager = dec_interfaces::action::ConversationManager;
 using Gesture = dec_interfaces::action::Gesture;
 using NavigateToPose = nav2_msgs::action::NavigateToPose;
+using Spin = nav2_msgs::action::Spin;
 using SpeechRecognition = dec_interfaces::action::SpeechRecognition;
 using SpeechWithFeedback = naoqi_bridge_msgs::action::SpeechWithFeedback;
 using TTS = dec_interfaces::action::TTS;
@@ -120,6 +121,30 @@ std::string describePoint(double x, double y, double z)
   return text;
 }
 
+/// "spin left" or "spin right", and how far (degrees).
+std::string describeSpin(double radians)
+{
+  char text[96];
+  std::snprintf(
+    text, sizeof(text), "spin %s %.0f", radians > 0 ? "left" : "right",
+    std::abs(radians) * 180.0 / M_PI);
+  return text;
+}
+
+/// The turn the tours make to point at @p info's exhibit from its stop: until
+/// it is 70 degrees to one side (0: none, or nothing to point at).
+double turnToPoint(const LocationInfo & info)
+{
+  const auto & target = info.gestureTarget;
+  const auto & pose = info.robotPose;
+  if (target.x == 0.0 && target.y == 0.0 && target.z == 0.0) {
+    return 0.0;
+  }
+  return turnNeeded(
+    pose.theta * M_PI / 180.0, std::atan2(target.y - pose.y, target.x - pose.x),
+    70.0 * M_PI / 180.0);
+}
+
 /// The iconic gestures gesture_execution can play: the keys of its
 /// data/gesture.yaml (read from the source tree, next to this package).
 std::set<std::string> iconicGestures()
@@ -155,11 +180,13 @@ std::optional<std::string> describeGesture(
   return "gesture " + name;
 }
 
-/// Where the tour trees send the robot before and after the tour:
-/// Navigate goal_x="4.0" goal_y="6.8" goal_theta="1.5708".
+/// Where the tour trees send the robot before and after the tour: the loaded
+/// environment knowledge base's standby_pose ({standby_x/y/theta}), or the
+/// DEC's (4.0, 6.8, 90 deg) when it has none.
 std::string standby()
 {
-  return describeNavigation(4.0, 6.8, 1.5708 * 180.0 / M_PI);
+  const auto pose = KnowledgeManager::instance().getStandbyPose();
+  return describeNavigation(pose.x, pose.y, pose.theta);
 }
 
 /// The phrases the tours read but nothing in them writes: the node provides
@@ -208,7 +235,8 @@ BT::Blackboard::Ptr tourBlackboard(unsigned cooldown_msec = 0)
  * describeGesture()) and aborts any other gesture, as the real one does.
  *
  * Navigation succeeds, except to goals passed to makeUnreachable(), which it
- * aborts.
+ * aborts. Drives and turns (/spin) move the simulated Pepper (setRobotPose());
+ * after makeTurnsFail() every turn stops halfway and aborts.
  *
  * Every goal and request is logged as an event ("navigate ...", "gesture
  * ...", "say ...", "ask ...", "mic on", ...) in the order the robot made it.
@@ -241,6 +269,12 @@ protected:
         response.success = true;
       });
     serveService<SetBool>(
+      "/overt_attention/set_base_turn_enabled",
+      [this](const SetBool::Request & request, SetBool::Response & response) {
+        log(request.data ? "turning on" : "turning off");
+        response.success = true;
+      });
+    serveService<SetBool>(
       "/speech_event/set_enabled",
       [this](const SetBool::Request & request, SetBool::Response & response) {
         *mic_on_ = request.data;
@@ -251,10 +285,20 @@ protected:
         response.success = true;
       });
     serveAction<Gesture>(
-      "/gesture_execution", [this, iconic = iconicGestures()](const Gesture::Goal & goal) {
+      "/gesture_execution",
+      [this, iconic = iconicGestures(), failing = failing_points_](const Gesture::Goal & goal) {
         const auto gesture = describeGesture(goal, iconic);
         Reply<Gesture> reply;
+        bool fails = false;
         if (gesture) {
+          std::lock_guard<std::mutex> lock(failing->mutex);
+          fails = failing->goals.count(*gesture) != 0;
+        }
+        if (fails) {
+          // As gesture_execution refusing a target it judges behind the robot.
+          log("gesture failed: " + *gesture);
+          reply.outcome = Outcome::kAbort;
+        } else if (gesture) {
           log(*gesture);
           reply.result.success = true;
         } else {
@@ -272,7 +316,23 @@ protected:
         std::lock_guard<std::mutex> lock(unreachable->mutex);
         if (unreachable->goals.count(navigation) != 0) {
           reply.outcome = Outcome::kAbort;
+          return reply;
         }
+        const auto & q = goal.pose.pose.orientation;
+        setRobotPose(
+          goal.pose.pose.position.x, goal.pose.pose.position.y, 2.0 * std::atan2(q.z, q.w));
+        reply.delay = milliseconds(60);   // the tree hears the new pose first
+        return reply;
+      });
+    serveAction<Spin>(
+      "/spin", [this, fail = turns_fail_](const Spin::Goal & goal) {
+        log(describeSpin(goal.target_yaw));
+        Reply<Spin> reply;
+        reply.outcome = *fail ? Outcome::kAbort : Outcome::kSucceed;
+        const auto position = robotPosition();
+        setRobotPose(
+          position.x, position.y, robotYaw() + goal.target_yaw * (*fail ? 0.5 : 1.0));
+        reply.delay = milliseconds(60);
         return reply;
       });
     serveAction<SpeechWithFeedback>(
@@ -312,11 +372,18 @@ protected:
         const std::string lower = TextUtils::toLowerCase(goal.prompt);
         Reply<ConversationManager> reply;
         reply.result.success = true;
+        // As conversation_manager answers: an intent, plus "yes"/"no" for
+        // AFFIRMATIVE/NEGATIVE and a chat reply otherwise.
         if (lower.rfind("yes", 0) == 0) {
+          reply.result.intent = "AFFIRMATIVE";
           reply.result.response = "yes";
         } else if (lower.rfind("no", 0) == 0) {
+          reply.result.intent = "NEGATIVE";
           reply.result.response = "no";
+        } else if (lower.rfind("stop", 0) == 0) {
+          reply.result.intent = "STOP";   // with an empty response
         } else {
+          reply.result.intent = "SOCIAL_SMALL_TALK";
           reply.result.response = "Answer to: " + goal.prompt;
         }
         return reply;
@@ -346,6 +413,16 @@ protected:
     std::lock_guard<std::mutex> lock(unreachable_->mutex);
     unreachable_->goals.insert(navigation);
   }
+
+  /// The gesture @p point (as describePoint() writes it) aborts from now on.
+  void makePointingFail(const std::string & point)
+  {
+    std::lock_guard<std::mutex> lock(failing_points_->mutex);
+    failing_points_->goals.insert(point);
+  }
+
+  /// Every turn stops halfway from now on, as when Nav2 finds something in the way.
+  void makeTurnsFail() {*turns_fail_ = true;}
 
   void setVisitorSays(const std::string & says)
   {
@@ -430,6 +507,8 @@ private:
   std::shared_ptr<std::atomic<int>> turns_taken_ = std::make_shared<std::atomic<int>>(0);
   std::shared_ptr<Visitor> visitor_ = std::make_shared<Visitor>();
   std::shared_ptr<Unreachable> unreachable_ = std::make_shared<Unreachable>();
+  std::shared_ptr<Unreachable> failing_points_ = std::make_shared<Unreachable>();
+  std::shared_ptr<std::atomic<bool>> turns_fail_ = std::make_shared<std::atomic<bool>>(false);
   Events events_;
   mutable std::mutex events_mutex_;
 };
@@ -554,11 +633,13 @@ TEST_P(TourTest, VisitorWhoAcceptsIsShownEveryExhibitInOrder) {
   // Drive to the start, to every exhibit in tour order, then to standby;
   // welcome, point at each exhibit that has a target (not the start and end
   // stops, whose target is 0, 0, 0), wave goodbye; at each exhibit say
-  // "follow me" and then its description, if it has one. The last stop says
-  // goodbye, so the tour adds none of its own.
+  // "follow me" and then its description, if it has one, and its closing
+  // message. Where the exhibit is out of the arm's reach, turn to it and back.
+  // The last stop says goodbye, so the tour adds none of its own.
   Events navigation{standby()};
   Events gestures{"gesture welcome"};
   Events speech{say("welcome_speech"), tourQuestion()};
+  Events spins;
   auto & knowledge = KnowledgeManager::instance();
   for (const auto & id : knowledge.getTourSpecification().locationIds) {
     const LocationInfo info = knowledge.getLocationInfo(id);
@@ -572,6 +653,13 @@ TEST_P(TourTest, VisitorWhoAcceptsIsShownEveryExhibitInOrder) {
     if (!info.gestureMessage.empty()) {
       speech.push_back("say " + info.gestureMessage);
     }
+    if (!info.closingMessage.empty()) {
+      speech.push_back("say " + info.closingMessage);
+    }
+    if (const double turn = turnToPoint(info); turn != 0.0) {
+      spins.push_back(describeSpin(turn));
+      spins.push_back(describeSpin(-turn));
+    }
   }
   navigation.push_back(standby());
   gestures.push_back("gesture wave");
@@ -579,6 +667,7 @@ TEST_P(TourTest, VisitorWhoAcceptsIsShownEveryExhibitInOrder) {
   EXPECT_EQ(events("navigate"), navigation);
   EXPECT_EQ(events("gesture"), gestures);
   EXPECT_EQ(events("say"), speech);
+  EXPECT_EQ(events("spin"), spins);
   EXPECT_TRUE(recorder.reached("CompletedTour", NodeStatus::SUCCESS));
 }
 
@@ -606,12 +695,154 @@ INSTANTIATE_TEST_SUITE_P(
   ::testing::Values(
     Tour{"lab_tour.xml", "labEnvironmentKnowledgeBase.yaml"},
     Tour{"dec_Tour.xml", "decEnvironmentKnowledgeBase.yaml"},
-    Tour{"dec_Tour.xml", "decEnvironmentKnowledgeBase_short.yaml"}),
+    Tour{"dec_Tour.xml", "decEnvironmentKnowledgeBase_short.yaml"},
+    // The wheel-odometry test tour, with its own standby_pose.
+    Tour{"dec_Tour.xml", "testAreaKnowledgeBase.yaml"}),
   [](const ::testing::TestParamInfo<Tour> & info) {
     const auto & tour = info.param;
     const std::string xml = tour.xml.substr(0, tour.xml.find('.'));
     return xml + "_" + tour.environment_kb.substr(0, tour.environment_kb.find('.'));
   });
+
+// Overt attention faces the visitor while Pepper speaks and is off while it
+// moves: every drive, every turn to an exhibit and back, and each pointing
+// gesture (which turns the head itself).
+// Turning the body to the visitor is off there too: a turn would fight the
+// drive, or leave the exhibit behind Pepper.
+// Replays the event log, tracking the last attention switch before each event.
+class AttentionTest : public ScenarioTest, public ::testing::WithParamInterface<Tour>
+{
+};
+
+TEST_P(AttentionTest, OffWhileMovingOnWhileSpeaking) {
+  ASSERT_NO_FATAL_FAILURE(loadKnowledgeBase(GetParam().environment_kb));
+  startWorld("yes please");
+  auto tree = treeFromFile(dataPath(GetParam().xml), tourBlackboard());
+  ASSERT_EQ(tickUntilDone(tree, milliseconds(120000)), NodeStatus::SUCCESS) << eventLog();
+
+  // An exhibit's description starts together with its pointing gesture, so
+  // it may begin during the glance at the exhibit; attention must be back on
+  // once Pepper faces the visitor again, for the closing message at the latest.
+  std::set<std::string> descriptions;
+  auto & knowledge = KnowledgeManager::instance();
+  for (const auto & id : knowledge.getTourSpecification().locationIds) {
+    descriptions.insert("say " + knowledge.getLocationInfo(id).gestureMessage);
+  }
+
+  std::string attention = "unknown";
+  std::string turning = "unknown";
+  size_t turned_on = 0;
+  bool pointing = false;   // a pointing gesture whose attention is not back on yet
+  size_t drives = 0, points = 0, lines = 0;
+  for (const auto & event : events()) {
+    if (event == "attention on" || event == "attention off") {
+      attention = event;
+      if (event == "attention on") {
+        pointing = false;
+      }
+    } else if (event == "turning on" || event == "turning off") {
+      turning = event;
+      turned_on += event == "turning on";
+    } else if (event.rfind("navigate", 0) == 0) {
+      ++drives;
+      EXPECT_EQ(turning, "turning off") << "drove with turning on: " << event;
+      EXPECT_EQ(attention, "attention off") << "drove with attention on: " << event;
+      EXPECT_FALSE(pointing) << "attention not restored after pointing, before: " << event;
+    } else if (event.rfind("spin", 0) == 0) {
+      EXPECT_EQ(turning, "turning off") << "turned with turning on: " << event;
+      EXPECT_EQ(attention, "attention off") << "turned with attention on: " << event;
+    } else if (event.rfind("gesture point", 0) == 0) {
+      ++points;
+      pointing = true;
+      EXPECT_EQ(turning, "turning off") << "pointed with turning on: " << event;
+      EXPECT_EQ(attention, "attention off") << "pointed with attention on: " << event;
+    } else if (event.rfind("say ", 0) == 0) {
+      ++lines;
+      if (!descriptions.count(event)) {
+        EXPECT_EQ(attention, "attention on") << "spoke with attention off: " << event;
+      }
+    }
+  }
+  EXPECT_GT(drives, 0u);
+  EXPECT_GT(points, 0u);
+  EXPECT_GT(turned_on, points) << "for the greeting, and at every exhibit";
+  EXPECT_GT(lines, 0u);
+  EXPECT_FALSE(pointing) << "attention not restored after the last pointing gesture";
+  EXPECT_EQ(attention, "attention on") << "the tour must end facing the next visitor";
+}
+
+INSTANTIATE_TEST_SUITE_P(
+  ShippedTours, AttentionTest,
+  ::testing::Values(
+    Tour{"lab_tour.xml", "labEnvironmentKnowledgeBase.yaml"},
+    Tour{"dec_Tour.xml", "decEnvironmentKnowledgeBase_short.yaml"},
+    Tour{"dec_Tour.xml", "testAreaKnowledgeBase.yaml"}),
+  [](const ::testing::TestParamInfo<Tour> & info) {
+    const auto & tour = info.param;
+    return tour.xml.substr(0, tour.xml.find('.')) + "_" +
+    tour.environment_kb.substr(0, tour.environment_kb.find('.'));
+  });
+
+// idle_animation: false (the wheel-odometry test tour) skips every
+// AnimateBehavior and StopAnimateBehavior, and the Parallels they sit in still
+// wait for their other child: the tour runs to the end, unchanged otherwise.
+TEST_F(ScenarioTest, TourWithoutIdleAnimationSendsNoAnimation) {
+  ASSERT_NO_FATAL_FAILURE(loadKnowledgeBase("testAreaKnowledgeBase.yaml"));
+  ASSERT_FALSE(KnowledgeManager::instance().isIdleAnimationEnabled());
+  startWorld("yes please");
+  auto tree = treeFromFile(dataPath("dec_Tour.xml"), tourBlackboard());
+  StatusRecorder recorder(tree);
+
+  ASSERT_EQ(tickUntilDone(tree, milliseconds(120000)), NodeStatus::SUCCESS)
+    << "Leaf nodes that failed:\n" << recorder.failedLeaves()
+    << "What the robot did:\n" << eventLog();
+  EXPECT_TRUE(events("animate").empty()) << eventLog();
+  EXPECT_TRUE(recorder.reached("CompletedTour", NodeStatus::SUCCESS));
+  // Every stop still visited, plus the standby pose before and after.
+  EXPECT_EQ(
+    events("navigate").size(),
+    KnowledgeManager::instance().getTourSpecification().locationIds.size() + 2);
+}
+
+TEST_F(ScenarioTest, TourWithIdleAnimationAnimates) {
+  ASSERT_NO_FATAL_FAILURE(loadKnowledgeBase("decEnvironmentKnowledgeBase_short.yaml"));
+  ASSERT_TRUE(KnowledgeManager::instance().isIdleAnimationEnabled());
+  startWorld("yes please");
+  auto tree = treeFromFile(dataPath("dec_Tour.xml"), tourBlackboard());
+  ASSERT_EQ(tickUntilDone(tree, milliseconds(120000)), NodeStatus::SUCCESS) << eventLog();
+  EXPECT_FALSE(events("animate").empty());
+}
+
+// The idle animation (which also turns the base) is only for waiting: for a
+// visitor, and in the cooldown after the goodbye. It is stopped before Pepper
+// first speaks and not started again until Pepper has said its last word, so
+// the TTS node's co-speech gestures move Pepper while it talks.
+TEST_P(TourTest, NoIdleAnimationWhilePepperTalks) {
+  const Tour & tour = GetParam();
+  ASSERT_NO_FATAL_FAILURE(loadKnowledgeBase(tour.environment_kb));
+  if (!KnowledgeManager::instance().isIdleAnimationEnabled()) {
+    GTEST_SKIP() << tour.environment_kb << " has no idle animation";
+  }
+  startWorld("yes please");
+  auto tree = treeFromFile(dataPath(tour.xml), tourBlackboard());
+  ASSERT_EQ(tickUntilDone(tree, milliseconds(120000)), NodeStatus::SUCCESS) << eventLog();
+
+  const Events all = events();
+  const auto is_say = [](const std::string & e) {return e.rfind("say", 0) == 0;};
+  const auto first_say = std::find_if(all.begin(), all.end(), is_say);
+  const auto last_say = std::find_if(all.rbegin(), all.rend(), is_say).base();
+  ASSERT_NE(first_say, all.end()) << eventLog();
+
+  // Waiting for the visitor: animated, then stopped before the first word.
+  const auto animate_before = std::find(
+    std::make_reverse_iterator(first_say), all.rend(), "animate").base();
+  ASSERT_NE(animate_before, all.begin()) << "no animation while waiting\n" << eventLog();
+  EXPECT_NE(std::find(animate_before, first_say, "stop animation"), first_say)
+    << "animation not stopped before Pepper spoke\n" << eventLog();
+  // From the first word to the last: no animation.
+  EXPECT_EQ(std::find(first_say, last_say, "animate"), last_say)
+    << "animation started while Pepper talks\n" << eventLog();
+}
 
 // The node re-ticks the tree once a tour ends, so the next visitor gets a new
 // tour on the same blackboard. A visitor who declined must not leave the next
@@ -667,7 +898,7 @@ TEST_F(ScenarioTest, VisitorWhoStaysSilentLeavesTheMicOff) {
 // unclear answer declines.
 TEST_F(ScenarioTest, UnclearAnswerIsAskedOnceMoreThenDeclines) {
   ASSERT_NO_FATAL_FAILURE(loadKnowledgeBase("labEnvironmentKnowledgeBase.yaml"));
-  startWorld("maybe later");
+  startWorld("hmm, perhaps");
   auto tree = treeFromFile(dataPath("lab_tour.xml"), tourBlackboard());
   StatusRecorder recorder(tree);
 
@@ -703,6 +934,94 @@ TEST_F(ScenarioTest, UnclearAnswerThenYesStartsTheTour) {
 
 // An exhibit Pepper cannot reach is skipped with an apology; the tour goes on
 // to the next one and ends as a completed tour, not as a declined one.
+// At stop 2 of a test tour on Pepper, gesture_execution refused to point
+// (target judged behind the robot), and the tour apologised that it could
+// not get to an exhibit it was standing at. A failed pointing gesture must
+// not fail the stop: the exhibit is described without pointing, there is no
+// apology, and attention is back on.
+TEST_F(ScenarioTest, FailedPointingStillDescribesTheExhibitWithoutApology) {
+  ASSERT_NO_FATAL_FAILURE(loadKnowledgeBase("testAreaKnowledgeBase.yaml"));
+  auto & knowledge = KnowledgeManager::instance();
+  const auto & stops = knowledge.getTourSpecification().locationIds;
+  ASSERT_GE(stops.size(), 2u);
+  const LocationInfo stop = knowledge.getLocationInfo(stops[1]);
+  const std::string point =
+    describePoint(stop.gestureTarget.x, stop.gestureTarget.y, stop.gestureTarget.z);
+  startWorld("yes please");
+  makePointingFail(point);
+  auto tree = treeFromFile(dataPath("dec_Tour.xml"), tourBlackboard());
+  StatusRecorder recorder(tree);
+
+  ASSERT_EQ(tickUntilDone(tree, milliseconds(120000)), NodeStatus::SUCCESS)
+    << "Leaf nodes that failed:\n" << recorder.failedLeaves()
+    << "What the robot did:\n" << eventLog();
+
+  EXPECT_EQ(events("gesture failed: " + point).size(), 1u) << eventLog();
+  const Events speech = events("say");
+  EXPECT_EQ(std::count(speech.begin(), speech.end(), "say " + stop.gestureMessage), 1)
+    << "the exhibit is still described\n" << eventLog();
+  EXPECT_EQ(
+    std::count(speech.begin(), speech.end(), say("exhibit_unreachable_speech")), 0)
+    << "no apology for an exhibit Pepper reached\n" << eventLog();
+  // Every stop is still visited, and the tour completes.
+  EXPECT_EQ(events("navigate").size(), stops.size() + 2) << eventLog();
+  EXPECT_TRUE(recorder.reached("CompletedTour", NodeStatus::SUCCESS));
+  // Attention comes back on after the failed gesture.
+  const Events all = events();
+  const auto failed = std::find(all.begin(), all.end(), "gesture failed: " + point);
+  ASSERT_NE(failed, all.end());
+  EXPECT_NE(std::find(failed, all.end(), "attention on"), all.end()) << eventLog();
+}
+
+// An exhibit behind Pepper: turn to it, point while describing it, turn back
+// to the visitors, and only then the closing message.
+TEST_F(ScenarioTest, ExhibitBehindPepperIsPointedAtAndClosedFacingTheVisitors) {
+  ASSERT_NO_FATAL_FAILURE(loadKnowledgeBase("labEnvironmentKnowledgeBase.yaml"));
+  const LocationInfo stop = KnowledgeManager::instance().getLocationInfo("3");
+  const double turn = turnToPoint(stop);
+  // Pepper turns until the exhibit is 70 degrees to its side.
+  ASSERT_GT(std::abs(turn), 20.0 * M_PI / 180.0) << "the Lynxmotion is behind Pepper";
+  ASSERT_FALSE(stop.closingMessage.empty());
+  startWorld("yes please");
+  auto tree = treeFromFile(dataPath("lab_tour.xml"), tourBlackboard());
+  ASSERT_EQ(tickUntilDone(tree, milliseconds(120000)), NodeStatus::SUCCESS) << eventLog();
+
+  const Events all = events();
+  const auto at = [&all](const std::string & event) {
+      return std::find(all.begin(), all.end(), event) - all.begin();
+    };
+  const auto there = at(describeSpin(turn));
+  const auto point =
+    at(describePoint(stop.gestureTarget.x, stop.gestureTarget.y, stop.gestureTarget.z));
+  const auto description = at("say " + stop.gestureMessage);
+  const auto back = at(describeSpin(-turn));
+  const auto closing = at("say " + stop.closingMessage);
+  ASSERT_LT(closing, static_cast<std::ptrdiff_t>(all.size())) << eventLog();
+  EXPECT_LT(there, point) << eventLog();
+  EXPECT_LT(there, description) << eventLog();
+  EXPECT_LT(point, back) << eventLog();
+  EXPECT_LT(back, closing) << eventLog();
+}
+
+// Nav2 stops a turn when something is in the way. The stop still succeeds, and
+// the turn back undoes only what was turned.
+TEST_F(ScenarioTest, FailedTurnsDoNotFailTheStop) {
+  ASSERT_NO_FATAL_FAILURE(loadKnowledgeBase("labEnvironmentKnowledgeBase.yaml"));
+  auto & knowledge = KnowledgeManager::instance();
+  const double turn = turnToPoint(knowledge.getLocationInfo("3"));
+  startWorld("yes please");
+  makeTurnsFail();
+  auto tree = treeFromFile(dataPath("lab_tour.xml"), tourBlackboard());
+  StatusRecorder recorder(tree);
+  ASSERT_EQ(tickUntilDone(tree, milliseconds(120000)), NodeStatus::SUCCESS) << eventLog();
+
+  const Events speech = events("say");
+  EXPECT_EQ(
+    std::count(speech.begin(), speech.end(), say("exhibit_unreachable_speech")), 0) << eventLog();
+  EXPECT_EQ(events(describeSpin(-turn / 2.0)).size(), 1u) << eventLog();
+  EXPECT_TRUE(recorder.reached("CompletedTour", NodeStatus::SUCCESS));
+}
+
 TEST_F(ScenarioTest, UnreachableExhibitIsSkippedWithAnApology) {
   ASSERT_NO_FATAL_FAILURE(loadKnowledgeBase("labEnvironmentKnowledgeBase.yaml"));
   auto & knowledge = KnowledgeManager::instance();
@@ -797,6 +1116,95 @@ TEST_F(ScenarioTest, AsrPipelinePromptsWhenNothingWasHeard) {
     << eventLog();
 }
 
+// After "Any questions?" a yes or a no is routed on, not spoken: the
+// response is then the bare "yes"/"no" meant for the tree.
+TEST_F(ScenarioTest, AsrPipelineAsksForTheQuestionAfterAYes) {
+  startWorld("yes", 1);
+  auto tree = treeFromFile(dataPath("asr_cm_tts_pipeline.xml"));
+
+  runUntil(tree, [this]() {return events("recognize").size() >= 2;});
+  EXPECT_EQ(
+    firstEvents(4),
+    (Events{"recognize", "ask yes", "say Sure, what would you like to know?", "recognize"}))
+    << eventLog();
+}
+
+TEST_F(ScenarioTest, AsrPipelineDoesNotSayNoAfterANo) {
+  startWorld("no thanks", 1);
+  auto tree = treeFromFile(dataPath("asr_cm_tts_pipeline.xml"));
+
+  runUntil(tree, [this]() {return events("recognize").size() >= 2;});
+  EXPECT_EQ(
+    firstEvents(4),
+    (Events{"recognize", "ask no thanks", "say Okay. If you think of a question, just ask.",
+      "recognize"})) << eventLog();
+}
+
+TEST_F(ScenarioTest, AsrPipelineSaysGoodbyeOnStop) {
+  startWorld("stop talking", 1);
+  auto tree = treeFromFile(dataPath("asr_cm_tts_pipeline.xml"));
+
+  runUntil(tree, [this]() {return events("recognize").size() >= 2;});
+  EXPECT_EQ(
+    firstEvents(4),
+    (Events{"recognize", "ask stop talking", "say Okay, goodbye!", "recognize"})) << eventLog();
+}
+
+// asr_cm_text_to_speech_pipeline.xml: the same pipeline, spoken by the
+// text_to_speech node (the world logs a /text_to_speech goal as "say ...").
+TEST_F(ScenarioTest, TextToSpeechPipelineSpeaksTheAnswerThroughTextToSpeech) {
+  startWorld("what is this robot", 2);
+  auto tree = treeFromFile(dataPath("asr_cm_text_to_speech_pipeline.xml"));
+
+  runUntil(tree, [this]() {return events("recognize").size() >= 3;});
+  EXPECT_EQ(
+    firstEvents(7),
+    (Events{"recognize", "ask what is this robot", "say Answer to: what is this robot",
+      "recognize", "ask what is this robot", "say Answer to: what is this robot",
+      "recognize"})) << eventLog();
+}
+
+TEST_F(ScenarioTest, TextToSpeechPipelinePromptsWhenNothingWasHeard) {
+  startWorld("", 1);
+  auto tree = treeFromFile(dataPath("asr_cm_text_to_speech_pipeline.xml"));
+
+  runUntil(tree, [this]() {return events("recognize").size() >= 2;});
+  EXPECT_EQ(firstEvents(3), (Events{"recognize", "say Any questions?", "recognize"}))
+    << eventLog();
+}
+
+TEST_F(ScenarioTest, TextToSpeechPipelineRoutesYes) {
+  startWorld("yes", 1);
+  auto tree = treeFromFile(dataPath("asr_cm_text_to_speech_pipeline.xml"));
+
+  runUntil(tree, [this]() {return events("recognize").size() >= 2;});
+  EXPECT_EQ(
+    firstEvents(4),
+    (Events{"recognize", "ask yes", "say Sure, what would you like to know?",
+      "recognize"})) << eventLog();
+}
+
+TEST_F(ScenarioTest, TextToSpeechPipelineRoutesNo) {
+  startWorld("no thanks", 1);
+  auto tree = treeFromFile(dataPath("asr_cm_text_to_speech_pipeline.xml"));
+
+  runUntil(tree, [this]() {return events("recognize").size() >= 2;});
+  EXPECT_EQ(
+    firstEvents(4),
+    (Events{"recognize", "ask no thanks", "say Okay. If you think of a question, just ask.",
+      "recognize"})) << eventLog();
+}
+
+TEST_F(ScenarioTest, TextToSpeechPipelineRoutesStop) {
+  startWorld("stop talking", 1);
+  auto tree = treeFromFile(dataPath("asr_cm_text_to_speech_pipeline.xml"));
+
+  runUntil(tree, [this]() {return events("recognize").size() >= 2;});
+  EXPECT_EQ(
+    firstEvents(4),
+    (Events{"recognize", "ask stop talking", "say Okay, goodbye!", "recognize"})) << eventLog();
+}
+
 TEST_F(ScenarioTest, ListenPipelineMutesTheMicWhileTheRobotSpeaks) {
   startWorld("tell me about the lab", 2);
   auto tree = treeFromFile(dataPath("listen_cm_tts_pipeline.xml"));
@@ -825,6 +1233,15 @@ TEST_F(ScenarioTest, DeicticTestDrivesToAndPointsAtEveryExhibit) {
     const LocationInfo info = knowledge.getLocationInfo(id);
     expected.push_back(
       describeNavigation(info.robotPose.x, info.robotPose.y, info.robotPose.theta));
+    // Here the start and end stops are pointed from too, at their (0, 0, 0).
+    const auto & pose = info.robotPose;
+    const double turn = turnNeeded(
+      pose.theta * M_PI / 180.0,
+      std::atan2(info.gestureTarget.y - pose.y, info.gestureTarget.x - pose.x),
+      70.0 * M_PI / 180.0);
+    if (turn != 0.0) {
+      expected.push_back(describeSpin(turn));
+    }
     expected.push_back(
       describePoint(info.gestureTarget.x, info.gestureTarget.y, info.gestureTarget.z));
   }
@@ -840,7 +1257,8 @@ TEST_F(ScenarioTest, GestureNavTestRunsItsFixedSequence) {
     << "Leaf nodes that failed:\n" << recorder.failedLeaves();
   EXPECT_EQ(
     events(),
-    (Events{"gesture welcome", "say I will now navigate to the exhibit.", standby(),
+    (Events{"gesture welcome", "say I will now navigate to the exhibit.",
+      describeNavigation(4.0, 6.8, 90.0),   // dec_GestureNavTest.xml's own goal
       describePoint(5.0, 6.8, 1.2), "say This is the exhibit.",
       describeNavigation(0.0, 0.0, 0.0), "gesture wave"}));
 }
