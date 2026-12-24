@@ -16,12 +16,21 @@ Subscribers:
     /audio (naoqi_bridge_msgs/AudioBuffer)
         Raw multi-channel microphone audio (topic name set by the
         `microphone_topic` parameter).
+    /text_to_speech/reference_audio (naoqi_bridge_msgs/AudioBuffer)
+        What text_to_speech streamed to Pepper, to cancel Pepper's voice for
+        voice activity (`reference_audio_topic`).
+    /face_detection/data (dec_interfaces/FaceDetection)
+        Mutual gaze, for /speech_event/addressed (`gaze_topic`).
 
 Publishers:
     /speech_event/vad_speech_prob (std_msgs/Float32)
         Per-chunk Silero VAD speech probability.
     /speech_event/text (std_msgs/String)
         Transcribed speech segments (standalone/non-action-server mode).
+    /speech_event/voice_activity (std_msgs/Bool)
+        Someone other than Pepper is speaking, also while Pepper speaks.
+    /speech_event/addressed (std_msgs/Bool)
+        ... and was looking at Pepper when they started.
 
 Services:
     /speech_event/set_enabled (std_srvs/SetBool)
@@ -67,6 +76,27 @@ Parameters (code defaults; overridden by speech_event_configuration.yaml):
     save_utterances_dir (string, default: "" = off): save every utterance
         passed to Whisper there, as utterance_<date-time>.wav (16 kHz,
         16-bit, mono) with its transcript in a .txt
+    verbose_mode (bool, default: false)
+    voice_activity_enabled (bool, default: true)
+    reference_audio_topic (string, default: "/text_to_speech/reference_audio")
+    gaze_topic (string, default: "/face_detection/data")
+    gaze_window_s (double, default: 1.5)
+    gaze_required (bool, default: true)
+    voice_min_speech_s (double, default: 0.25)
+    voice_hangover_s (double, default: 0.4)
+    voice_vad_reset_s (double, default: 2.0; 0 = never)
+    echo_initial_delay_s (double, default: 0.7)
+    echo_delay_min_s (double, default: 0.1)
+    echo_delay_max_s (double, default: 1.5)
+    echo_filter_ms (double, default: 256.0)
+    echo_tail_s (double, default: 0.3)
+    echo_speech_threshold (double, default: 0.8)
+    echo_margin_db (double, default: -3.0)
+    echo_min_reduction_db (double, default: 12.0)
+    echo_microphones (string, default: "all"; or "front_left")
+    echo_suppressor_enabled (bool, default: true)
+    echo_suppressor_floor_db (double, default: -30.0)
+    echo_suppressor_overestimate (double, default: 4.0)
 
 Lifecycle:
     configure  -> load Silero VAD and Whisper models, create the front end,

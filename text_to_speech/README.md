@@ -71,6 +71,10 @@ argument `tts_engine:=<engine>` overrides `engine` for one run.
 | `stream` | Raw PCM chunks → ALAudioDevice.sendRemoteBufferToOutput (no SCP) | None |
 | `file` | SCP WAV to robot → ALAudioPlayer.loadFile → play_audio action | Passwordless SSH key to robot |
 
+In `stream` mode the chunks are sent on the clock from the first one
+(`StreamPacer`), keeping 0.15 s of audio queued on Pepper, so its buffer never
+runs dry mid-sentence.
+
 ### Main Parameters
 
 The file lists the rest (sample rate and output device, ElevenLabs voice
