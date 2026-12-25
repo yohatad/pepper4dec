@@ -36,10 +36,11 @@ speech_recognition:
     # Front end: Pepper's four microphones -> one enhanced 16 kHz channel
     # for VAD and Whisper (speech_event_front_end.py).
     #
-    # Word error rate on the CSSR4Africa sound bags with Pepper's own noise
-    # added (input SNR 7.8 / 2.8 / -2.2 dB; see deliverable D4.1):
-    #   front_end_enabled false (front-left mic)     13.2 / 26.6 / 55.8 %
-    #   superdirective + hum removal (default)       10.6 / 16.5 / 35.8 %
+    # Word error rate on the CSSR4Africa sound bags with Pepper's noise added
+    # at three levels (two noise sources, one of them recorded on the robot on
+    # 2026-12-23; see deliverable D4.1):
+    #   front_end_enabled false (front-left mic)     14.1 / 24.5 / 51.0 %
+    #   delay_and_sum + hum removal (default)        10.5 / 17.7 / 39.4 %
     #
     # To switch it off: front_end_enabled false (exactly the old behaviour),
     # or keep it on with beamformer "none" and hum_removal_enabled false
@@ -47,10 +48,14 @@ speech_recognition:
     # -------------------------------------------------------------------------
     front_end_enabled: true
 
-    # none | delay_and_sum | superdirective. superdirective: MVDR against
-    # diffuse noise, distortionless toward the look direction. none: the
-    # front-left microphone alone, for A/B tests.
-    beamformer: "superdirective"
+    # none | delay_and_sum | superdirective. delay_and_sum: the four
+    # microphones aligned on the look direction and averaged. superdirective:
+    # MVDR against diffuse noise; better against the coherent hum of the
+    # CSSR4Africa recordings, but worse than no beam at all against the robot's
+    # noise of 2026-12-23 (mostly below 300 Hz and uncorrelated between the
+    # microphones, which it amplifies). none: the front-left microphone alone,
+    # for A/B tests.
+    beamformer: "delay_and_sum"
 
     # Look direction in the head frame: 0 = straight ahead, positive = left
     # (REP 103). The microphones are on the head, so 0 follows whoever the

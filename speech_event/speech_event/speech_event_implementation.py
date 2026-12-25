@@ -125,7 +125,7 @@ class SpeechRecognitionNode(LifecycleNode):
         # Front end (speech_event_front_end.py). false = the front-left
         # microphone resampled per message, exactly as before it existed.
         self.declare_parameter("front_end_enabled", True)
-        self.declare_parameter("beamformer", "superdirective")
+        self.declare_parameter("beamformer", "delay_and_sum")
         self.declare_parameter("look_azimuth_deg", 0.0)
         self.declare_parameter("min_white_noise_gain_db", -10.0)
         self.declare_parameter("postfilter_enabled", False)

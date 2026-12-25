@@ -74,6 +74,8 @@ FRONT_ENDS = {
     'today': None,
     'front_left': ('none', False, False),
     'hum_only': ('none', True, False),
+    'delay_and_sum': ('delay_and_sum', False, False),
+    'das+hum': ('delay_and_sum', True, False),
     'superdirective': ('superdirective', False, False),
     'superdir+hum': ('superdirective', True, False),
     'superdir+hum+postfilter': ('superdirective', True, True),

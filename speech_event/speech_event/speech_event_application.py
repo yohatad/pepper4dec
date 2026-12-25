@@ -61,7 +61,7 @@ Parameters (code defaults; overridden by speech_event_configuration.yaml):
     action_server (bool, default: true)
     vad_always_active (bool, default: true)
     front_end_enabled (bool, default: true)
-    beamformer (string, default: "superdirective")
+    beamformer (string, default: "delay_and_sum")
     look_azimuth_deg (double, default: 0.0)
     min_white_noise_gain_db (double, default: -10.0)
     postfilter_enabled (bool, default: false)
