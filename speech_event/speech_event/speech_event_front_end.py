@@ -20,14 +20,19 @@ it is unit-tested with synthetic signals and reused offline
 Beamformers (all fixed, so none of them needs a speech/noise decision):
 
   none            the front-left microphone alone, for A/B comparisons.
-  delay_and_sum   align the four microphones on the look direction and average.
+  delay_and_sum   align the four microphones on the look direction and average
+                  (the default: uncorrelated noise at each microphone, most of
+                  the robot's own noise, is averaged down by up to 6 dB).
   superdirective  MVDR against a diffuse (spherically isotropic) noise field,
                   distortionless toward the look direction, with the diagonal
                   loading chosen per frequency so the white-noise gain never
                   drops below `min_wng_db`. Pepper's microphones are 5.8-6.9 cm
                   apart, so without that bound the low frequencies would trade
                   a little directivity for a large amplification of microphone
-                  self-noise.
+                  self-noise. Even with the bound it amplified the robot's
+                  low-frequency noise recorded on 2026-12-23, which is
+                  uncorrelated between the microphones, and did worse than no
+                  beam on it (deliverable D4.1).
 
 Both delay_and_sum and superdirective pass a plane wave from the look
 direction unchanged, so they cannot distort the talker the way a spectral
@@ -557,7 +562,7 @@ class FrontEnd:
         logger: optional rclpy logger.
     """
 
-    def __init__(self, beamformer='superdirective', azimuth_deg=0.0, min_wng_db=-10.0,
+    def __init__(self, beamformer='delay_and_sum', azimuth_deg=0.0, min_wng_db=-10.0,
                  postfilter_floor_db=None, hum=None, logger=None):
         """Store the settings; the chain is built on the first message."""
         if beamformer not in BEAMFORMERS:

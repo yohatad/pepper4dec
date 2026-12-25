@@ -48,7 +48,7 @@ the file lists the rest with comments.
 | `whisper_model_id` | HuggingFace model ID or local path | `deepdml/faster-whisper-large-v3-turbo-ct2` |
 | `speech_threshold` / `min_silence_duration_ms` | VAD probability that starts speech; silence that ends it (ms) | `0.7` / `800` |
 | `action_server` | `true` = action server; `false` = continuous, publishes `/speech_event/text` | `true` |
-| `front_end_enabled` / `beamformer` | Front end on; `superdirective`, `delay_and_sum` or `none` | `true` / `superdirective` |
+| `front_end_enabled` / `beamformer` | Front end on; `delay_and_sum`, `superdirective` or `none` | `true` / `delay_and_sum` |
 | `voice_activity_enabled` | Publish the voice activity topics | `true` |
 | `save_utterances_dir` | Save every utterance passed to Whisper (WAV + transcript); `""` = off | `""` |
 | `verbose_mode` | Log every segment and Whisper's timing | `false` |

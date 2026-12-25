@@ -77,7 +77,7 @@ LIVE_TOPIC = '/speech_event/voice_activity'
 
 # The node's defaults for what the tool reads from the configuration
 NODE_DEFAULTS = dict(
-    microphone_topic='/audio', front_end_enabled=True, beamformer='superdirective',
+    microphone_topic='/audio', front_end_enabled=True, beamformer='delay_and_sum',
     look_azimuth_deg=0.0, min_white_noise_gain_db=-10.0, postfilter_enabled=False,
     postfilter_gain_floor_db=-12.0, hum_removal_enabled=True, hum_highpass_hz=70.0,
     hum_max_frequency_hz=7500.0, hum_min_prominence_db=10.0, hum_notch_bandwidth_hz=4.0,

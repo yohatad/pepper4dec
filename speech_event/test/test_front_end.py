@@ -78,7 +78,8 @@ def test_delay_and_sum_white_noise_gain_is_four():
 
 def test_superdirective_rejects_the_side_where_delay_and_sum_cannot():
     # Below 1 kHz, where most speech energy is, a 7 cm array barely steers
-    # with delay-and-sum; this is why superdirective is the default.
+    # with delay-and-sum. Superdirective can, at the price of amplifying
+    # uncorrelated noise (white noise gain), so delay-and-sum is the default.
     assert response_db('delay_and_sum', 90, 500) > -1.5
     assert response_db('superdirective', 90, 500) < -10.0
     assert response_db('superdirective', 90, 1000) < -10.0
