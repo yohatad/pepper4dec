@@ -47,6 +47,7 @@
 #include <opencv2/opencv.hpp>
 #include "dec_common/byte_tracker.h"
 #include "dec_common/camera_lifecycle_node.h"
+#include "face_detection/gaze_filter.h"
 
 // Sentinel cost for impossible face-person matches. A large finite value
 // (rather than infinity) keeps the cost matrix feasible for the Hungarian
@@ -61,7 +62,9 @@ struct FaceDetectionConfig
   bool verbose_mode = false;
   double image_timeout = 2.0;
   double face_detection_confidence = 0.90;
-  double sixdrepnet_headpose_angle = 10.0;
+  double sixdrepnet_headpose_angle = 20.0;
+  double gaze_exit_angle = 25.0;
+  double gaze_smoothing_s = 0.2;
   bool require_person_detection = true;
   double person_detection_timeout = 0.5;
   bool prioritize_face_depth = true;
@@ -211,7 +214,8 @@ protected:
  *
  * Loads the YOLO face detector and the SixDRepNet head-pose model, runs both
  * over the synchronized RGB-D frames, and marks a face as engaged when its
- * head-pose angle falls within sixdrepnet_headpose_angle of the camera.
+ * smoothed head-pose angles fall within sixdrepnet_headpose_angle of the
+ * camera, until they leave gaze_exit_angle (GazeFilter).
  */
 class SixDRepNet : public FaceDetectionNode
 {
@@ -269,7 +273,7 @@ private:
   // Runs SixDRepNet on a cropped face image, returning (yaw, pitch, roll) in degrees.
   std::optional<std::array<double, 3>> estimateHeadPose(const cv::Mat & face_crop);
 
-  double sixdrep_angle_ = 10.0;
+  GazeFilter gaze_filter_;
 
   std::unique_ptr<YOLOONNX> yolo_model_;
   std::unique_ptr<Ort::Env> sixdrepnet_env_;
