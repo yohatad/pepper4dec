@@ -130,6 +130,10 @@ if(BUILD_TESTING)
   )
   target_link_libraries(test_age_gender_profile ${PROJECT_NAME}_age_gender_lib)
 
+  # GazeFilter (header-only): smoothing and hysteresis of mutual gaze.
+  ament_add_gtest(test_gaze_filter test/test_gaze_filter.cpp)
+  target_include_directories(test_gaze_filter PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/include)
+
   # face_detection.launch.py's age_gender option: camera topic and nodes.
   find_package(ament_cmake_pytest REQUIRED)
   ament_add_pytest_test(test_age_gender_launch test/test_age_gender_launch.py)
