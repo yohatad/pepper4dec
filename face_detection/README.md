@@ -50,7 +50,9 @@ the rest (timeouts, depth source) with comments:
 | `camera` | `pepper`, `realsense` or `video` | `pepper` |
 | `use_compressed` | Use compressed image topics | `false` |
 | `face_detection_confidence` | Face-detection confidence threshold | `0.90` |
-| `sixdrepnet_headpose_angle` | Head-pose angle within which a face counts as mutual gaze (deg) | `10.0` |
+| `sixdrepnet_headpose_angle` | Head-pose angle within which a face becomes mutual gaze (deg) | `20.0` |
+| `gaze_exit_angle` | Angle past which an engaged face stops being mutual gaze (deg) | `25.0` |
+| `gaze_smoothing_s` | Head-pose angles are averaged over this time first (s) | `0.2` |
 | `require_person_detection` | Run only with person detections; `false` = independently | `true` |
 | `verbose_mode` | Visualization and detailed logging | `false` |
 

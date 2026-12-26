@@ -56,6 +56,10 @@ FaceDetectionConfig loadConfiguration(rclcpp_lifecycle::LifecycleNode * node)
     dec_common::declareAndGetParameter(
     node, "sixdrepnet_headpose_angle",
     config.sixdrepnet_headpose_angle);
+  config.gaze_exit_angle =
+    dec_common::declareAndGetParameter(node, "gaze_exit_angle", config.gaze_exit_angle);
+  config.gaze_smoothing_s =
+    dec_common::declareAndGetParameter(node, "gaze_smoothing_s", config.gaze_smoothing_s);
   config.require_person_detection =
     dec_common::declareAndGetParameter(
     node, "require_person_detection",
@@ -341,7 +345,11 @@ SixDRepNet::CallbackReturn SixDRepNet::on_configure(const rclcpp_lifecycle::Stat
   auto ret = FaceDetectionNode::on_configure(state);
   if (ret != CallbackReturn::SUCCESS) {return ret;}
 
-  sixdrep_angle_ = config_.sixdrepnet_headpose_angle;
+  GazeFilterSettings gaze;
+  gaze.enter_deg = config_.sixdrepnet_headpose_angle;
+  gaze.exit_deg = config_.gaze_exit_angle;
+  gaze.smoothing_s = config_.gaze_smoothing_s;
+  gaze_filter_ = GazeFilter(gaze);
 
   RCLCPP_INFO(get_logger(), "%s: loading ONNX models...", node_name_.c_str());
 
@@ -673,6 +681,7 @@ void SixDRepNet::processImages()
 
 cv::Mat SixDRepNet::processFrameStandalone(const cv::Mat & cv_image)
 {
+  const double now_s = get_clock()->now().seconds();
   cv::Mat debug_image = cv_image.clone();
   int img_h = debug_image.rows, img_w = debug_image.cols;
   std::vector<FaceTrackingDatum> tracking_data;
@@ -734,7 +743,7 @@ cv::Mat SixDRepNet::processFrameStandalone(const cv::Mat & cv_image)
     drawAxis(debug_image, yaw_deg, pitch_deg, roll_deg, face_cx, face_cy, 50.0);
 
     float cz = getDepthInRegion(face_cx, face_cy, face_width, face_height).value_or(0.0f);
-    bool mutual_gaze = std::abs(yaw_deg) < sixdrep_angle_ && std::abs(pitch_deg) < sixdrep_angle_;
+    bool mutual_gaze = gaze_filter_.update(face_id, yaw_deg, pitch_deg, now_s);
 
     FaceTrackingDatum datum;
     datum.face_id = face_id;
@@ -772,12 +781,14 @@ cv::Mat SixDRepNet::processFrameStandalone(const cv::Mat & cv_image)
     face_colors_.erase(id);
   }
 
+  gaze_filter_.prune(now_s);
   publishFaceDetection(tracking_data);
   return debug_image;
 }
 
 cv::Mat SixDRepNet::processFrameWithPersonDetection(const cv::Mat & cv_image)
 {
+  const double now_s = get_clock()->now().seconds();
   cv::Mat debug_image = cv_image.clone();
   int img_h = debug_image.rows, img_w = debug_image.cols;
   std::vector<FaceTrackingDatum> tracking_data;
@@ -989,7 +1000,7 @@ cv::Mat SixDRepNet::processFrameWithPersonDetection(const cv::Mat & cv_image)
     drawAxis(debug_image, yaw_deg, pitch_deg, roll_deg, face_cx, face_cy, 50.0);
 
     float cz = getBestDepthEstimate(face_cx, face_cy, face_width, face_height, person.depth);
-    bool mutual_gaze = std::abs(yaw_deg) < sixdrep_angle_ && std::abs(pitch_deg) < sixdrep_angle_;
+    bool mutual_gaze = gaze_filter_.update(face_id, yaw_deg, pitch_deg, now_s);
 
     FaceTrackingDatum datum;
     datum.face_id = face_id;
@@ -1036,6 +1047,7 @@ cv::Mat SixDRepNet::processFrameWithPersonDetection(const cv::Mat & cv_image)
     }
   }
 
+  gaze_filter_.prune(now_s);
   publishFaceDetection(tracking_data);
   return debug_image;
 }
