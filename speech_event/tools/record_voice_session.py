@@ -30,6 +30,10 @@ Trials (shuffled):
 
 About 12 minutes and 300 MB (the four microphones are 23 MB a minute).
 
+--camera also records Pepper's head camera (/pepper/front/image_raw, or the
+topic given), so face_detection can be replayed on the bag later; raw 640x480
+frames at 30 Hz add about 1.6 GB a minute.
+
 Run it with the system Python, ROS sourced:
 
     source /opt/ros/humble/setup.bash && source ~/ros2_ws/install/setup.bash
@@ -70,6 +74,7 @@ PROMPT_TOPIC = '/voice_session/prompt'
 REFERENCE_TOPIC = '/text_to_speech/reference_audio'
 TOPICS = ['/audio', REFERENCE_TOPIC, '/face_detection/data', '/speech_event/voice_activity',
           '/speech_event/addressed', '/text_to_speech/speaking', PROMPT_TOPIC]
+CAMERA_TOPIC = '/pepper/front/image_raw'
 ENGINES = ('kokoro_pepper', 'elevenlabs_pepper')
 
 # kind: (Pepper reads, line to say, where the tester stands, how), and how many
@@ -248,6 +253,9 @@ def main():
     ap.add_argument('--seed', type=int, default=None, help='shuffle seed (printed)')
     ap.add_argument('--volume', type=float, default=0.0,
                     help="TTS volume_scale: 0 = text_to_speech's configured volume")
+    ap.add_argument('--camera', nargs='?', const=CAMERA_TOPIC, default=None, metavar='TOPIC',
+                    help=f'also record this camera (default {CAMERA_TOPIC}), to replay '
+                         'face_detection on the bag')
     args = ap.parse_args()
     if os.path.exists(args.out):
         sys.exit(f'{args.out} exists')
@@ -266,7 +274,8 @@ def main():
 
     os.makedirs(os.path.dirname(args.out) or '.', exist_ok=True)
     log = open(args.out + '.log', 'w')
-    bag = subprocess.Popen(['ros2', 'bag', 'record', '-o', args.out] + TOPICS,
+    topics = TOPICS + ([args.camera] if args.camera else [])
+    bag = subprocess.Popen(['ros2', 'bag', 'record', '-o', args.out] + topics,
                            stdin=subprocess.DEVNULL, stdout=log, stderr=subprocess.STDOUT,
                            start_new_session=True)
     time.sleep(3.0)
