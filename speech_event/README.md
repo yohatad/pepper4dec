@@ -239,6 +239,15 @@ Besides the linters: the echo cancellers and voice activity, the front end, the 
 segments, the audio-gap watchdog, transcription and timeouts, the localization helpers
 and the recorder.
 
+`test/test_voice_session_bags.py` replays two voice activity sessions recorded on
+Pepper (`scripts/fetch_test_bags.sh` downloads them). It needs the sound venv and
+skips under colcon:
+
+```bash
+~/ros2_ws/.venvs/sound/bin/python3 -m pytest -p no:launch_testing -p no:launch_ros \
+    src/pepper4dec/speech_event/test/test_voice_session_bags.py
+```
+
 ## 💡 Support
 
 For issues or questions:
