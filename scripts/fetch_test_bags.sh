@@ -2,8 +2,9 @@
 # fetch_test_bags.sh
 #
 # Download the CSSR4Africa test bags (ROS2) from Hugging Face: the RealSense
-# bags for the face_detection and person_detection bag-replay tests, and the
-# four-microphone sound detection bags (/audio, naoqi_bridge_msgs/AudioBuffer).
+# bags for the face_detection and person_detection bag-replay tests, the
+# four-microphone sound detection bags (/audio, naoqi_bridge_msgs/AudioBuffer),
+# and the two voice activity sessions recorded on Pepper for speech_event.
 #
 #   Source: https://huggingface.co/cssr4africa/dec_unit_test_data_files
 #           (ROS2 copies of https://huggingface.co/cssr4africa/cssr4africa_unit_tests_data_files,
@@ -14,7 +15,9 @@
 # /tf_static), 15 fps, rosbag2 metadata version 8 (readable by Humble). The
 # person_detection recordings are byte-identical to face_detection ones, so
 # each is downloaded once (about 370 MB in all) and copied. The sound bags
-# add about 35 MB under <OUT>/sound_detection/. If the dataset is
+# add about 35 MB under <OUT>/sound_detection/, the speech_event sessions
+# (microphones, Pepper's own speech and the trial plan, no camera) about
+# 435 MB under <OUT>/speech_event/. If the dataset is
 # private, export PEPPER4DEC_HF_TOKEN (a read token for cssr4africa).
 #
 # Usage: scripts/fetch_test_bags.sh
@@ -22,7 +25,7 @@
 # Author: Yohannes Tadesse Haile
 # Affiliation: Carnegie Mellon University Africa
 # Date: November 14, 2026
-# Version: v2.0
+# Version: v2.1
 
 set -euo pipefail
 
@@ -88,6 +91,20 @@ for n in sound_angle sound_distance sound_noise; do
   echo "fetch $name"
   get "sound_detection_test/data/$name/$name.db3" "$dst.part/$name.db3"
   get "sound_detection_test/data/$name/metadata.yaml" "$dst.part/metadata.yaml"
+  mv "$dst.part" "$dst"
+done
+for n in voice_activity_1 voice_activity_2; do
+  dst="$OUT/speech_event/$n"
+  if [[ -f "$dst/metadata.yaml" ]]; then
+    echo "have  $dst"
+    continue
+  fi
+  rm -rf "$dst.part"
+  mkdir -p "$dst.part"
+  name=speech_event_test_input_$n
+  echo "fetch $name"
+  get "speech_event_test/data/$name/$name.db3" "$dst.part/$name.db3"
+  get "speech_event_test/data/$name/metadata.yaml" "$dst.part/metadata.yaml"
   mv "$dst.part" "$dst"
 done
 echo "Test bags ready in $OUT"

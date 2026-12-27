@@ -66,6 +66,10 @@ from naoqi_bridge_msgs.msg import AudioBuffer
 from visualization_msgs.msg import Marker
 from scipy import signal
 
+from .speech_event_front_end import (channel, CHANNEL_FRONT_LEFT, CHANNEL_FRONT_RIGHT,
+                                     CHANNEL_REAR_LEFT, CHANNEL_REAR_RIGHT, microphones,
+                                     MIC_POSITIONS)
+
 
 class SoundLocalizationNode(Node):
     """Node that estimates sound source azimuth from 4-microphone audio using SRP-PHAT."""
@@ -185,12 +189,8 @@ class SoundLocalizationNode(Node):
         # =====================================================
         # Microphone Array Geometry (Pepper, in meters)
         # =====================================================
-        self.mic_positions = np.array([
-            [-0.0267, 0.0343, 0.2066],  # Rear Left (RL)
-            [-0.0267, -0.0343, 0.2066],  # Rear Right (RR)
-            [0.0313, 0.0343, 0.2066],  # Front Left (FL)
-            [0.0313, -0.0343, 0.2066]   # Front Right (FR)
-        ]).T
+        self.mic_positions = np.array([MIC_POSITIONS[c] for c in (
+            CHANNEL_REAR_LEFT, CHANNEL_REAR_RIGHT, CHANNEL_FRONT_LEFT, CHANNEL_FRONT_RIGHT)]).T
 
         # Calculate array characteristics
         mic_spacing = np.linalg.norm(self.mic_positions[:, 0] - self.mic_positions[:, 2])
@@ -294,44 +294,19 @@ class SoundLocalizationNode(Node):
         self.get_logger().info("Sound localization node ready.")
 
     def parse_audio_buffer(self, msg):
-        """Parse AudioBuffer message to 4-channel array."""
-        try:
-            freq_in = int(msg.frequency)
-            channel_map = list(msg.channel_map)
-            channels = len(channel_map)
-            data = np.asarray(msg.data, dtype=np.int16)
+        """Return the four microphones [RL, RR, FL, FR] and the rate, or (None, None).
 
-            if channels == 0 or data.size == 0:
-                return None, None
-
-            num_frames = data.size // channels
-            if num_frames <= 0:
-                return None, None
-
-            # Convert to float32 in range [-1, 1]
-            frames = data[:num_frames *
-                          channels].reshape(num_frames, channels).astype(np.float32) / 32767.0
-
-            def get_chan(enum_val, fallback=None):
-                """Return one microphone channel, or *fallback* if absent."""
-                if enum_val in channel_map:
-                    idx = channel_map.index(enum_val)
-                    return frames[:, idx]
-                return np.copy(fallback) if fallback is not None else np.zeros(
-                    num_frames, dtype=np.float32)
-
-            # Extract channels in order: RL, RR, FL, FR
-            FL = get_chan(AudioBuffer.CHANNEL_FRONT_LEFT)
-            FR = get_chan(AudioBuffer.CHANNEL_FRONT_RIGHT)
-            RL = get_chan(AudioBuffer.CHANNEL_REAR_LEFT, FL)
-            RR = get_chan(AudioBuffer.CHANNEL_REAR_RIGHT, FR)
-
-            mic_signals = [RL, RR, FL, FR]
-            return mic_signals, freq_in
-
-        except Exception as e:
-            self.get_logger().error(f"AudioBuffer parse error: {e}")
+        A missing rear microphone is replaced by the front one on its side.
+        """
+        mic = microphones(msg)
+        if mic is None:
             return None, None
+        samples, rate, channel_map = mic
+        front_left = channel(samples, channel_map, CHANNEL_FRONT_LEFT)
+        front_right = channel(samples, channel_map, CHANNEL_FRONT_RIGHT)
+        return [channel(samples, channel_map, CHANNEL_REAR_LEFT, front_left),
+                channel(samples, channel_map, CHANNEL_REAR_RIGHT, front_right),
+                front_left, front_right], rate
 
     def check_intensity(self, mic_signals: list) -> bool:
         """Check if audio has sufficient energy for localization."""

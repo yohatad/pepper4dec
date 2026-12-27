@@ -130,6 +130,10 @@ if(BUILD_TESTING)
   )
   target_link_libraries(test_age_gender_profile ${PROJECT_NAME}_age_gender_lib)
 
+  # GazeFilter (header-only): smoothing and hysteresis of mutual gaze.
+  ament_add_gtest(test_gaze_filter test/test_gaze_filter.cpp)
+  target_include_directories(test_gaze_filter PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/include)
+
   # Replays the CSSR4Africa RealSense bags (scripts/fetch_test_bags.sh);
   # skips when the bags or the git-ignored models are missing.
   find_package(launch_testing_ament_cmake REQUIRED)
