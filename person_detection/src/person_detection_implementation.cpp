@@ -25,6 +25,7 @@
 #include <rmw/qos_profiles.h>
 
 #include <algorithm>
+#include <chrono>
 #include <cmath>
 #include <cstdlib>
 #include <cstring>
@@ -74,6 +75,20 @@ PersonDetectionConfig loadConfiguration(rclcpp_lifecycle::LifecycleNode * node)
   config.target_classes = dec_common::declareAndGetParameter(
     node, "target_classes",
     config.target_classes);
+  config.reid_enabled =
+    dec_common::declareAndGetParameter(node, "reid_enabled", config.reid_enabled);
+  config.reid_model = dec_common::declareAndGetParameter(node, "reid_model", config.reid_model);
+  config.reid_similarity_threshold = dec_common::declareAndGetParameter(
+    node, "reid_similarity_threshold", config.reid_similarity_threshold);
+  config.reid_margin = dec_common::declareAndGetParameter(node, "reid_margin", config.reid_margin);
+  config.reid_max_lost_sec =
+    dec_common::declareAndGetParameter(node, "reid_max_lost_sec", config.reid_max_lost_sec);
+  config.reid_store_interval_sec = dec_common::declareAndGetParameter(
+    node, "reid_store_interval_sec", config.reid_store_interval_sec);
+  config.reid_min_box_height =
+    dec_common::declareAndGetParameter(node, "reid_min_box_height", config.reid_min_box_height);
+  config.reid_max_overlap =
+    dec_common::declareAndGetParameter(node, "reid_max_overlap", config.reid_max_overlap);
   return config;
 }
 
@@ -173,7 +188,102 @@ PersonDetectionNode::CallbackReturn PersonDetectionNode::on_configure(
   last_image_time_.reset();
 
   object_colors_.clear();
+  setUpReid();
   return CallbackReturn::SUCCESS;
+}
+
+void PersonDetectionNode::setUpReid()
+{
+  gallery_.reset();
+  forget_service_.reset();
+  if (!config_.reid_enabled) {
+    RCLCPP_INFO(get_logger(), "%s: re-identification off: IDs are track IDs", node_name_.c_str());
+    return;
+  }
+  const std::string model_path =
+    ament_index_cpp::get_package_share_directory("person_detection") + "/models/" +
+    config_.reid_model;
+  std::string error;
+  if (!embedder_.load(model_path, true, error)) {
+    RCLCPP_WARN(
+      get_logger(), "%s: re-identification unavailable (%s): IDs are track IDs",
+      node_name_.c_str(), error.c_str());
+    return;
+  }
+  person_detection::IdentityGallery::Params params;
+  params.similarity_threshold = static_cast<float>(config_.reid_similarity_threshold);
+  params.margin = static_cast<float>(config_.reid_margin);
+  params.max_lost_sec = config_.reid_max_lost_sec;
+  params.store_interval_sec = config_.reid_store_interval_sec;
+  gallery_ = std::make_unique<person_detection::IdentityGallery>(params);
+  forget_service_ = create_service<std_srvs::srv::Trigger>(
+    "/person_detection/forget_identities",
+    std::bind(
+      &PersonDetectionNode::forgetIdentities, this, std::placeholders::_1,
+      std::placeholders::_2));
+  RCLCPP_INFO(
+    get_logger(), "%s: re-identification on (%s, %s)", node_name_.c_str(),
+    config_.reid_model.c_str(), embedder_.usingCuda() ? "GPU" : "CPU");
+}
+
+void PersonDetectionNode::forgetIdentities(
+  const std::shared_ptr<std_srvs::srv::Trigger::Request>,
+  std::shared_ptr<std_srvs::srv::Trigger::Response> response)
+{
+  const std::size_t forgotten = gallery_ ? gallery_->size() : 0;
+  if (gallery_) {gallery_->clear();}
+  response->success = true;
+  response->message = "forgot " + std::to_string(forgotten) + " people";
+}
+
+void PersonDetectionNode::applyIdentities(
+  const cv::Mat & frame, byte_tracker::Detections & tracked)
+{
+  if (!gallery_ || tracked.xyxy.empty()) {return;}
+  const double now = std::chrono::duration<double>(
+    std::chrono::steady_clock::now().time_since_epoch()).count();
+
+  // Embeddings only where they would be used, and only from crops that show
+  // one person well: tall enough, and not largely covered by another box.
+  std::vector<cv::Rect> boxes;
+  for (const auto & b : tracked.xyxy) {
+    boxes.emplace_back(
+      cv::Point(static_cast<int>(b[0]), static_cast<int>(b[1])),
+      cv::Point(static_cast<int>(b[2]), static_cast<int>(b[3])));
+  }
+  std::vector<std::size_t> wanted;
+  std::vector<cv::Rect> wanted_boxes;
+  for (std::size_t i = 0; i < boxes.size(); ++i) {
+    if (boxes[i].height < config_.reid_min_box_height ||
+      !gallery_->wantsEmbedding(tracked.tracker_id[i], now))
+    {
+      continue;
+    }
+    double covered = 0.0;
+    for (std::size_t j = 0; j < boxes.size(); ++j) {
+      if (j != i) {
+        covered = std::max(covered, static_cast<double>((boxes[i] & boxes[j]).area()));
+      }
+    }
+    if (covered > config_.reid_max_overlap * boxes[i].area()) {continue;}
+    wanted.push_back(i);
+    wanted_boxes.push_back(boxes[i]);
+  }
+  auto embeddings = embedder_.embed(frame, wanted_boxes);
+
+  std::vector<person_detection::TrackObservation> observations(tracked.xyxy.size());
+  for (std::size_t i = 0; i < observations.size(); ++i) {
+    observations[i].track_id = tracked.tracker_id[i];
+  }
+  for (std::size_t k = 0; k < wanted.size(); ++k) {
+    if (!embeddings[k].empty()) {
+      observations[wanted[k]].embedding = std::move(embeddings[k]);
+    }
+  }
+  const auto identities = gallery_->update(now, observations);
+  for (auto & id : tracked.tracker_id) {
+    id = identities.at(id);
+  }
 }
 
 PersonDetectionNode::CallbackReturn PersonDetectionNode::on_activate(
@@ -199,6 +309,7 @@ PersonDetectionNode::CallbackReturn PersonDetectionNode::on_deactivate(
     status_timer_->cancel();
     status_timer_.reset();
   }
+  if (gallery_) {gallery_->clear();}  // nobody is remembered across a restart
   LifecycleNode::on_deactivate(state);
   return CallbackReturn::SUCCESS;
 }
@@ -206,6 +317,9 @@ PersonDetectionNode::CallbackReturn PersonDetectionNode::on_deactivate(
 PersonDetectionNode::CallbackReturn PersonDetectionNode::on_cleanup(const rclcpp_lifecycle::State &)
 {
   pub_objects_.reset();
+  forget_service_.reset();
+  gallery_.reset();
+  embedder_.reset();
   debug_pub_.reset();
   depth_debug_pub_.reset();
   return CallbackReturn::SUCCESS;
@@ -266,6 +380,7 @@ void PersonDetectionNode::processImages()
 
   if (!boxes.empty()) {
     auto tracked = updateTracker(boxes, scores, class_ids);
+    applyIdentities(frame, tracked);
     auto tracking_data = prepareTrackingData(tracked);
     cv::Mat annotated = drawTrackedObjects(frame, tracked, tracking_data);
     updateLatestFrame(annotated);
