@@ -103,7 +103,8 @@ ros2 service call /speech_event/set_enabled std_srvs/srv/SetBool "{data: false}"
 With `asr_engine: "elevenlabs"`, speech_event still finds each utterance on
 the robot (front end, Silero VAD, segmentation); only the transcription goes
 to ElevenLabs Scribe (`speech_event_elevenlabs.py`). Whisper is not loaded.
-Set the key in the environment before launching; configure fails without it.
+Set the key in the environment before launching (it is never a ROS
+parameter); configure fails without it.
 If a request fails, the error is logged and the goal returns an empty
 transcript.
 
@@ -199,6 +200,7 @@ speech_event/
 ├── speech_event/
 │   ├── __init__.py
 │   ├── speech_event_application.py           # node entry point, lifecycle node
+│   ├── speech_event_elevenlabs.py            # ElevenLabs Scribe client (asr_engine elevenlabs)
 │   ├── speech_event_echo.py                  # Pepper's voice cancelled from the microphones
 │   ├── speech_event_front_end.py             # microphone messages read; beamforming + hum removal
 │   ├── speech_event_implementation.py        # the node: action server, Whisper transcription
