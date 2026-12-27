@@ -53,13 +53,8 @@ Runtime GPU, CUDA) is what person detection already uses. On each machine:
    ```
 2. **The model**, `person_detection/models/person_reid_osnet_x1_0_msmt17.onnx`
    (8.7 MB, SHA-256 `1eafb2c26cb9504cb168003e8e9a2ed73c730abc18975ebfc7b008718f7c541a`).
-   `scripts/fetch_models.sh` does not download it yet. Either copy it from a
-   machine that has it:
-   ```bash
-   scp person_detection/models/person_reid_osnet_x1_0_msmt17.onnx \
-     <user>@<machine>:~/ros2_ws/src/pepper4dec/person_detection/models/
-   ```
-   or build it from the original checkpoint with
+   `scripts/fetch_models.sh` downloads it with the other models. To build it
+   yourself from the original checkpoint instead, run
    `scripts/export_reid_model.sh` (a few minutes, about 1 GB of downloads into
    a temporary directory, internet and Ubuntu's `python3-venv` needed). An export made with other library
    versions can have a different SHA-256 and still be correct: the script
