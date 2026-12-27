@@ -44,9 +44,8 @@ Launch arguments:
         false when they use Pepper's own front camera instead.
     age_gender (default: "false")
         Also start age_gender_detection (on face_detection's camera topic).
-        Its estimates are logged to ~/.ros/age_gender/, and behavior_controller
-        adapts its speech to them (its GetVisitorProfile node); without them
-        Pepper's speech is neutral.
+        Its estimates are published and logged to ~/.ros/age_gender/; nothing
+        acts on them yet.
     behavior_controller_prefix (default: "")
         Run behavior_controller under a debugger, e.g.
         "gdb -batch -ex run -ex bt --args" to get the stack of a crash.

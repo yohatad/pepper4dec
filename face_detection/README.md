@@ -84,10 +84,8 @@ within `max_depth_m`) with MiVOLO, from the face and body crops. It runs only wi
 and reads the camera face_detection reads: the launch file sets its `image_topic` and
 `use_compressed` from face_detection's `camera` and `use_compressed`.
 
-The estimates are published and logged. behavior_controller uses them only through its
-`GetVisitorProfile` node (wording for children and older visitors, optionally a quieter voice for
-older ones, and "sir"/"madam" only with `gendered_address: true`; see its README). The log lets
-them be compared with what visitors report:
+The estimates are published and logged; no other node acts on them yet. The log lets them be
+compared with what visitors report:
 
 - **`/face_detection/age_gender_results`** (`dec_interfaces/AgeGender`), after each estimate:
   the person's ID (person_detection's), the median age and the more likely gender with its mean
