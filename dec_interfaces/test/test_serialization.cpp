@@ -19,6 +19,7 @@
 #include "dec_interfaces/action/remote_dialogue_turn.hpp"
 #include "dec_interfaces/action/speech_recognition.hpp"
 #include "dec_interfaces/action/tts.hpp"
+#include "dec_interfaces/msg/age_gender.hpp"
 #include "dec_interfaces/msg/dialogue_transcript.hpp"
 #include "dec_interfaces/msg/face_detection.hpp"
 #include "dec_interfaces/msg/person_detection.hpp"
@@ -59,6 +60,26 @@ geometry_msgs::msg::Point point(double x, double y, double z)
 }  // namespace
 
 // ---------------------------------------------------------------- messages
+
+TEST(Serialization, AgeGender)
+{
+  dec_interfaces::msg::AgeGender m;
+  m.header.stamp.sec = 1797880000;
+  m.header.stamp.nanosec = 999999999u;
+  m.header.frame_id = kText;
+  m.person_label_id = "12";
+  m.age = 31.25f;
+  m.gender = "female";
+  m.gender_confidence = 0.5f;
+  m.estimation_count = std::numeric_limits<uint32_t>::max();
+  EXPECT_EQ(roundTrip(m), m);
+}
+
+TEST(Serialization, AgeGenderEmpty)
+{
+  dec_interfaces::msg::AgeGender m;
+  EXPECT_EQ(roundTrip(m), m);
+}
 
 TEST(Serialization, FaceDetection)
 {

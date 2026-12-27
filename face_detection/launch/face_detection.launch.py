@@ -6,11 +6,18 @@ face_detection.launch.py: launch the face_detection node, optionally with its ca
 Nodes started:
     face_detection/face_detection (node: face_detection)
         YOLO face detection plus SixDRepNet head pose and mutual gaze.
+    face_detection/age_gender_detection (node: age_gender_detection)
+        Only when age_gender is true: MiVOLO age/gender estimates of people
+        looking at Pepper, on face_detection's camera topic, published and
+        logged (see age_gender_detection_configuration.yaml).
     naoqi_driver/naoqi_driver_node or realsense2_camera/realsense2_camera_node
         Only when launch_camera is true. Which one starts is read from the
         camera parameter in the YAML config, not from a launch argument.
 
 Launch arguments:
+    age_gender (default: "false")
+        Also start age_gender_detection. Its image topic and use_compressed
+        follow face_detection's camera and use_compressed.
     launch_camera (default: "false")
         Start the camera driver as well. Leave false when the frames come
         from a ROS2 bag or from another launch file.
@@ -22,7 +29,10 @@ Launch arguments:
 
 Configuration:
     config/face_detection_configuration.yaml — read twice: passed to the node
-    as parameters, and parsed here to decide which camera driver to start.
+    as parameters, and parsed here to decide which camera driver to start
+    and which camera topic age_gender_detection reads.
+    config/age_gender_detection_configuration.yaml — age_gender_detection's
+    parameters, when age_gender is true.
 
 Prerequisites:
     With launch_camera false, /camera/color/image_raw_custom and the matching
@@ -33,6 +43,7 @@ Prerequisites:
 
 Usage:
     ros2 launch face_detection face_detection.launch.py launch_camera:=true
+    ros2 launch face_detection face_detection.launch.py age_gender:=true
 
 The node's ROS interface is documented in face_detection_application.cpp.
 
@@ -57,10 +68,38 @@ import os
 from ament_index_python.packages import get_package_share_directory
 
 
+def _truthy(value):
+    return value.lower() in ['true', '1', 'yes', 'on']
+
+
+def _age_gender_camera(node_params):
+    """
+    Return (image_topic, use_compressed) for age_gender_detection.
+
+    The same rules as face_detection's own (dec_common CameraLifecycleNode):
+    realsense and video read the RealSense colour topic, pepper the front
+    camera, from data/pepper_topics.yaml; only the RealSense has compressed
+    images.
+    """
+    camera = node_params.get("camera", "pepper")
+    topics_file = os.path.join(
+        get_package_share_directory("face_detection"), "data", "pepper_topics.yaml")
+    with open(topics_file, "r") as f:
+        topics = yaml.safe_load(f)
+    if camera in ("realsense", "video"):
+        topic = topics["RealSenseCameraRGB"]
+    elif camera == "pepper":
+        topic = topics["PepperFrontCamera"]
+    else:
+        raise ValueError(f"face_detection camera '{camera}' is not realsense, video or pepper")
+    compressed = bool(node_params.get("use_compressed", False)) and camera == "realsense"
+    return topic, compressed
+
+
 def launch_setup(context, *args, **kwargs):
     # Get launch argument value
     launch_camera = LaunchConfiguration('launch_camera').perform(context)
-    launch_camera_bool = launch_camera.lower() in ['true', '1', 'yes', 'on']
+    launch_camera_bool = _truthy(launch_camera)
 
     # Load the camera type from the YAML file
     config_file = os.path.join(
@@ -141,11 +180,32 @@ def launch_setup(context, *args, **kwargs):
         )
     )
 
+    if _truthy(LaunchConfiguration('age_gender').perform(context)):
+        image_topic, use_compressed = _age_gender_camera(node_params)
+        actions.append(
+            Node(
+                package="face_detection",
+                executable="age_gender_detection",
+                name="age_gender_detection",
+                output="screen",
+                parameters=[
+                    os.path.join(get_package_share_directory("face_detection"),
+                                 "config", "age_gender_detection_configuration.yaml"),
+                    {"image_topic": image_topic, "use_compressed": use_compressed},
+                ],
+            )
+        )
+
     return actions
 
 
 def generate_launch_description():
     return LaunchDescription([
+        DeclareLaunchArgument(
+            'age_gender',
+            default_value='false',
+            description="Also start age_gender_detection on face_detection's camera topic"
+        ),
         DeclareLaunchArgument(
             'launch_camera',
             default_value='false',

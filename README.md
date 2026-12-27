@@ -113,9 +113,9 @@ Localization-only deployments get their `map → base_footprint` pose (`/localiz
 
 #### **Face Detection System**
 - **Algorithms**: SixDRepNet for head pose estimation, MiVOLO for age/gender estimation
-- **Features**: Multi-face detection, mutual gaze evaluation; age/gender estimation is triggered for tracked persons exhibiting mutual gaze within range, with temporal smoothing across repeated estimates
+- **Features**: Multi-face detection, mutual gaze evaluation; optional age/gender estimation (`age_gender:=true`, published and logged) for tracked persons exhibiting mutual gaze within range, smoothed across repeated estimates
 - **Input**: RGB-D streams from RealSense or Pepper cameras
-- **Output**: `/face_detection/data` (face centroids, dimensions, gaze status) from the `face_detection` node; `/face_detection/age_gender_results` (per-person age/gender JSON) from the separate `age_gender_detection` node
+- **Output**: `/face_detection/data` (face centroids, dimensions, gaze status) from the `face_detection` node; `/face_detection/age_gender_results` (`dec_interfaces/AgeGender`) from the separate `age_gender_detection` node
 - **Performance**: Real-time processing with GPU acceleration support
 
 #### **Behavior Controller**
@@ -222,6 +222,7 @@ Most perception/actuation packages (`animate_behavior`, `behavior_controller`, `
 
 4. **Download Model Files**
    - Run `src/pepper4dec/scripts/fetch_models.sh`: it downloads the ONNX models from [cssr4africa/dec_models](https://huggingface.co/cssr4africa/dec_models) into their `models/` directories (`face_detection/models/`, `person_detection/models/`, `speech_event/models/`) and checks their SHA-256
+   - person_detection's re-identification model is not on Hugging Face yet: see [person_detection's README](person_detection/README.md#re-identification-on-another-machine-lab-laptop-jetson) to copy or build it (without it, person IDs are track IDs)
    - `models/` directories are **gitignored** — no weights are committed
    - Provenance and licensing for every pretrained model is recorded in [MODELS.md](MODELS.md); note that several are GPL-3.0/AGPL-3.0
 

@@ -134,6 +134,10 @@ if(BUILD_TESTING)
   ament_add_gtest(test_gaze_filter test/test_gaze_filter.cpp)
   target_include_directories(test_gaze_filter PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/include)
 
+  # face_detection.launch.py's age_gender option: camera topic and nodes.
+  find_package(ament_cmake_pytest REQUIRED)
+  ament_add_pytest_test(test_age_gender_launch test/test_age_gender_launch.py)
+
   # Replays the CSSR4Africa RealSense bags (scripts/fetch_test_bags.sh);
   # skips when the bags or the git-ignored models are missing.
   find_package(launch_testing_ament_cmake REQUIRED)

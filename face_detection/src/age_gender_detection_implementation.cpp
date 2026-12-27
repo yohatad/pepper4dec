@@ -2,7 +2,7 @@
  *
  * Implements MiVOLOONNX (the MiVOLO age/gender ONNX wrapper) and
  * AgeGenderDetectionNode (caching, mutual-gaze-triggered estimation worker,
- * temporal smoothing, JSON publishing). See age_gender_detection_interface.h
+ * temporal smoothing, publishing) and EstimateLog (the estimate CSV). See age_gender_detection_interface.h
  * for the full subscriber/publisher/parameter reference and the lifecycle
  * state-machine diagram.
  *
@@ -26,7 +26,12 @@
 #include <algorithm>
 #include <cmath>
 #include <cstdio>
+#include <cstdlib>
 #include <cstring>
+#include <ctime>
+#include <filesystem>
+#include <iomanip>
+#include <sstream>
 #include <thread>
 
 #include <ament_index_cpp/get_package_share_directory.hpp>
@@ -34,15 +39,29 @@
 namespace
 {
 
-std::string jsonEscape(const std::string & s)
+// A leading ~ is the home directory, as in the YAML default.
+std::string expandHome(const std::string & path)
 {
-  std::string out;
-  out.reserve(s.size());
-  for (char c : s) {
-    if (c == '"' || c == '\\') {out.push_back('\\');}
-    out.push_back(c);
+  if (path.empty() || path[0] != '~') {return path;}
+  const char * home = std::getenv("HOME");
+  return std::string(home ? home : "") + path.substr(1);
+}
+
+// Local wall-clock time, strftime format plus milliseconds when with_ms.
+std::string localTime(const char * format, bool with_ms)
+{
+  const auto now = std::chrono::system_clock::now();
+  const std::time_t t = std::chrono::system_clock::to_time_t(now);
+  std::tm tm{};
+  localtime_r(&t, &tm);
+  std::ostringstream out;
+  out << std::put_time(&tm, format);
+  if (with_ms) {
+    const auto ms = std::chrono::duration_cast<std::chrono::milliseconds>(
+      now.time_since_epoch()).count() % 1000;
+    out << '.' << std::setw(3) << std::setfill('0') << ms;
   }
-  return out;
+  return out.str();
 }
 
 }  // namespace
@@ -71,6 +90,8 @@ AgeGenderDetectionConfig loadAgeGenderConfiguration(rclcpp_lifecycle::LifecycleN
   config.person_topic =
     dec_common::declareAndGetParameter(node, "person_topic", config.person_topic);
   config.image_topic = dec_common::declareAndGetParameter(node, "image_topic", config.image_topic);
+  config.use_compressed =
+    dec_common::declareAndGetParameter(node, "use_compressed", config.use_compressed);
   config.output_topic =
     dec_common::declareAndGetParameter(node, "output_topic", config.output_topic);
   config.max_cache_age_sec =
@@ -86,6 +107,8 @@ AgeGenderDetectionConfig loadAgeGenderConfiguration(rclcpp_lifecycle::LifecycleN
   config.person_class_name =
     dec_common::declareAndGetParameter(node, "person_class_name", config.person_class_name);
   config.max_depth_m = dec_common::declareAndGetParameter(node, "max_depth_m", config.max_depth_m);
+  config.estimate_log_directory = dec_common::declareAndGetParameter(
+    node, "estimate_log_directory", config.estimate_log_directory);
   return config;
 }
 
@@ -108,14 +131,14 @@ AgeGenderBoundingBox AgeGenderBoundingBox::fromCentroid(
 
 // ── AgeGenderPersonProfile ───────────────────────────────────────────────────
 
-void AgeGenderPersonProfile::addEstimate(
-  double age_val, const std::string & gender_val,
-  double gender_conf)
+void AgeGenderPersonProfile::addEstimate(double age_val, double male_probability)
 {
   if (age_history.size() >= kHistoryMaxLen) {age_history.pop_front();}
   age_history.push_back(age_val);
-  if (gender_history.size() >= kHistoryMaxLen) {gender_history.pop_front();}
-  gender_history.emplace_back(gender_val, gender_conf);
+  if (male_probability_history.size() >= kHistoryMaxLen) {
+    male_probability_history.pop_front();
+  }
+  male_probability_history.push_back(std::clamp(male_probability, 0.0, 1.0));
 
   estimation_count++;
   last_updated = std::chrono::steady_clock::now();
@@ -126,57 +149,82 @@ void AgeGenderPersonProfile::addEstimate(
   size_t n = sorted_ages.size();
   age = (n % 2 == 1) ? sorted_ages[n / 2] : (sorted_ages[n / 2 - 1] + sorted_ages[n / 2]) / 2.0;
 
-  double male_score = 0.0, female_score = 0.0;
-  for (const auto & [g, conf] : gender_history) {
-    if (g == "male") {
-      male_score += conf;
-    } else if (g == "female") {
-      female_score += conf;
-    }
+  // The mean probability, not a vote: five frames at 0.51 stay at 0.51.
+  double sum = 0.0;
+  for (double p : male_probability_history) {
+    sum += p;
   }
-  double total = male_score + female_score;
-  if (total > 0.0) {
-    if (male_score > female_score) {
-      gender = "male";
-      gender_confidence = male_score / total;
-    } else {
-      gender = "female";
-      gender_confidence = female_score / total;
-    }
+  const double mean_male = sum / static_cast<double>(male_probability_history.size());
+  if (mean_male > 0.5) {
+    gender = "male";
+    gender_confidence = mean_male;
+  } else {
+    gender = "female";
+    gender_confidence = 1.0 - mean_male;
   }
 }
 
-std::string AgeGenderPersonProfile::toJson() const
+bool AgeGenderPersonProfile::wantsEstimate(
+  std::chrono::steady_clock::time_point now, double re_estimate_interval_sec) const
 {
-  char num_buf[64];
+  if (age_history.size() < kHistoryMaxLen) {return true;}
+  double elapsed = std::chrono::duration<double>(now - last_updated).count();
+  return elapsed > re_estimate_interval_sec;
+}
 
-  std::string age_json = "null";
-  if (age) {
-    std::snprintf(num_buf, sizeof(num_buf), "%.1f", *age);
-    age_json = num_buf;
+dec_interfaces::msg::AgeGender AgeGenderPersonProfile::toMessage() const
+{
+  dec_interfaces::msg::AgeGender msg;
+  msg.person_label_id = label_id;
+  msg.age = static_cast<float>(age.value_or(0.0));
+  msg.gender = gender.value_or("");
+  msg.gender_confidence = static_cast<float>(gender_confidence.value_or(0.0));
+  msg.estimation_count = static_cast<uint32_t>(estimation_count);
+  return msg;
+}
+
+// ── EstimateLog ──────────────────────────────────────────────────────────────
+
+bool EstimateLog::open(
+  const std::string & directory, const std::string & stamp,
+  std::string & error)
+{
+  if (file_.is_open()) {file_.close();}
+  path_.clear();
+  const std::filesystem::path dir(expandHome(directory));
+  std::error_code ec;
+  std::filesystem::create_directories(dir, ec);
+  if (ec) {
+    error = "cannot create " + dir.string() + ": " + ec.message();
+    return false;
   }
-
-  std::string gender_json = gender ? ("\"" + *gender + "\"") : "null";
-
-  std::string conf_json = "null";
-  if (gender_confidence) {
-    std::snprintf(num_buf, sizeof(num_buf), "%.3f", *gender_confidence);
-    conf_json = num_buf;
+  const std::filesystem::path file = dir / ("age_gender_" + stamp + ".csv");
+  const bool is_new = !std::filesystem::exists(file);
+  file_.open(file, std::ios::app);
+  if (!file_.is_open()) {
+    error = "cannot open " + file.string();
+    return false;
   }
+  if (is_new) {file_ << kHeader << '\n' << std::flush;}
+  path_ = file.string();
+  return true;
+}
 
-  std::string bbox_json = "null";
-  if (last_person_bbox) {
-    char bbox_buf[256];
-    std::snprintf(
-      bbox_buf, sizeof(bbox_buf), "{\"x1\":%.2f,\"y1\":%.2f,\"x2\":%.2f,\"y2\":%.2f}",
-      last_person_bbox->x1, last_person_bbox->y1, last_person_bbox->x2, last_person_bbox->y2);
-    bbox_json = bbox_buf;
-  }
-
-  return "{\"label_id\":\"" + jsonEscape(label_id) + "\"," + "\"age\":" + age_json + "," +
-         "\"gender\":" + gender_json + "," + "\"gender_confidence\":" + conf_json + "," +
-         "\"estimation_count\":" + std::to_string(estimation_count) + "," + "\"person_bbox\":" +
-         bbox_json + "}";
+void EstimateLog::write(
+  const std::string & time, const std::string & label_id, double depth_m,
+  const MiVOLOONNX::Estimate & raw, const AgeGenderPersonProfile & smoothed)
+{
+  if (!file_.is_open()) {return;}
+  char line[256];
+  std::snprintf(
+    line, sizeof(line), ",%.2f,%.1f,%.3f,%.1f,%s,%.3f,%d", depth_m, raw.age,
+    raw.male_probability, smoothed.age.value_or(0.0),
+    smoothed.gender.value_or("").c_str(), smoothed.gender_confidence.value_or(0.0),
+    smoothed.estimation_count);
+  // label_id comes from the tracker (digits), but a comma would shift columns.
+  std::string id = label_id;
+  std::replace(id.begin(), id.end(), ',', ';');
+  file_ << time << ',' << id << line << '\n' << std::flush;
 }
 
 // ── MiVOLOONNX ───────────────────────────────────────────────────────────────
@@ -299,17 +347,8 @@ std::optional<MiVOLOONNX::Estimate> MiVOLOONNX::predict(
   double max_logit = std::max(male_logit, female_logit);
   double m = std::exp(male_logit - max_logit);
   double f = std::exp(female_logit - max_logit);
-  double male_prob = m / (m + f);
-  double female_prob = f / (m + f);
-
   Estimate estimate;
-  if (male_prob >= female_prob) {
-    estimate.gender = "male";
-    estimate.gender_confidence = male_prob;
-  } else {
-    estimate.gender = "female";
-    estimate.gender_confidence = female_prob;
-  }
+  estimate.male_probability = m / (m + f);
 
   double age = static_cast<double>(data[2]) * (max_age_ - min_age_) + avg_age_;
   estimate.age = std::round(age * 100.0) / 100.0;
@@ -349,7 +388,23 @@ AgeGenderDetectionNode::CallbackReturn AgeGenderDetectionNode::on_configure(
     return CallbackReturn::FAILURE;
   }
 
-  result_pub_ = create_publisher<std_msgs::msg::String>(config_.output_topic, 10);
+  result_pub_ = create_publisher<dec_interfaces::msg::AgeGender>(config_.output_topic, 10);
+
+  if (config_.estimate_log_directory.empty()) {
+    RCLCPP_INFO(get_logger(), "%s: estimate log off", get_name());
+  } else {
+    std::string error;
+    if (estimate_log_.open(
+        config_.estimate_log_directory, localTime("%Y%m%d_%H%M%S", false), error))
+    {
+      RCLCPP_INFO(
+        get_logger(), "%s: logging estimates to %s", get_name(),
+        estimate_log_.path().c_str());
+    } else {
+      // The log is for calibration only; estimation goes on without it.
+      RCLCPP_WARN(get_logger(), "%s: no estimate log: %s", get_name(), error.c_str());
+    }
+  }
 
   {
     std::lock_guard<std::mutex> lock(data_mutex_);
@@ -369,11 +424,11 @@ AgeGenderDetectionNode::CallbackReturn AgeGenderDetectionNode::on_configure(
     "%s: configured\n"
     "  Person topic: %s\n"
     "  Face topic: %s\n"
-    "  Image topic: %s\n"
+    "  Image topic: %s%s\n"
     "  Output topic: %s\n"
     "  Max depth: %.2fm",
     get_name(), config_.person_topic.c_str(), config_.face_topic.c_str(),
-    config_.image_topic.c_str(),
+    config_.image_topic.c_str(), config_.use_compressed ? "/compressed" : "",
     config_.output_topic.c_str(), config_.max_depth_m);
 
   return CallbackReturn::SUCCESS;
@@ -396,9 +451,15 @@ AgeGenderDetectionNode::CallbackReturn AgeGenderDetectionNode::on_activate(
   face_sub_ = create_subscription<dec_interfaces::msg::FaceDetection>(
     config_.face_topic, sensor_qos,
     std::bind(&AgeGenderDetectionNode::faceCallback, this, std::placeholders::_1));
-  image_sub_ = create_subscription<sensor_msgs::msg::Image>(
-    config_.image_topic, sensor_qos,
-    std::bind(&AgeGenderDetectionNode::imageCallback, this, std::placeholders::_1));
+  if (config_.use_compressed) {
+    compressed_image_sub_ = create_subscription<sensor_msgs::msg::CompressedImage>(
+      config_.image_topic + "/compressed", sensor_qos,
+      std::bind(&AgeGenderDetectionNode::compressedImageCallback, this, std::placeholders::_1));
+  } else {
+    image_sub_ = create_subscription<sensor_msgs::msg::Image>(
+      config_.image_topic, sensor_qos,
+      std::bind(&AgeGenderDetectionNode::imageCallback, this, std::placeholders::_1));
+  }
 
   running_ = true;
   worker_thread_ = std::thread(&AgeGenderDetectionNode::estimationWorker, this);
@@ -431,6 +492,7 @@ AgeGenderDetectionNode::CallbackReturn AgeGenderDetectionNode::on_deactivate(
   person_sub_.reset();
   face_sub_.reset();
   image_sub_.reset();
+  compressed_image_sub_.reset();
 
   running_ = false;
   queue_cv_.notify_all();
@@ -445,6 +507,7 @@ AgeGenderDetectionNode::CallbackReturn AgeGenderDetectionNode::on_cleanup(
 {
   result_pub_.reset();
   mivolo_.reset();
+  estimate_log_ = EstimateLog();
 
   std::lock_guard<std::mutex> lock(data_mutex_);
   recent_persons_.clear();
@@ -471,14 +534,31 @@ void AgeGenderDetectionNode::cleanup()
 void AgeGenderDetectionNode::imageCallback(const sensor_msgs::msg::Image::ConstSharedPtr & msg)
 {
   try {
-    cv::Mat image = cv_bridge::toCvCopy(msg, "bgr8")->image;
-    std::lock_guard<std::mutex> lock(image_mutex_);
-    latest_image_ = image;
-    image_timestamp_ = std::chrono::steady_clock::now();
-    has_image_ = true;
+    storeImage(cv_bridge::toCvCopy(msg, "bgr8")->image);
   } catch (const std::exception & e) {
     RCLCPP_ERROR(get_logger(), "%s: cv_bridge conversion failed: %s", get_name(), e.what());
   }
+}
+
+void AgeGenderDetectionNode::compressedImageCallback(
+  const sensor_msgs::msg::CompressedImage::ConstSharedPtr & msg)
+{
+  cv::Mat image = cv::imdecode(msg->data, cv::IMREAD_COLOR);
+  if (image.empty()) {
+    RCLCPP_ERROR(
+      get_logger(), "%s: cannot decode compressed image (format %s)", get_name(),
+      msg->format.c_str());
+    return;
+  }
+  storeImage(image);
+}
+
+void AgeGenderDetectionNode::storeImage(const cv::Mat & image)
+{
+  std::lock_guard<std::mutex> lock(image_mutex_);
+  latest_image_ = image;
+  image_timestamp_ = std::chrono::steady_clock::now();
+  has_image_ = true;
 }
 
 void AgeGenderDetectionNode::personCallback(
@@ -513,8 +593,6 @@ void AgeGenderDetectionNode::personCallback(
           RCLCPP_INFO(get_logger(), "%s: new person detected: %s", get_name(), label_id.c_str());
         }
       }
-      person_profiles_[label_id].last_person_bbox = person_bbox;
-
       if (is_new) {
         auto face_it = recent_faces_.find(label_id);
         if (face_it != recent_faces_.end() && face_it->second.mutual_gaze) {
@@ -569,7 +647,8 @@ void AgeGenderDetectionNode::faceCallback(
       if (mutual_gaze && depth_ok && known_label_ids_.count(label_id)) {
         auto profile_it = person_profiles_.find(label_id);
         if (profile_it != person_profiles_.end() &&
-          shouldReEstimate(profile_it->second, std::chrono::steady_clock::now()))
+          profile_it->second.wantsEstimate(
+            std::chrono::steady_clock::now(), config_.re_estimate_interval_sec))
         {
           if (config_.verbose_mode) {
             RCLCPP_INFO(
@@ -588,14 +667,6 @@ void AgeGenderDetectionNode::faceCallback(
   }
 }
 
-bool AgeGenderDetectionNode::shouldReEstimate(
-  const AgeGenderPersonProfile & profile,
-  std::chrono::steady_clock::time_point now) const
-{
-  if (!profile.has_valid_estimate) {return true;}
-  double elapsed = std::chrono::duration<double>(now - profile.last_updated).count();
-  return elapsed > config_.re_estimate_interval_sec;
-}
 
 void AgeGenderDetectionNode::scheduleEstimation(const std::string & label_id)
 {
@@ -705,22 +776,26 @@ void AgeGenderDetectionNode::estimateForPerson(const std::string & label_id)
     auto result = mivolo_->predict(*face_crop, person_crop);
 
     if (result) {
-      std::string json_result;
+      AgeGenderPersonProfile profile;
       {
         std::lock_guard<std::mutex> lock(data_mutex_);
         auto profile_it = person_profiles_.find(label_id);
         if (profile_it == person_profiles_.end()) {return;}
-        profile_it->second.addEstimate(result->age, result->gender, result->gender_confidence);
-        json_result = profile_it->second.toJson();
+        profile_it->second.addEstimate(result->age, result->male_probability);
+        profile = profile_it->second;
       }
+      estimate_log_.write(
+        localTime("%Y-%m-%dT%H:%M:%S", true), label_id, face_bbox.depth, *result, profile);
+      dec_interfaces::msg::AgeGender msg = profile.toMessage();
+      msg.header.stamp = now();
 
       if (config_.verbose_mode) {
         RCLCPP_INFO(
-          get_logger(), "%s: [%s] age=%.1f (raw=%.1f), gender=%s (%.1f%%)", get_name(),
-          label_id.c_str(), result->age, result->age,
-          result->gender.c_str(), result->gender_confidence * 100.0);
+          get_logger(), "%s: [%s] age=%.1f (this frame %.1f), %s %.0f%% "
+          "(this frame P(male)=%.2f)", get_name(), label_id.c_str(), msg.age, result->age,
+          msg.gender.c_str(), msg.gender_confidence * 100.0, result->male_probability);
       }
-      publishResult(json_result);
+      result_pub_->publish(msg);
     } else {
       RCLCPP_WARN(
         get_logger(), "%s: inference returned nullopt for %s", get_name(),
@@ -745,13 +820,6 @@ std::optional<cv::Mat> AgeGenderDetectionNode::extractCrop(
 
   if (x2 <= x1 || y2 <= y1) {return std::nullopt;}
   return image(cv::Range(y1, y2), cv::Range(x1, x2)).clone();
-}
-
-void AgeGenderDetectionNode::publishResult(const std::string & json_result)
-{
-  std_msgs::msg::String msg;
-  msg.data = json_result;
-  result_pub_->publish(msg);
 }
 
 void AgeGenderDetectionNode::cleanupStaleData()

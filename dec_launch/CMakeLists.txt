@@ -47,6 +47,10 @@ if(BUILD_TESTING)
   # Starts every node with its config YAML and reads the parameters back.
   find_package(launch_testing_ament_cmake REQUIRED)
   add_launch_test(test/test_config_params_launch.py TIMEOUT 300)
+
+  # dec_system.launch.py's lifecycle manager list with age_gender on and off.
+  find_package(ament_cmake_pytest REQUIRED)
+  ament_add_pytest_test(test_dec_system_managed_nodes test/test_dec_system_managed_nodes.py)
 endif()
 
 ament_package()
