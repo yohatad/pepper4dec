@@ -74,6 +74,8 @@ FRONT_ENDS = {
     'today': None,
     'front_left': ('none', False, False),
     'hum_only': ('none', True, False),
+    'delay_and_sum': ('delay_and_sum', False, False),
+    'das+hum': ('delay_and_sum', True, False),
     'superdirective': ('superdirective', False, False),
     'superdir+hum': ('superdirective', True, False),
     'superdir+hum+postfilter': ('superdirective', True, True),
@@ -216,9 +218,11 @@ def run(cfg, channel_map, s48, n48):
     s_out, n_out = np.concatenate(outs[0]), np.concatenate(outs[1])
     if cfg is not None and cfg[2] is False:
         # Linear front end: the parts must add up to the mixture's output.
-        ref = dsp.Pipeline(channel_map, cfg[0], hum_remover=dsp.HumRemover() if cfg[1] else None)
-        mix = np.concatenate([ref.process(s48[i:i + 4096] + n48[i:i + 4096])
-                              for i in range(0, len(s48) - 4095, 4096)])
+        ref = dsp.FrontEnd(cfg[0], hum={} if cfg[1] else None)
+        mix = np.concatenate([
+            ref.process((s48[i:i + 4096] + n48[i:i + 4096]) / 32768.0, dsp.INPUT_RATE,
+                        channel_map).astype(np.float64) * 32768.0
+            for i in range(0, len(s48) - 4095, 4096)])
         err = np.max(np.abs(s_out + n_out - mix)) / (np.max(np.abs(mix)) + 1e-9)
         assert err < 1e-6, 'component split does not add up (%.2g)' % err
     lag = 0 if cfg is None else dsp.StreamingEnhancer.LATENCY + (dsp.Decimator.NUMTAPS - 1) // 6

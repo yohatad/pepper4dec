@@ -14,7 +14,9 @@ face_detection:
 
     # Detection and head-pose settings
     face_detection_confidence: 0.90    # YOLO/Gold-YOLO face-detection confidence threshold (0.0-1.0)
-    sixdrepnet_headpose_angle: 10.0    # Head pose angle threshold for mutual gaze (degrees)
+    sixdrepnet_headpose_angle: 20.0    # Head pose angle threshold for mutual gaze (degrees)
+    gaze_exit_angle: 25.0              # Once engaged, stays engaged until the head turns past this (degrees)
+    gaze_smoothing_s: 0.2              # Head-pose angles averaged over this time before the threshold; 0 = per frame
     require_person_detection: true     # Set to false to run face detection independently
     person_detection_timeout: 0.5      # Timeout in seconds for person detection messages
     prioritize_face_depth: true        # Prefer face-region depth over person-region depth when both are available
