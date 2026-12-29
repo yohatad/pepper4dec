@@ -225,8 +225,8 @@ struct CulturalNorms
   /// visitor can greet first (turn_taking_initiation_order WAIT).
   bool visitorGreetsFirst = true;
   /// Point with the right hand only (2-8): turn until the exhibit is on the
-  /// right; off: either hand, the nearer one.
-  bool rightHandPointing = true;
+  /// right; off (the default, user 2026-12-28): either hand, the nearer one.
+  bool rightHandPointing = false;
   /// A preamble before the tour question ("It is nice to meet you. How are
   /// you?", 2-22) and a social phrase at the goodbye (2-25).
   bool socialPhrases = true;

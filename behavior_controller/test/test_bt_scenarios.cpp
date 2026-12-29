@@ -163,8 +163,9 @@ std::string describeSpin(double radians)
 }
 
 /// The turn the tours make to point at @p info's exhibit from its stop: until
-/// it is on the right, 10 to 70 degrees, for the right hand (0: none, or
-/// nothing to point at).
+/// it is within 70 degrees of the side, the right side with
+/// norm_right_hand_pointing, else the nearer one (0: none, or nothing to point
+/// at).
 double turnToPoint(const LocationInfo & info)
 {
   const auto & target = info.gestureTarget;
@@ -174,7 +175,7 @@ double turnToPoint(const LocationInfo & info)
   }
   return turnNeeded(
     pose.theta * M_PI / 180.0, std::atan2(target.y - pose.y, target.x - pose.x),
-    70.0 * M_PI / 180.0, true);
+    70.0 * M_PI / 180.0, ConfigManager::instance().getCulturalNorms().rightHandPointing);
 }
 
 /// The iconic gestures gesture_execution can play: the keys of its
@@ -822,6 +823,7 @@ TEST_P(TourTest, VisitorWhoAcceptsIsShownEveryExhibitInOrder) {
   }
   navigation.push_back(standby());
   gestures.push_back("gesture bow");
+  gestures.push_back("gesture wave");   // then a wave as Pepper parts
   speech.push_back(farewell());
 
   EXPECT_EQ(events("navigate"), navigation);
@@ -850,7 +852,7 @@ TEST_P(TourTest, VisitorWhoDeclinesGetsTheShortGoodbye) {
     << "What the robot did:\n" << eventLog();
 
   EXPECT_EQ(events("navigate"), Events{standby()});
-  EXPECT_EQ(events("gesture"), (Events{"gesture welcome", "gesture bow"}));
+  EXPECT_EQ(events("gesture"), (Events{"gesture welcome", "gesture bow", "gesture wave"}));
   EXPECT_EQ(
     events("say"),
     greeted(

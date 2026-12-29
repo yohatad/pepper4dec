@@ -65,7 +65,7 @@ Managed via `config/behavior_controller_configuration.yaml`:
 | `tour_time_limit`, `stop_time_limit` | Seconds for a tour (no new stop after it) and for a stop's questions; 0: no limit | `1200.0`, `300.0` |
 | `min_battery_percent` | Engage no visitor below this battery charge (naoqi_driver's `/diagnostics`); 0: no check | `20` |
 | `tour_log_directory` | `tours.csv` goes here, one line per tour; `""`: no record | `~/.ros/tours` |
-| `norm_greeting_bow`, `norm_gratitude_bow`, `norm_respect_bow`, `norm_nod`, `norm_kinyarwanda_phrases`, `norm_visitor_greets_first`, `norm_right_hand_pointing`, `norm_social_phrases`, `norm_formal_title`, `norm_answer_pause` | One switch per cultural norm (below); `false` gives the behaviour without it, for studies | `true` |
+| `norm_greeting_bow`, `norm_gratitude_bow`, `norm_respect_bow`, `norm_nod`, `norm_kinyarwanda_phrases`, `norm_visitor_greets_first`, `norm_right_hand_pointing`, `norm_social_phrases`, `norm_formal_title`, `norm_answer_pause` | One switch per cultural norm (below); `false` gives the behaviour without it, for studies | `true`; `norm_right_hand_pointing` `false` |
 | `tablet` | The tours use the page on Pepper's tablet (below); `false` when it is not installed | `true` |
 
 ### The tours and the visitor
@@ -122,7 +122,7 @@ whose values are on the tree's blackboard under their own keys (`{bow_extent_gre
 | `norm_greeting_bow` | Greets every visitor with both hands raised and a slight bow, `bow_extent_greeting` (2-9, 2-10, 2-16, 2-17) | A wave |
 | `norm_kinyarwanda_phrases` | "Muraho!" with the greeting, "Murakoze!" with the goodbye bow | English only |
 | `norm_nod` | Nods when the visitor agrees to the tour (3-22) and while preparing the answer to a question (3-26) | No nods |
-| `norm_gratitude_bow` | A slight bow, `bow_extent_gratitude`, at the goodbye and when the visitor says thank you (3-21; no waving, 2-11) | A wave at the goodbye |
+| `norm_gratitude_bow` | A slight bow, `bow_extent_gratitude`, at the goodbye, followed by a wave, and when the visitor says thank you (3-21) | A wave at the goodbye |
 | `norm_respect_bow` | A slight bow, `bow_extent_respect`, at a stop whose `cultural_knowledge` has `BowExtentRespect` (3-23) | No bow |
 | `norm_right_hand_pointing` | Turns until the exhibit is on its right and points with the right hand (2-8), palm up (2-6, `deictic_shape`) | The nearer hand |
 | `norm_social_phrases` | The preamble after the welcome (2-22) and `phrase_social_english` before the goodbye (2-25) | Neither |

@@ -94,12 +94,12 @@ behavior_controller:
     # would do. Sizes come from the culture knowledge base (bow_extent_*,
     # nod_extent_*, pause_duration).
     norm_greeting_bow: true            # greet with raised hands and a slight bow; false: a wave
-    norm_gratitude_bow: true           # bow to thank (goodbye, a visitor's thanks); false: a wave
+    norm_gratitude_bow: true           # bow to thank (goodbye, then a wave; a visitor's thanks); false: a wave
     norm_respect_bow: true             # bow at a stop tagged BowExtentRespect
     norm_nod: true                     # nod to a yes to the tour, and while preparing an answer
     norm_kinyarwanda_phrases: true     # "Muraho" when greeting, "Murakoze" when thanking
     norm_visitor_greets_first: true    # listen pause_duration s before greeting
-    norm_right_hand_pointing: true     # point with the right hand only; false: the nearer hand
+    norm_right_hand_pointing: false    # point with the right hand only; false: the nearer hand
     norm_social_phrases: true          # a preamble before the tour question, a social phrase at the goodbye
     norm_formal_title: true            # "honoured guest(s)" when no gendered title is said
     norm_answer_pause: true            # pause_duration s between the visitor's last word and the answer

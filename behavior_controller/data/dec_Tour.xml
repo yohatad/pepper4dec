@@ -709,8 +709,8 @@
       </Fallback>
 
       <!-- Thank the visitor: "Murakoze" (norm_kinyarwanda_phrases) with a
-           slight bow (norm_gratitude_bow, D1.2 3-21; no waving, 2-11);
-           without the norm, a wave. Nothing when the visitor has left. -->
+           slight bow (norm_gratitude_bow, D1.2 3-21), then a wave; without
+           the norm, a wave. Nothing when the visitor has left. -->
       <Action ID="TabletDisplay" view="goodbye" title="{tablet_goodbye_title}"
               _skipIf="!tablet || tour_end == 'visitor_left'"/>
       <!-- A social phrase to part with (norm_social_phrases, D1.2 2-25) -->
@@ -728,7 +728,14 @@
         </ForceSuccess>
         <Action ID="TTS" text="{kinyarwanda_thanks_speech}" _skipIf="!norm_kinyarwanda_phrases"/>
       </Parallel>
-      <!-- Return to standby position; failing to must not skip the pause -->
+      <!-- With the bow, a wave as Pepper parts (user, 2026-12-28); without
+           the norm the wave came with the thanks already -->
+      <ForceSuccess>
+        <Action ID="Gesture" gesture_type="iconic" gesture_name="wave" gesture_duration="0"
+                _skipIf="!norm_gratitude_bow || tour_end == 'visitor_left'"/>
+      </ForceSuccess>
+      <!-- Return to standby position (the dock), without a word: the goodbye
+           was said where the tour ended. Failing to must not skip the pause -->
       <Fallback name="ReturnToStandby">
         <SubTree ID="DriveToStandby" _autoremap="true"/>
         <Action ID="LogEvent" level="warn" message="Could not return to the standby position"/>

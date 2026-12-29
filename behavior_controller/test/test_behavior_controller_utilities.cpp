@@ -398,7 +398,7 @@ TEST(ConfigManager, TourFlowDefaultsAndOverrides) {
   EXPECT_EQ(set.tourLogDirectory, "");
 }
 
-TEST(ConfigManager, CulturalNormsAreOnUnlessSwitchedOff) {
+TEST(ConfigManager, CulturalNormsAreOnUnlessSwitchedOffButRightHand) {
   const std::string config = ::testing::TempDir() + "behavior_controller_norms.yaml";
   std::ofstream(config) << "verbose_mode: false\n";
   ASSERT_TRUE(ConfigManager::instance().loadFromFile(config));
@@ -409,7 +409,7 @@ TEST(ConfigManager, CulturalNormsAreOnUnlessSwitchedOff) {
   EXPECT_TRUE(on.nod);
   EXPECT_TRUE(on.kinyarwandaPhrases);
   EXPECT_TRUE(on.visitorGreetsFirst);
-  EXPECT_TRUE(on.rightHandPointing);
+  EXPECT_FALSE(on.rightHandPointing);   // off by default: the nearer hand
   EXPECT_TRUE(on.socialPhrases);
   EXPECT_TRUE(on.formalTitle);
   EXPECT_TRUE(on.answerPause);
