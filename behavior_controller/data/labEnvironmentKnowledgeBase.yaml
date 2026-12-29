@@ -39,7 +39,12 @@ locations:
       x: 0.0
       y: 0.0
       z: 0.0
-    gesture_message_english: "Welcome to the Robotics and AI Lab at Carnegie Mellon University Africa. I will give you a short tour. I hope you enjoy it"
+    gesture_message_english: "Welcome to the Robotics and AI Lab at Carnegie Mellon University Africa, here in Kigali."
+    closing_message_english: "This is where students and researchers build and test robots. I will show you three of them: a robot that cleans floors, a robot arm, and a robot that looks a lot like me. It only takes a few minutes, so let's get started!"
+    gesture_message_english_child: "Welcome to our robot lab at Carnegie Mellon University Africa."
+    closing_message_english_child: "Lots of robots live here. Today you will meet three of them: one that cleans the floor, one with a big arm, and one that looks just like me. Ready? Let's go."
+    gesture_message_english_older: "Welcome to the Robotics and AI Lab at Carnegie Mellon University Africa, here in Kigali."
+    closing_message_english_older: "This is where our students and researchers build and test robots. I will show you three of them. It is a short walk, and you can ask me questions at each one."
     cultural_knowledge: ["SymbolicShapeRespect", "BowExtentRespect"]
 
   2:
@@ -53,8 +58,12 @@ locations:
       x: 4.21
       y: 1.54
       z: 0.5
-    gesture_message_english: "This is the Roomba."
-    closing_message_english: "We use it for teaching mobile robotics"
+    gesture_message_english: "Our first robot is the Roomba. You may have seen one at home: it is a robot vacuum cleaner."
+    closing_message_english: "Here, we use it for teaching mobile robotics. It is small and simple, which makes it great for learning. It has a bumper at the front, so it knows when it hits something, and sensors underneath, so it does not fall down the stairs. Students write programs that use those sensors to help it find its way around a room."
+    gesture_message_english_child: "Here's our first robot, the Roomba. It cleans the floor all by itself."
+    closing_message_english_child: "When it bumps into something, it feels it and turns around. And it has special sensors underneath, so it never falls down the stairs. Students here teach it how to find its way around, a bit like finding your way through a maze."
+    gesture_message_english_older: "Our first robot is the Roomba, a robot vacuum cleaner."
+    closing_message_english_older: "We use it to teach how robots move around and find their way. It feels obstacles with a bumper at the front, and sensors underneath stop it from falling down steps. Students write programs that use these sensors to guide it around a room."
     cultural_knowledge: ["DeicticShape"]
 
   3:
@@ -68,8 +77,12 @@ locations:
       x: 2.03
       y: -4.78
       z: 0.5
-    gesture_message_english: "This is the Lynxmotion robot."
-    closing_message_english: "We use it for teaching robot manipulation"
+    gesture_message_english: "Next, this is the Lynxmotion robot, a robot arm."
+    closing_message_english: "We use it for teaching robot manipulation, which means picking things up and moving them. Each joint is turned by a small motor, a bit like your shoulder, elbow and wrist. Students work out how far to turn each motor so the gripper lands exactly where they want it. It sounds easy, but it takes quite a lot of maths!"
+    gesture_message_english_child: "Next, meet the Lynxmotion robot. It has an arm, a bit like yours."
+    closing_message_english_child: "It has a shoulder, an elbow and a wrist, and a hand that can grab things. Each part has a little motor inside. Students teach it how to pick things up and put them down somewhere else. That is harder than it looks."
+    gesture_message_english_older: "Next is the Lynxmotion, a robot arm."
+    closing_message_english_older: "We use it to teach how robots pick up and move objects. Each joint is moved by a small motor, much like a shoulder, an elbow and a wrist. Students learn to calculate how far to move each joint, so that the hand reaches exactly the right place."
     cultural_knowledge: ["DeicticShape"]
 
   4:
@@ -83,8 +96,12 @@ locations:
       x: 0.54
       y: -0.94
       z: 0.5
-    gesture_message_english: "This is the Pepper humanoid robot."
-    closing_message_english: "We use it for research in social robotics and human-robot interaction"
+    gesture_message_english: "And now, meet the Pepper humanoid robot. As you can see, we are the same model!"
+    closing_message_english: "We use it for research in social robotics and human-robot interaction. That means studying how robots should behave around people: how close to stand, when to speak, and how to greet someone politely. Some of what I am doing with you right now, like the bow when I greeted you, comes from that research."
+    gesture_message_english_child: "Look who's here: another Pepper robot, just like me. We could be twins."
+    closing_message_english_child: "Scientists here use it to learn how robots should behave with people, like how to say hello nicely and how close to stand. When I bowed to you at the start, that was something they taught me."
+    gesture_message_english_older: "And this is Pepper, a humanoid robot like me."
+    closing_message_english_older: "We use it to study how people and robots get along: how close a robot should stand, when it should speak, and how to greet someone with respect. The bow I gave you when we met comes from that work."
     cultural_knowledge: ["DeicticShape"]
 
   5:
@@ -97,5 +114,10 @@ locations:
       x: 0.0
       y: 0.0
       z: 0.0
-    gesture_message_english: "I hope you enjoyed the tour. This is the end of the tour, but I hope to see you again soon!"
+    gesture_message_english: "And we are back where we started. That is the end of the tour."
+    closing_message_english: "I hope you enjoyed meeting our robots. Thank you for spending time with me, and I hope to see you again soon!"
+    gesture_message_english_child: "And we are back where we started. That's the end of our tour."
+    closing_message_english_child: "I hope you had fun meeting my robot friends. Come back and visit me again soon."
+    gesture_message_english_older: "We are back where we started. This is the end of the tour."
+    closing_message_english_older: "Thank you for your time and your company. I hope to see you again soon."
     cultural_knowledge: ["IconicShape"]
