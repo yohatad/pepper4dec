@@ -135,7 +135,8 @@ With `tablet: true` the tours show views on the page on Pepper's tablet (`tablet
 must be installed on the robot; naoqi_driver shows it): an idle view while Pepper waits, the
 welcome, the tour question with Yes and No buttons, the tour, each exhibit's name and picture
 (`image` of the stop in the environment knowledge base, a path in the page's folder), and the
-goodbye. A button answers the tour question as speech does, whichever comes first. The titles
+goodbye. A stop with a second part (`second_message_english`, said after the closing message)
+shows its `second_image` as Pepper starts on it, so the picture follows what Pepper says. A button answers the tour question as speech does, whichever comes first. The titles
 are the `tablet_*` phrases of the culture knowledge base; text_to_speech shows what Pepper says
 as subtitles.
 
@@ -259,7 +260,7 @@ All nodes registered in the factory:
 | `SetBlackboardValue` | — (pure blackboard) | `key`, `value` in |
 | `RetrieveListOfExhibits` | — (knowledge base) | `exhibit_list` out: the tour's location IDs in visit order |
 | `IsListWithExhibit` | — (pure blackboard) | `exhibit_list`, `min_count` in; SUCCESS while it holds at least `min_count` (1) |
-| `SelectExhibit` | — (knowledge base) | `exhibit_list` in; `exhibit_speech`, `exhibit_closing_speech`, `exhibit_goal_x/y/theta`, `exhibit_location_x/y/z`, `exhibit_bow_respect`, `exhibit_name`, `exhibit_image` out |
+| `SelectExhibit` | — (knowledge base) | `exhibit_list` in; `exhibit_speech`, `exhibit_closing_speech`, `exhibit_goal_x/y/theta`, `exhibit_location_x/y/z`, `exhibit_bow_respect`, `exhibit_name`, `exhibit_image`, `exhibit_second_speech`, `exhibit_second_image`, `exhibit_bridge_speech`, `exhibit_point` out |
 | `PopExhibitFromList` | — (pure blackboard) | `exhibit_list` in; `remaining_count` out |
 | `LogEvent` | — | `message`, `level` in |
 | `ClassifyTourRequest` | — | `utterance` in; `request` out: `stop`, `skip`, `repeat`, `continue`, `thanks`, `yes` or `question` |

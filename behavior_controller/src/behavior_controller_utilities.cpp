@@ -260,6 +260,25 @@ bool KnowledgeManager::loadFromPackage(const std::string & packagePath)
         info.closingMessage = location["closing_message_english"].as<std::string>();
       }
 
+      // A second part, about the stop's second project, with its own
+      // picture on the tablet (optional)
+      if (location["second_message_english"]) {
+        info.secondMessage = location["second_message_english"].as<std::string>();
+      }
+      if (location["second_image"]) {
+        info.secondImage = location["second_image"].as<std::string>();
+      }
+
+      // Said on the way to the stop (optional)
+      if (location["bridge_message_english"]) {
+        info.bridgeMessage = location["bridge_message_english"].as<std::string>();
+      }
+
+      // Whether Pepper turns to the exhibit and points at it (optional)
+      if (location["point_at_exhibit"]) {
+        info.pointAtExhibit = location["point_at_exhibit"].as<bool>();
+      }
+
       // Validated: a non-empty list of keys
       for (const auto & key : location["cultural_knowledge"]) {
         info.culturalKnowledge.push_back(key.as<std::string>());
@@ -909,13 +928,29 @@ bool validateEnvironmentKnowledgeBase(const std::string & filePath)
       }
     }
 
-    // closing_message_english: optional string
-    if (loc["closing_message_english"] && !loc["closing_message_english"].IsScalar()) {
-      RCLCPP_ERROR(
-        logger,
-        "[KB Validation] Location '%s': 'closing_message_english' is not a string",
-        locId.c_str());
-      valid = false;
+    // closing_message_english, second_message_english, second_image,
+    // bridge_message_english: optional strings
+    for (const char * field :
+      {"closing_message_english", "second_message_english", "second_image",
+        "bridge_message_english"})
+    {
+      if (loc[field] && !loc[field].IsScalar()) {
+        RCLCPP_ERROR(
+          logger, "[KB Validation] Location '%s': '%s' is not a string", locId.c_str(), field);
+        valid = false;
+      }
+    }
+
+    // point_at_exhibit: optional bool
+    if (loc["point_at_exhibit"]) {
+      try {
+        (void)loc["point_at_exhibit"].as<bool>();
+      } catch (const YAML::Exception &) {
+        RCLCPP_ERROR(
+          logger, "[KB Validation] Location '%s': 'point_at_exhibit' is not true or false",
+          locId.c_str());
+        valid = false;
+      }
     }
 
     // cultural_knowledge: non-empty sequence of non-empty strings

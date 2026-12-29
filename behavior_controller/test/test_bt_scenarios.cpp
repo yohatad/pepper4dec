@@ -749,7 +749,9 @@ TEST_P(TourTest, VisitorWhoAcceptsIsShownEveryExhibitInOrder) {
   // description, if it has one, and its closing message; after an exhibit
   // (a stop with a target) ask for questions. Where the exhibit is out of the
   // arm's reach, turn to it and back. The last stop says goodbye, so the tour
-  // adds none of its own.
+  // adds none of its own. A stop's own options: a bridge line on the way
+  // there, a second project after the closing message, and no turning and
+  // pointing where point_at_exhibit is false.
   Events navigation{standby()};
   // A nod to the visitor's yes; a slight bow at a stop tagged
   // BowExtentRespect and at the farewell.
@@ -768,12 +770,15 @@ TEST_P(TourTest, VisitorWhoAcceptsIsShownEveryExhibitInOrder) {
     if (std::find(tags.begin(), tags.end(), "BowExtentRespect") != tags.end()) {
       gestures.push_back("gesture bow");
     }
-    if (exhibit) {
+    if (exhibit && info.pointAtExhibit) {
       gestures.push_back(describePoint(target.x, target.y, target.z));
     }
     const bool there = std::hypot(info.robotPose.x - at.x, info.robotPose.y - at.y) <= 0.5;
     if (!there) {
       speech.push_back(say("follow_me_speech"));
+      if (!info.bridgeMessage.empty()) {
+        speech.push_back("say " + info.bridgeMessage);
+      }
       speech.push_back(say("arrival_speech"));
     }
     at = info.robotPose;
@@ -783,10 +788,13 @@ TEST_P(TourTest, VisitorWhoAcceptsIsShownEveryExhibitInOrder) {
     if (!info.closingMessage.empty()) {
       speech.push_back("say " + info.closingMessage);
     }
+    if (!info.secondMessage.empty()) {
+      speech.push_back("say " + info.secondMessage);
+    }
     if (exhibit) {
       speech.push_back(say("after_exhibit_speech"));
     }
-    if (const double turn = turnToPoint(info); turn != 0.0) {
+    if (const double turn = info.pointAtExhibit ? turnToPoint(info) : 0.0; turn != 0.0) {
       spins.push_back(describeSpin(turn));
       spins.push_back(describeSpin(-turn));
     }
@@ -1604,6 +1612,100 @@ TEST_F(ScenarioTest, TabletButtonsAreOfferedWhenTheAnswerIsUnclear) {
     greeted(
       {tourQuestion(), say("repeat_question_speech"), say("press_yes_no_speech"),
         say("maybe_another_time_speech"), say("brief_goodbye_speech"), farewell()}));
+}
+
+// At the DEC Pepper waits at the dock (standby_pose) without a word. For a
+// visitor it first comes to the front (greeting_pose) and greets them there;
+// the goodbye is said at the last stop, and Pepper drives back to the dock
+// without a word (user, 2026-12-28).
+TEST_F(ScenarioTest, GreetsAtTheFrontAndReturnsToTheDockSilently) {
+  YAML::Node kb = YAML::LoadFile(dataPath("decEnvironmentKnowledgeBase_short.yaml"));
+  const std::string first = kb["tour_specification"][0].as<std::string>();
+  const YAML::Node front = kb["locations"][first]["robot_location_pose"];
+  kb["greeting_pose"] = YAML::Clone(front);
+  kb["standby_pose"]["x"] = front["x"].as<double>() + 3.0;
+  kb["standby_pose"]["y"] = front["y"].as<double>();
+  kb["standby_pose"]["theta"] = 90.0;
+  const std::string file = ::testing::TempDir() + "behavior_controller_dock_kb.yaml";
+  std::ofstream(file) << kb;
+  ASSERT_NO_FATAL_FAILURE(
+    loadKnowledgeBase(std::filesystem::relative(file, dataPath("")).string()));
+  ASSERT_TRUE(KnowledgeManager::instance().getGreetingPose().has_value());
+  startWorld("yes please");
+  auto tree = treeFromFile(dataPath("dec_Tour.xml"), tourBlackboard());
+  StatusRecorder recorder(tree);
+  ASSERT_EQ(tickUntilDone(tree, milliseconds(120000)), NodeStatus::SUCCESS) << eventLog();
+
+  const Events all = events();
+  const auto isSay = [](const std::string & e) {return e.rfind("say ", 0) == 0;};
+  const auto isDrive = [](const std::string & e) {return e.rfind("navigate ", 0) == 0;};
+  const std::string toFront = describeNavigation(
+    front["x"].as<double>(), front["y"].as<double>(), front["theta"].as<double>());
+  // The first drive is to the front, before a word is said
+  const auto firstDrive = std::find_if(all.begin(), all.end(), isDrive);
+  ASSERT_NE(firstDrive, all.end()) << eventLog();
+  EXPECT_EQ(*firstDrive, toFront) << eventLog();
+  EXPECT_EQ(std::find_if(all.begin(), firstDrive, isSay), firstDrive) << eventLog();
+  // Not back to the dock before the tour: the next drive is not to it
+  const Events drives = events("navigate");
+  ASSERT_GE(drives.size(), 2u);
+  EXPECT_NE(drives[1], standby()) << eventLog();
+  // The last drive is to the dock, and nothing is said after it
+  EXPECT_EQ(drives.back(), standby()) << eventLog();
+  const auto lastDrive = std::find_if(all.rbegin(), all.rend(), isDrive);
+  EXPECT_EQ(std::find_if(all.rbegin(), lastDrive, isSay), lastDrive) << eventLog();
+  EXPECT_TRUE(recorder.reached("CompletedTour", NodeStatus::SUCCESS)) << eventLog();
+}
+
+// A stop's bridge line is said on the way to it: after "follow me", before
+// the arrival line and the stop's own words.
+TEST_F(ScenarioTest, BridgeLineIsSaidOnTheWayToItsStop) {
+  YAML::Node kb = YAML::LoadFile(dataPath("decEnvironmentKnowledgeBase_short.yaml"));
+  const std::string second = kb["tour_specification"][1].as<std::string>();
+  kb["locations"][second]["bridge_message_english"] = "Next, something special.";
+  const std::string file = ::testing::TempDir() + "behavior_controller_bridge_kb.yaml";
+  std::ofstream(file) << kb;
+  ASSERT_NO_FATAL_FAILURE(
+    loadKnowledgeBase(std::filesystem::relative(file, dataPath("")).string()));
+  startWorld("yes please");
+  auto tree = treeFromFile(dataPath("dec_Tour.xml"), tourBlackboard());
+  ASSERT_EQ(tickUntilDone(tree, milliseconds(120000)), NodeStatus::SUCCESS) << eventLog();
+
+  const LocationInfo stop = KnowledgeManager::instance().getLocationInfo(second);
+  const Events said = events("say");
+  const auto bridge = std::find(said.begin(), said.end(), "say Next, something special.");
+  ASSERT_NE(bridge, said.end()) << eventLog();
+  EXPECT_EQ(std::count(said.begin(), said.end(), "say Next, something special."), 1);
+  ASSERT_NE(bridge, said.begin());
+  EXPECT_EQ(*(bridge - 1), say("follow_me_speech")) << eventLog();
+  const auto words = std::find(bridge, said.end(), "say " + stop.gestureMessage);
+  EXPECT_NE(words, said.end()) << eventLog();
+}
+
+// A stop with point_at_exhibit false (a booth right beside it): no turn to it
+// and no pointing, but the same words and the question after it.
+TEST_F(ScenarioTest, StopWithoutPointingIsDescribedFacingTheVisitors) {
+  YAML::Node kb = YAML::LoadFile(dataPath("decEnvironmentKnowledgeBase_short.yaml"));
+  const std::string second = kb["tour_specification"][1].as<std::string>();
+  kb["locations"][second]["point_at_exhibit"] = false;
+  const std::string file = ::testing::TempDir() + "behavior_controller_no_point_kb.yaml";
+  std::ofstream(file) << kb;
+  ASSERT_NO_FATAL_FAILURE(
+    loadKnowledgeBase(std::filesystem::relative(file, dataPath("")).string()));
+  startWorld("yes please");
+  auto tree = treeFromFile(dataPath("dec_Tour.xml"), tourBlackboard());
+  StatusRecorder recorder(tree);
+  ASSERT_EQ(tickUntilDone(tree, milliseconds(120000)), NodeStatus::SUCCESS) << eventLog();
+
+  const LocationInfo stop = KnowledgeManager::instance().getLocationInfo(second);
+  ASSERT_FALSE(stop.pointAtExhibit);
+  const auto & target = stop.gestureTarget;
+  EXPECT_TRUE(events(describePoint(target.x, target.y, target.z)).empty()) << eventLog();
+  if (const double turn = turnToPoint(stop); turn != 0.0) {
+    EXPECT_TRUE(events(describeSpin(turn)).empty()) << eventLog();
+  }
+  EXPECT_EQ(events("say " + stop.gestureMessage).size(), 1u) << eventLog();
+  EXPECT_TRUE(recorder.reached("CompletedTour", NodeStatus::SUCCESS)) << eventLog();
 }
 
 // Each norm can be switched off (norm_*), for a study's comparison: then

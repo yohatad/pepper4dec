@@ -205,11 +205,19 @@ TEST(Singletons, KnowledgeManagerLoadsFixturePackage) {
   EXPECT_DOUBLE_EQ(start.gestureTarget.z, 0.75);
   EXPECT_EQ(start.gestureMessage, "This is the test start.");
   EXPECT_EQ(start.closingMessage, "That was the test start.");
+  EXPECT_EQ(start.secondMessage, "And here is a second project.");
+  EXPECT_EQ(start.secondImage, "images/second.png");
+  EXPECT_EQ(start.bridgeMessage, "Let us go to the start.");
+  EXPECT_TRUE(start.pointAtExhibit);      // absent: point
 
   auto booth = km.getLocationInfo("booth");
   EXPECT_EQ(booth.description, "Test booth");
   EXPECT_EQ(booth.gestureMessage, "");    // empty message is allowed
   EXPECT_EQ(booth.closingMessage, "");    // optional, absent here
+  EXPECT_EQ(booth.secondMessage, "");     // optional, absent here
+  EXPECT_EQ(booth.secondImage, "");
+  EXPECT_EQ(booth.bridgeMessage, "");     // optional, absent here
+  EXPECT_FALSE(booth.pointAtExhibit);
   EXPECT_EQ(booth.culturalKnowledge, (std::vector<std::string>{"TestNorm", "OtherNorm"}));
 
   // The culture knowledge base's values, as text; utility_phrases is not one
@@ -259,6 +267,31 @@ TEST(Singletons, EnvironmentPhrasesReplaceTheCultureDefaults) {
     std::string::npos);
   EXPECT_EQ(km.getUtilityPhrase("welcome_speech"), "Hello {title}, and welcome!");
   EXPECT_EQ(km.getUtilityPhrase("follow_me_speech"), culture_default);  // not overridden
+  // No greeting_pose: none, not one left over from a knowledge base before
+  EXPECT_FALSE(km.getGreetingPose().has_value());
+}
+
+// point_at_exhibit must be true or false.
+TEST(KnowledgeBaseValidator, RejectsAPointAtExhibitThatIsNotABool) {
+  const std::string fixture = std::string(kFixtureDir) + "/data/testEnvKB.yaml";
+  const std::string bad = ::testing::TempDir() + "behavior_controller_bad_point.yaml";
+  YAML::Node kb = YAML::LoadFile(fixture);
+  kb["locations"]["booth"]["point_at_exhibit"] = "sometimes";
+  std::ofstream(bad) << kb;
+  EXPECT_FALSE(behavior_controller::validateEnvironmentKnowledgeBase(bad));
+}
+
+// greeting_pose is checked like standby_pose: x, y, theta in [0, 360].
+TEST(KnowledgeBaseValidator, RejectsABadGreetingPose) {
+  const std::string fixture = std::string(kFixtureDir) + "/data/testEnvKB.yaml";
+  const std::string bad = ::testing::TempDir() + "behavior_controller_bad_greeting.yaml";
+  YAML::Node kb = YAML::LoadFile(fixture);
+  kb["greeting_pose"]["theta"] = 400.0;
+  std::ofstream(bad) << kb;
+  EXPECT_FALSE(behavior_controller::validateEnvironmentKnowledgeBase(bad));
+  kb["greeting_pose"] = "the front";
+  std::ofstream(bad) << kb;
+  EXPECT_FALSE(behavior_controller::validateEnvironmentKnowledgeBase(bad));
 }
 
 // A phrase an environment replaces loses the culture's age variants of it:

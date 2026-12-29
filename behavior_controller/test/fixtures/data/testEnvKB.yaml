@@ -23,6 +23,9 @@ locations:
       z: 0.75
     gesture_message_english: "This is the test start."
     closing_message_english: "That was the test start."
+    second_message_english: "And here is a second project."
+    second_image: "images/second.png"
+    bridge_message_english: "Let us go to the start."
     cultural_knowledge: ["TestNorm"]
 
   booth:
@@ -36,4 +39,5 @@ locations:
       y: 8.0
       z: 0.0
     gesture_message_english: ""
+    point_at_exhibit: false
     cultural_knowledge: ["TestNorm", "OtherNorm"]

@@ -1176,11 +1176,15 @@ TEST_F(BtRosTest, TourLoopNodesWalkTheExhibitQueueInOrder) {
          <IsListWithExhibit/>
          <SelectExhibit exhibit_speech="{first_speech}"
            exhibit_closing_speech="{first_closing}" exhibit_goal_x="{first_x}"
+           exhibit_second_speech="{first_second}" exhibit_second_image="{first_second_image}"
+           exhibit_bridge_speech="{first_bridge}" exhibit_point="{first_point}"
            exhibit_goal_y="{first_y}" exhibit_location_x="{first_target_x}"
            exhibit_location_y="{first_target_y}" exhibit_location_z="{first_target_z}"/>
          <PopExhibitFromList remaining_count="{after_first}"/>
          <IsListWithExhibit/>
          <SelectExhibit exhibit_closing_speech="{second_closing}"
+           exhibit_second_speech="{second_second}" exhibit_second_image="{second_second_image}"
+           exhibit_bridge_speech="{second_bridge}" exhibit_point="{second_point}"
            exhibit_goal_x="{second_x}" exhibit_goal_y="{second_y}"
            exhibit_location_x="{second_target_x}"/>
          <PopExhibitFromList remaining_count="{after_second}"/>
@@ -1192,6 +1196,14 @@ TEST_F(BtRosTest, TourLoopNodesWalkTheExhibitQueueInOrder) {
   EXPECT_EQ(bb->get<std::string>("first_speech"), "This is the test start.");
   EXPECT_EQ(bb->get<std::string>("first_closing"), "That was the test start.");
   EXPECT_EQ(bb->get<std::string>("second_closing"), "");
+  EXPECT_EQ(bb->get<std::string>("first_second"), "And here is a second project.");
+  EXPECT_EQ(bb->get<std::string>("first_second_image"), "images/second.png");
+  EXPECT_EQ(bb->get<std::string>("second_second"), "");
+  EXPECT_EQ(bb->get<std::string>("second_second_image"), "");
+  EXPECT_EQ(bb->get<std::string>("first_bridge"), "Let us go to the start.");
+  EXPECT_EQ(bb->get<std::string>("second_bridge"), "");
+  EXPECT_TRUE(bb->get<bool>("first_point"));
+  EXPECT_FALSE(bb->get<bool>("second_point"));
   EXPECT_DOUBLE_EQ(bb->get<double>("first_x"), 4.0);
   EXPECT_DOUBLE_EQ(bb->get<double>("first_y"), 0.5);
   EXPECT_DOUBLE_EQ(bb->get<double>("first_target_x"), 1.0);

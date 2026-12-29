@@ -403,6 +403,10 @@ from the `visitor_cooldown` parameter.
 | `exhibit_goal_theta` | double | `SelectExhibit` (radians; the KB gives degrees) | `Navigate`, `TurnTo` |
 | `exhibit_speech` | string | `SelectExhibit` (`gesture_message_english`) | `TTS`, while pointing |
 | `exhibit_closing_speech` | string | `SelectExhibit` (`closing_message_english`, optional) | `TTS`, after pointing |
+| `exhibit_second_speech` | string | `SelectExhibit` (`second_message_english`, optional) | `TTS`, after the closing message |
+| `exhibit_second_image` | string | `SelectExhibit` (`second_image`, optional) | `TabletDisplay`, as the second part starts |
+| `exhibit_bridge_speech` | string | `SelectExhibit` (`bridge_message_english`, optional) | `TTS`, while driving to the stop |
+| `exhibit_point` | bool | `SelectExhibit` (`point_at_exhibit`, optional, true when absent) | `_skipIf` of the turn to the exhibit and the pointing |
 | `exhibit_location_x` | double | `SelectExhibit` | `TurnTo`, `Gesture` |
 | `exhibit_location_y` | double | `SelectExhibit` | `TurnTo`, `Gesture` |
 | `exhibit_location_z` | double | `SelectExhibit` | `Gesture` |

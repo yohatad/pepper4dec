@@ -121,6 +121,20 @@ struct LocationInfo
   /// image (optional): the exhibit's picture for the tablet, a path in the
   /// tablet page's folder (tablet_display/html), e.g. "images/roomba.jpg".
   std::string image;
+  /// second_message_english (optional): said after the closing message,
+  /// about the stop's second project; "" when absent.
+  std::string secondMessage;
+  /// second_image (optional): the tablet's picture from the start of
+  /// secondMessage, so the picture changes as Pepper turns to that project.
+  std::string secondImage;
+  /// bridge_message_english (optional): said while Pepper drives to the
+  /// stop, after "follow me", leading on to it; "" when absent (then
+  /// drive_speech, as on any drive).
+  std::string bridgeMessage;
+  /// point_at_exhibit (optional, true when absent): false describes the
+  /// exhibit without turning to it and pointing (a booth right beside the
+  /// stop: user, 2026-12-29).
+  bool pointAtExhibit = true;
 };
 
 /** @brief The ordered list of exhibit location IDs making up one tour. */
@@ -1049,10 +1063,14 @@ public:
  * @class SelectExhibit
  * @brief Selects the exhibit at the front of exhibit_queue.
  *
- * Looks up the corresponding LocationInfo in KnowledgeManager and writes 8
+ * Looks up the corresponding LocationInfo in KnowledgeManager and writes these
  * blackboard keys consumed by NavigateToLocation and PresentExhibit:
  *   {exhibit_speech}         ← LocationInfo.gestureMessage
  *   {exhibit_closing_speech} ← LocationInfo.closingMessage
+ *   {exhibit_second_speech}  ← LocationInfo.secondMessage
+ *   {exhibit_second_image}   ← LocationInfo.secondImage
+ *   {exhibit_bridge_speech}  ← LocationInfo.bridgeMessage
+ *   {exhibit_point}          ← LocationInfo.pointAtExhibit
  *   {exhibit_goal_x/y/theta} ← LocationInfo.robotPose
  *   {exhibit_location_x/y/z} ← LocationInfo.gestureTarget
  * Does NOT pop the queue — that is deferred to PopExhibitFromList.
@@ -1535,6 +1553,10 @@ BT::Blackboard::Ptr createRootBlackboard();
  *   - gesture_target              (map: x, y, z numeric; z in [0, 3] m)
  *   - gesture_message_english     (string, may be empty)
  *   - closing_message_english     (string, optional)
+ *   - second_message_english      (string, optional)
+ *   - second_image                (string, optional)
+ *   - bridge_message_english      (string, optional)
+ *   - point_at_exhibit            (bool, optional)
  *   - cultural_knowledge          (non-empty sequence of non-empty strings)
  *
  * Errors are logged via RCLCPP_ERROR and the function returns false on the

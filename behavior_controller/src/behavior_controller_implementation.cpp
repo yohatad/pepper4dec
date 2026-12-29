@@ -2041,6 +2041,19 @@ BT::PortsList SelectExhibit::providedPorts()
       "exhibit_name", "The stop's robot_location_description, for the tablet"),
     BT::OutputPort<std::string>(
       "exhibit_image", "The stop's image for the tablet (empty when it has none)"),
+    BT::OutputPort<std::string>(
+      "exhibit_second_speech",
+      "Said after the closing message, about the stop's second project "
+      "(second_message_english; empty when absent)"),
+    BT::OutputPort<std::string>(
+      "exhibit_second_image",
+      "The tablet's picture while the second part is said (second_image; empty when absent)"),
+    BT::OutputPort<std::string>(
+      "exhibit_bridge_speech",
+      "Said while driving to the stop (bridge_message_english; empty when absent)"),
+    BT::OutputPort<bool>(
+      "exhibit_point",
+      "Turn to the exhibit and point at it (point_at_exhibit; true when absent)"),
   };
 }
 
@@ -2061,6 +2074,10 @@ BT::NodeStatus SelectExhibit::tick()
   setOutput("exhibit_closing_speech", info.closingMessage);
   setOutput("exhibit_name", info.description);
   setOutput("exhibit_image", info.image);
+  setOutput("exhibit_second_speech", info.secondMessage);
+  setOutput("exhibit_second_image", info.secondImage);
+  setOutput("exhibit_bridge_speech", info.bridgeMessage);
+  setOutput("exhibit_point", info.pointAtExhibit);
   setOutput("exhibit_goal_x", info.robotPose.x);
   setOutput("exhibit_goal_y", info.robotPose.y);
   // The knowledge base gives the heading in degrees; Navigate takes radians.

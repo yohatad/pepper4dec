@@ -324,7 +324,11 @@
                         exhibit_location_z="{exhibit_location_z}"
                         exhibit_bow_respect="{exhibit_bow_respect}"
                         exhibit_name="{exhibit_name}"
-                        exhibit_image="{exhibit_image}"/>
+                        exhibit_image="{exhibit_image}"
+                        exhibit_second_speech="{exhibit_second_speech}"
+                        exhibit_second_image="{exhibit_second_image}"
+                        exhibit_bridge_speech="{exhibit_bridge_speech}"
+                        exhibit_point="{exhibit_point}"/>
                 <Action ID="TabletDisplay" view="tour" title="{tablet_tour_title}" _skipIf="!tablet"/>
                 <!-- Already there (the first stop is often the standby pose):
                      no "follow me" and no arrival line. -->
@@ -337,8 +341,16 @@
                 </ForceSuccess>
                 <Action ID="TTS" text="{follow_me_speech}" _skipIf="at_stop"/>
 
-                <!-- Navigate to location with recovery -->
-                <SubTree ID="NavigateToLocation" _autoremap="true"/>
+                <!-- Navigate to location with recovery. A stop's bridge line
+                     (bridge_message_english) is said on the way, leading on
+                     to it, instead of drive_speech (user, 2026-12-28) -->
+                <Script code="drive_line := drive_speech"/>
+                <Script code="drive_line := ''" _skipIf="at_stop || exhibit_bridge_speech == ''"/>
+                <Parallel success_count="-1" failure_count="1" name="DriveWithBridge">
+                  <SubTree ID="NavigateToLocation" _autoremap="true"/>
+                  <Action ID="TTS" text="{exhibit_bridge_speech}"
+                          _skipIf="at_stop || exhibit_bridge_speech == ''"/>
+                </Parallel>
                 <Script code="failed_drives := 0"/>
 
                 <!-- Speak only once the visitor has caught up -->
@@ -351,7 +363,8 @@
                      direction, point while speaking, turn back to the visitors
                      and say the closing message, if there is one.
                      A stop with no target (0, 0, 0), such as the start and end
-                     stops, is described without turning or pointing; one with no
+                     stops, or with point_at_exhibit false (a booth right beside
+                     it), is described without turning or pointing; one with no
                      gesture_message_english is pointed at in silence. A failed
                      turn or gesture does not fail the stop: only a failed drive
                      skips it with the "cannot get to this exhibit" apology.
@@ -371,7 +384,7 @@
                   </ForceSuccess>
 
                   <Sequence name="TurnToExhibit"
-                            _skipIf="exhibit_location_x == 0 &amp;&amp; exhibit_location_y == 0 &amp;&amp; exhibit_location_z == 0">
+                            _skipIf="!exhibit_point || (exhibit_location_x == 0 &amp;&amp; exhibit_location_y == 0 &amp;&amp; exhibit_location_z == 0)">
                     <Action ID="SetOvertAttention" enabled="false"/>
                     <ForceSuccess>
                       <!-- The right hand points (norm_right_hand_pointing,
@@ -391,7 +404,7 @@
                             _skipIf="exhibit_speech == ''"/>
                     <Sequence name="PointThenFaceVisitor">
                       <Sequence name="PointAndTurnBack"
-                                _skipIf="exhibit_location_x == 0 &amp;&amp; exhibit_location_y == 0 &amp;&amp; exhibit_location_z == 0">
+                                _skipIf="!exhibit_point || (exhibit_location_x == 0 &amp;&amp; exhibit_location_y == 0 &amp;&amp; exhibit_location_z == 0)">
                         <Fallback name="PointAtExhibit">
                           <Action ID="Gesture"
                                   gesture_type="deictic"
@@ -413,6 +426,16 @@
 
                   <Action ID="TTS" text="{exhibit_closing_speech}"
                           _skipIf="exhibit_closing_speech == ''"/>
+
+                  <!-- The stop's second project, if it has one: its picture
+                       on the tablet as Pepper starts on it, so the picture
+                       follows what Pepper says -->
+                  <Sequence name="SecondPart" _skipIf="exhibit_second_speech == ''">
+                    <Action ID="TabletDisplay" view="exhibit" title="{exhibit_name}"
+                            image="{exhibit_second_image}"
+                            _skipIf="!tablet || exhibit_second_image == ''"/>
+                    <Action ID="TTS" text="{exhibit_second_speech}"/>
+                  </Sequence>
                 </Sequence>
 
                 <!-- Mark exhibit as visited -->
@@ -771,7 +794,7 @@
                 goal_x="{exhibit_goal_x}"
                 goal_y="{exhibit_goal_y}"
                 goal_theta="{exhibit_goal_theta}"
-                drive_speech="{drive_speech}"
+                drive_speech="{drive_line}"
                 recovery_speech="{recovery_speech}"
                 blocked_speech="{blocked_speech}"
                 />
@@ -883,6 +906,10 @@
       <output_port name="exhibit_bow_respect">The stop's cultural_knowledge has BowExtentRespect</output_port>
       <output_port name="exhibit_name">The stop's robot_location_description, for the tablet</output_port>
       <output_port name="exhibit_image">The stop's image for the tablet (empty when it has none)</output_port>
+      <output_port name="exhibit_second_speech">Said after the closing message, about the stop's second project (second_message_english, empty when absent)</output_port>
+      <output_port name="exhibit_second_image">The tablet's picture while the second part is said (second_image, empty when absent)</output_port>
+      <output_port name="exhibit_bridge_speech">Said while driving to the stop (bridge_message_english, empty when absent)</output_port>
+      <output_port name="exhibit_point">Turn to the exhibit and point at it (point_at_exhibit, true when absent)</output_port>
     </Action>
 
     <Action ID="TabletDisplay">
