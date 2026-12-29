@@ -4,6 +4,12 @@
 # key-coercion path in the loader and validator.
 tour_specification: [1, booth]
 
+# Where Pepper comes to greet a visitor seen from the standby pose
+greeting_pose:
+  x: 3.5
+  y: 1.0
+  theta: 180.0
+
 locations:
   1:
     robot_location_description: "Test starting location"

@@ -65,6 +65,10 @@ behavior_controller:
     # =========================================================================
     # Greet only someone who makes eye contact within greet_distance (m).
     greet_distance: 2.0
+    # With a greeting_pose (the DEC's dock setup): from the dock, notice
+    # someone who makes eye contact within notice_distance (m), come to the
+    # front and greet them there
+    notice_distance: 6.0
     # At each stop, speak once someone is within follow_distance (m). Wait up
     # to visitor_wait seconds, ask "Shall I wait for you?", wait again, and
     # end the tour if nobody comes.

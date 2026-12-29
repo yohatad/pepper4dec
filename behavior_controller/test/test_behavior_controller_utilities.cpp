@@ -19,6 +19,7 @@
  */
 
 #include <gtest/gtest.h>
+#include <yaml-cpp/yaml.h>
 
 #include <filesystem>
 #include <fstream>
@@ -219,6 +220,12 @@ TEST(Singletons, KnowledgeManagerLoadsFixturePackage) {
 
   EXPECT_THROW(km.getLocationInfo("ghost"), std::runtime_error);
 
+  // The optional greeting pose, theta in degrees as written
+  ASSERT_TRUE(km.getGreetingPose().has_value());
+  EXPECT_DOUBLE_EQ(km.getGreetingPose()->x, 3.5);
+  EXPECT_DOUBLE_EQ(km.getGreetingPose()->y, 1.0);
+  EXPECT_DOUBLE_EQ(km.getGreetingPose()->theta, 180.0);
+
   // Tour specification preserves order and coerces integer IDs to strings.
   auto tour = km.getTourSpecification();
   ASSERT_EQ(tour.getLocationCount(), 2u);
@@ -321,6 +328,7 @@ TEST(ConfigManager, TourFlowDefaultsAndOverrides) {
   ASSERT_TRUE(ConfigManager::instance().loadFromFile(config));
   const auto & loaded = ConfigManager::instance().getTourFlow();
   EXPECT_DOUBLE_EQ(loaded.greetDistance, 2.0);
+  EXPECT_DOUBLE_EQ(loaded.noticeDistance, 6.0);
   EXPECT_DOUBLE_EQ(loaded.followDistance, 1.5);
   EXPECT_DOUBLE_EQ(loaded.visitorWait, 10.0);
   EXPECT_DOUBLE_EQ(loaded.tourTimeLimit, 1200.0);
@@ -329,11 +337,13 @@ TEST(ConfigManager, TourFlowDefaultsAndOverrides) {
   EXPECT_EQ(loaded.tourLogDirectory, "~/.ros/tours");
 
   std::ofstream(config) <<
-    "greet_distance: 2.5\nfollow_distance: 1.0\nvisitor_wait: 5.0\ntour_time_limit: 0.0\n"
+    "greet_distance: 2.5\nnotice_distance: 4.0\nfollow_distance: 1.0\nvisitor_wait: 5.0\n"
+    "tour_time_limit: 0.0\n"
     "stop_time_limit: 60.0\nmin_battery_percent: 0\ntour_log_directory: \"\"\n";
   ASSERT_TRUE(ConfigManager::instance().loadFromFile(config));
   const auto & set = ConfigManager::instance().getTourFlow();
   EXPECT_DOUBLE_EQ(set.greetDistance, 2.5);
+  EXPECT_DOUBLE_EQ(set.noticeDistance, 4.0);
   EXPECT_DOUBLE_EQ(set.followDistance, 1.0);
   EXPECT_DOUBLE_EQ(set.visitorWait, 5.0);
   EXPECT_DOUBLE_EQ(set.tourTimeLimit, 0.0);

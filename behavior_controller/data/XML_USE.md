@@ -395,6 +395,9 @@ from the `visitor_cooldown` parameter.
 | `maybe_another_time_speech` | string | `cultureKnowledgeBase.yaml` `utility_phrases` | `SpeechWithFeedback` |
 | `follow_me_speech` | string | `cultureKnowledgeBase.yaml` `utility_phrases` | `SpeechWithFeedback` |
 | `brief_goodbye_speech` | string | `cultureKnowledgeBase.yaml` `utility_phrases` | `SpeechWithFeedback` |
+| `standby_x`, `standby_y`, `standby_theta` | double | the environment knowledge base's `standby_pose` (theta in radians) | `Navigate` in `DriveToStandby` |
+| `greeting_pose` | bool | whether the environment knowledge base has a `greeting_pose` | `_skipIf` of `ComeToTheFront`, and of the drive to standby before the tour |
+| `greeting_x`, `greeting_y`, `greeting_theta` | double | the environment knowledge base's `greeting_pose` (theta in radians; the standby pose without one) | `Navigate` in `DriveToGreeting` |
 | `exhibit_goal_x` | double | `SelectExhibit` | `Navigate` |
 | `exhibit_goal_y` | double | `SelectExhibit` | `Navigate` |
 | `exhibit_goal_theta` | double | `SelectExhibit` (radians; the KB gives degrees) | `Navigate`, `TurnTo` |

@@ -64,6 +64,7 @@ bool ConfigManager::loadFromFile(const std::string & configPath)
       config["older_volume_scale"].as<double>(defaults.olderVolumeScale);
     const TourFlow flow;
     tourFlow.greetDistance = config["greet_distance"].as<double>(flow.greetDistance);
+    tourFlow.noticeDistance = config["notice_distance"].as<double>(flow.noticeDistance);
     tourFlow.followDistance = config["follow_distance"].as<double>(flow.followDistance);
     tourFlow.visitorWait = config["visitor_wait"].as<double>(flow.visitorWait);
     tourFlow.tourTimeLimit = config["tour_time_limit"].as<double>(flow.tourTimeLimit);
@@ -116,6 +117,7 @@ void ConfigManager::loadFromParameters(rclcpp_lifecycle::LifecycleNode & node)
   visitorAdaptation.olderMinAge = node.get_parameter("older_min_age").as_double();
   visitorAdaptation.olderVolumeScale = node.get_parameter("older_volume_scale").as_double();
   tourFlow.greetDistance = node.get_parameter("greet_distance").as_double();
+  tourFlow.noticeDistance = node.get_parameter("notice_distance").as_double();
   tourFlow.followDistance = node.get_parameter("follow_distance").as_double();
   tourFlow.visitorWait = node.get_parameter("visitor_wait").as_double();
   tourFlow.tourTimeLimit = node.get_parameter("tour_time_limit").as_double();
@@ -205,6 +207,7 @@ bool KnowledgeManager::loadFromPackage(const std::string & packagePath)
     locations.clear();
     tourSpec.reset();
     standbyPose = RobotPose(4.0, 6.8, 90.0);
+    greetingPose.reset();
     idleAnimation = true;
     loaded = false;
 
@@ -275,6 +278,13 @@ bool KnowledgeManager::loadFromPackage(const std::string & packagePath)
       const auto & standby = envConfig["standby_pose"];
       standbyPose = RobotPose(
         standby["x"].as<double>(), standby["y"].as<double>(), standby["theta"].as<double>());
+    }
+
+    // greeting_pose is optional: greet at the standby pose when absent.
+    if (envConfig["greeting_pose"]) {
+      const auto & greeting = envConfig["greeting_pose"];
+      greetingPose = RobotPose(
+        greeting["x"].as<double>(), greeting["y"].as<double>(), greeting["theta"].as<double>());
     }
 
     // idle_animation is optional: on when absent.
@@ -731,26 +741,30 @@ bool validateEnvironmentKnowledgeBase(const std::string & filePath)
     }
   }
 
-  // --- standby_pose: optional map with x, y (numeric), theta in [0, 360] ---
-  if (root["standby_pose"]) {
-    const auto & standby = root["standby_pose"];
-    if (!standby.IsMap()) {
-      RCLCPP_ERROR(logger, "[KB Validation] 'standby_pose' must be a map with x, y, theta");
+  // --- standby_pose, greeting_pose: optional maps with x, y (numeric),
+  // theta in [0, 360] ---
+  for (const char * key : {"standby_pose", "greeting_pose"}) {
+    if (!root[key]) {
+      continue;
+    }
+    const auto & pose = root[key];
+    if (!pose.IsMap()) {
+      RCLCPP_ERROR(logger, "[KB Validation] '%s' must be a map with x, y, theta", key);
       valid = false;
-    } else {
-      for (const char * field : {"x", "y", "theta"}) {
-        try {
-          const double value = standby[field].as<double>();
-          if (std::string(field) == "theta" && (value < 0.0 || value > 360.0)) {
-            RCLCPP_ERROR(
-              logger, "[KB Validation] standby_pose.theta=%.2f is outside [0, 360]", value);
-            valid = false;
-          }
-        } catch (const YAML::Exception &) {
+      continue;
+    }
+    for (const char * field : {"x", "y", "theta"}) {
+      try {
+        const double value = pose[field].as<double>();
+        if (std::string(field) == "theta" && (value < 0.0 || value > 360.0)) {
           RCLCPP_ERROR(
-            logger, "[KB Validation] standby_pose.%s is missing or not numeric", field);
+            logger, "[KB Validation] %s.theta=%.2f is outside [0, 360]", key, value);
           valid = false;
         }
+      } catch (const YAML::Exception &) {
+        RCLCPP_ERROR(
+          logger, "[KB Validation] %s.%s is missing or not numeric", key, field);
+        valid = false;
       }
     }
   }

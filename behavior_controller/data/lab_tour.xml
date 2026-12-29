@@ -12,6 +12,14 @@
   lab and the DEC (exhibits, welcome, tour question, the standby pose the tour
   starts from and returns to) is in the environment knowledge base.
 
+  Where Pepper waits, greets and ends: it waits silently at the standby pose
+  (the dock, at the DEC). With a greeting_pose in the knowledge base, it
+  first comes to it for a visitor it has seen and greets them there
+  (ComeToTheFront), and starts the tour from there; without one it greets at
+  the standby pose and starts from it. The goodbye is said where the tour
+  ends (the last stop); then Pepper drives back to the standby pose without
+  a word.
+
   The idle animation (AnimateBehavior) runs only while Pepper waits for a
   visitor (DetectVisitor, and the cooldown after a tour), and stops
   (StopAnimateBehavior) before it first speaks: from then until the goodbye,
@@ -76,6 +84,9 @@
            Pepper waits for a visitor -->
       <Action ID="TabletDisplay" view="idle" _skipIf="!tablet"/>
       <SubTree ID="DetectVisitor" _autoremap="true"/>
+      <!-- Nothing is said at the standby pose: with a greeting_pose, Pepper
+           first comes to the front for the visitor (user, 2026-12-28) -->
+      <SubTree ID="ComeToTheFront" _autoremap="true" _skipIf="!greeting_pose"/>
       <Action ID="StartTimer" time="{tour_start}"/>
       <SubTree ID="EngageVisitor" _autoremap="true"/>
 
@@ -128,13 +139,36 @@
         </Sequence>
       </Fallback>
       <!-- Animate in background while waiting for a visitor: someone who
-           makes eye contact within greet_distance. The Parallel succeeds as
+           makes eye contact within notice_distance (greet_distance unless
+           Pepper comes to the front for them). The Parallel succeeds as
            soon as IsMutualGazeDiscovered does, then halts AnimateBehavior
            cleanly. -->
       <Parallel success_count="1" failure_count="1" name="AnimateWhileDetecting">
         <Action ID="AnimateBehavior" _skipIf="!idle_animation" behavior_type="All" selected_range="0.5" duration_seconds="0"/>
-        <Action ID="IsMutualGazeDiscovered" timeout="30.0" max_distance="{greet_distance}"/>
+        <Action ID="IsMutualGazeDiscovered" timeout="30.0" max_distance="{notice_distance}"/>
       </Parallel>
+    </Sequence>
+  </BehaviorTree>
+
+  <!-- I b. Come to the front: from the standby pose (the dock) to the
+       greeting_pose, silently, and greet only once someone makes eye contact
+       there. A failed drive greets from where Pepper is; nobody at the front
+       within 30 s: back to the standby pose, silently, and the tree starts
+       again (FAILURE). -->
+  <BehaviorTree ID="ComeToTheFront">
+    <Sequence name="ComeToTheFrontSequence">
+      <Action ID="StopAnimateBehavior" _skipIf="!idle_animation"/>
+      <ForceSuccess>
+        <SubTree ID="DriveToGreeting" _autoremap="true"/>
+      </ForceSuccess>
+      <Fallback name="VisitorAtTheFront">
+        <Action ID="IsMutualGazeDiscovered" timeout="30.0" max_distance="{greet_distance}"/>
+        <Sequence name="NobodyAtTheFront">
+          <Action ID="LogEvent" level="info" message="Nobody at the front: back to standby"/>
+          <ForceSuccess><SubTree ID="DriveToStandby" _autoremap="true"/></ForceSuccess>
+          <AlwaysFailure/>
+        </Sequence>
+      </Fallback>
     </Sequence>
   </BehaviorTree>
 
@@ -261,8 +295,9 @@
   <BehaviorTree ID="VisitExhibit">
     <Sequence name="VisitExhibitSequence">
       <Action ID="RetrieveListOfExhibits" exhibit_list="{exhibit_queue}"/>
-      <!-- Return to starting position before beginning the tour loop -->
-      <SubTree ID="DriveToStandby" _autoremap="true"/>
+      <!-- Start from the standby pose; with a greeting_pose Pepper is
+           already at the front, where it greeted the visitor -->
+      <SubTree ID="DriveToStandby" _autoremap="true" _skipIf="greeting_pose"/>
 
       <!-- Visit exhibits until the queue is empty. WhileDoElse is not a loop
            (it ticks its branch once and returns), so KeepRunningUntilFailure
@@ -690,6 +725,22 @@
        visitors) with overt attention off, as every drive is: attention faces
        the visitor while Pepper speaks, never while it moves. Attention is
        switched back on whether or not the drive succeeds. -->
+  <!-- Drive to the greeting_pose (ComeToTheFront), the same way -->
+  <BehaviorTree ID="DriveToGreeting">
+    <Fallback name="DriveToGreetingOrRestoreAttention">
+      <Sequence>
+        <ForceSuccess><Action ID="SetBodyTurn" enabled="false"/></ForceSuccess>
+        <Action ID="SetOvertAttention" enabled="false"/>
+        <Action ID="Navigate" goal_x="{greeting_x}" goal_y="{greeting_y}" goal_theta="{greeting_theta}"/>
+        <Action ID="SetOvertAttention" enabled="true"/>
+      </Sequence>
+      <Sequence>
+        <Action ID="SetOvertAttention" enabled="true"/>
+        <AlwaysFailure/>
+      </Sequence>
+    </Fallback>
+  </BehaviorTree>
+
   <BehaviorTree ID="DriveToStandby">
     <Fallback name="DriveToStandbyOrRestoreAttention">
       <Sequence>

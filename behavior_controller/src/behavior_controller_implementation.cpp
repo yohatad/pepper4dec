@@ -3166,6 +3166,14 @@ BT::Blackboard::Ptr createRootBlackboard()
   blackboard->set<double>("standby_x", standby.x);
   blackboard->set<double>("standby_y", standby.y);
   blackboard->set<double>("standby_theta", standby.theta * M_PI / 180.0);
+  // Where Pepper comes to greet ({greeting_x/y/theta}); {greeting_pose} false,
+  // and the standby pose's values, when the knowledge base has none.
+  const auto greeting = KnowledgeManager::instance().getGreetingPose();
+  const auto front = greeting.value_or(standby);
+  blackboard->set<bool>("greeting_pose", greeting.has_value());
+  blackboard->set<double>("greeting_x", front.x);
+  blackboard->set<double>("greeting_y", front.y);
+  blackboard->set<double>("greeting_theta", front.theta * M_PI / 180.0);
   // The tours skip their idle animation when the knowledge base turns it off.
   blackboard->set<bool>("idle_animation", KnowledgeManager::instance().isIdleAnimationEnabled());
   // The tours' tablet views and Yes/No buttons (tablet).
@@ -3197,6 +3205,11 @@ BT::Blackboard::Ptr createRootBlackboard()
   // Distances, waits and limits of the tours (TourFlow).
   const TourFlow & flow = ConfigManager::instance().getTourFlow();
   blackboard->set<double>("greet_distance", flow.greetDistance);
+  // From the standby pose: farther with a greeting_pose (Pepper comes to the
+  // visitor), else where it greets
+  blackboard->set<double>(
+    "notice_distance", KnowledgeManager::instance().getGreetingPose().has_value() ?
+    flow.noticeDistance : flow.greetDistance);
   blackboard->set<double>("follow_distance", flow.followDistance);
   blackboard->set<double>("visitor_wait", flow.visitorWait);
   blackboard->set<double>("tour_time_limit", flow.tourTimeLimit);

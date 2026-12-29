@@ -80,6 +80,8 @@
  *       visitor, relative to the configured one (at most 1.0)
  *   greet_distance (double, default: 2.0): greet only after eye contact
  *       within this distance (m)
+ *   notice_distance (double, default: 6.0): with a greeting_pose, notice a
+ *       visitor's eye contact from the standby pose within this distance (m)
  *   follow_distance (double, default: 1.5), visitor_wait (double, default:
  *       10.0): at each stop, wait up to visitor_wait seconds (twice) for
  *       someone within follow_distance before speaking
@@ -162,6 +164,7 @@ BehaviorControllerNode::BehaviorControllerNode()
   declare_parameter<double>("older_volume_scale", adaptation.olderVolumeScale);
   const TourFlow flow;
   declare_parameter<double>("greet_distance", flow.greetDistance);
+  declare_parameter<double>("notice_distance", flow.noticeDistance);
   declare_parameter<double>("follow_distance", flow.followDistance);
   declare_parameter<double>("visitor_wait", flow.visitorWait);
   declare_parameter<double>("tour_time_limit", flow.tourTimeLimit);

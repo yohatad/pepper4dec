@@ -167,6 +167,11 @@ struct TourFlow
 {
   /// Greet only a visitor who makes eye contact within this distance (m).
   double greetDistance = 2.0;
+  /// With a greeting_pose: notice, from the standby pose (the dock), a
+  /// visitor who makes eye contact within this distance (m), and come to the
+  /// front for them (user, 2026-12-28: from the dock, visitors are seen at
+  /// the entrance). Without one, greetDistance is used.
+  double noticeDistance = 6.0;
   /// At each stop, speak once someone is within this distance (m).
   double followDistance = 1.5;
   /// Seconds to wait at a stop for the visitor, before asking and again after.
@@ -290,6 +295,11 @@ public:
   /// knowledge base's standby_pose, or (4.0, 6.8, 90 deg), the DEC's, when it
   /// has none. theta in degrees, as in the knowledge base.
   RobotPose getStandbyPose() const {return standbyPose;}
+  /// Where Pepper comes to greet a visitor it has seen from the standby pose
+  /// (the dock, at the DEC): the environment knowledge base's greeting_pose,
+  /// theta in degrees. None when it has none: Pepper greets at the standby
+  /// pose and starts the tour from there.
+  std::optional<RobotPose> getGreetingPose() const {return greetingPose;}
   /// The environment knowledge base's idle_animation (default true): false
   /// skips the tours' AnimateBehavior/StopAnimateBehavior (blackboard
   /// {idle_animation}).
@@ -310,6 +320,7 @@ private:
   std::unordered_map<std::string, LocationInfo> locations;
   std::optional<TourSpec> tourSpec;
   RobotPose standbyPose{4.0, 6.8, 90.0};
+  std::optional<RobotPose> greetingPose;
   bool idleAnimation = true;
   bool loaded = false;
 

@@ -60,6 +60,7 @@ Managed via `config/behavior_controller_configuration.yaml`:
 | `child_max_age`, `older_min_age` | Age groups in years: child below, older from | `13.0`, `60.0` |
 | `older_volume_scale` | Speech volume for an older visitor, relative to the configured one (at most 1.0) | `1.0` |
 | `greet_distance` | Greet only someone making eye contact within this distance (m) | `2.0` |
+| `notice_distance` | With a `greeting_pose`: from the standby pose (the dock), notice someone making eye contact within this distance (m) and come to the front for them | `6.0` |
 | `follow_distance`, `visitor_wait` | At each stop, wait up to `visitor_wait` s (twice) for someone within `follow_distance` m before speaking | `1.5`, `10.0` |
 | `tour_time_limit`, `stop_time_limit` | Seconds for a tour (no new stop after it) and for a stop's questions; 0: no limit | `1200.0`, `300.0` |
 | `min_battery_percent` | Engage no visitor below this battery charge (naoqi_driver's `/diagnostics`); 0: no check | `20` |
