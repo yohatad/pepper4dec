@@ -1,5 +1,11 @@
 # Environment Knowledge Base
-tour_specification: [1, 2, 3, 4, 5, 6, 7, 8, 9]
+# The DEC's booths as in the photos of the hall (2026-12-28): Pre-Registration,
+# Identity Registry, Subsidy Management, Mojashop & Bank Agent, Connectivity,
+# Grievance Redressal, Cybersecurity & AI, Operations Monitoring. Their words
+# and pictures are final; the poses and pointing targets are from the old
+# layout and are to be set on the mapped hall (the simulator replaces them
+# with its own: pepper_gazebo dec_world.STOPS).
+tour_specification: [1, 2, 3, 4, 5, 6, 7, 8, 10, 9]
 
 # Replace the culture knowledge base's phrases of the same name. The first
 # stop introduces the place, so the welcome stays short where it does.
@@ -27,7 +33,7 @@ locations:
     cultural_knowledge: ["SymbolicShapeRespect", "BowExtentRespect"]
 
   2:
-    robot_location_description: "DPG/DPI Booth 1"
+    robot_location_description: "Pre-Registration Booth"
     robot_location_pose:
       x: 4.8
       y: 8.0
@@ -36,11 +42,16 @@ locations:
       x: 6.0
       y: 8.0
       z: 0.82
-    gesture_message_english: "Our first stop is the Digital Public Goods and Infrastructure section. Here, we showcase the interoperable building blocks that make up the Upanzi Network. These include our flagship digital public goods: the Upanzi Digital Identity (UDI) system, which provides a secure and user-friendly way for citizens to prove their identity online; the Upanzi Payments System (UPS), which enables seamless digital transactions; and the Upanzi Programs Management System (UPMS), which helps governments efficiently manage social benefit programs. These solutions are designed to be open-source and scalable, allowing them to be adopted and adapted by other countries across Africa and beyond."
+    gesture_message_english: "Our first stop is Pre-Registration, where your journey as a citizen begins: before you get a digital identity, your details are collected and checked."
+    bridge_message_english: "Let me walk you through a citizen's digital life, one booth at a time, starting with the very first step."
+    image: "images/dec/government_outreach_main_tablet.png"
+    closing_message_english: "Getting those details right matters. With Ethiopia's national ID program, we built an open-source system that reads enrollment forms in Amharic and English, trained on more than five thousand consent forms. It speeds up enrollment and reduces data entry errors."
+    second_message_english: "We also grow the people behind digital ID: our Digital ID Hackathon has brought together more than six hundred students from over twenty countries to prototype digital ID solutions for health, finance, agriculture and public services."
+    second_image: "images/dec/digital_id_capacity_tablet.png"
     cultural_knowledge: ["DeicticShape"]
 
   3:
-    robot_location_description: "DPG/DPI Booth 2"
+    robot_location_description: "Identity Registry Booth"
     robot_location_pose:
       x: 4.8
       y: 5.6
@@ -49,11 +60,16 @@ locations:
       x: 6.0
       y: 5.6
       z: 0.82
-    gesture_message_english: "Now that you've seen the building blocks of Upanzi's digital infrastructure, let's put it to use! Think of this like setting up your very first bank account - but done digitally, in minutes, using just your digital ID. No long queues, no paperwork, no hassle. Behind the scenes, we've connected Mifos - a banking platform - into Mojaloop, which is the payment network that links banks, mobile money wallets, and financial services into one system. What that means for you as a citizen is simple: once your account is open, you can send and receive money instantly, whether it's to a friend across town, a business across the country, or even someone in another country entirely. We've also built MojaShop - a digital marketplace where merchants and customers can transact using all these connected tools. And to make sure everything works safely and reliably, the entire system has been put through rigorous security and quality testing. This is what digital financial inclusion looks like in practice."
+    gesture_message_english: "Next is the Identity Registry, where a citizen's fingerprints, iris and face are captured to register their digital identity. These systems must work equally well for everyone."
+    bridge_message_english: "After your details are collected, the next step is proving that you are really you."
+    image: "images/dec/biometric_fairness_framework_tablet.png"
+    closing_message_english: "With Tech5, we audited a facial recognition system using data from ten African countries, and found differences in its errors by age, skin tone and gender, so we are working towards biometric systems that are accurate and inclusive."
+    second_message_english: "Once you have a digital ID, it must also be kept safe. Our research on digital ID wallets, on smart cards and phones, found that many low-cost phones lack secure hardware, and recommends protections such as revoking a lost or stolen device."
+    second_image: "images/dec/id_wallet_security_main_tablet.png"
     cultural_knowledge: ["DeicticShape"]
 
   4:
-    robot_location_description: "Data Exchange Booth 1"
+    robot_location_description: "Subsidy Management Booth"
     robot_location_pose:
       x: 3.2
       y: 1.6
@@ -62,11 +78,15 @@ locations:
       x: 3.2
       y: 0.4
       z: 0.82
-    gesture_message_english: "Now that your account is set up and you can make payments, let's talk about what powers good decisions - data. You know how frustrating it is when information is scattered everywhere and hard to find? That's exactly the problem across Africa - governments, researchers, and businesses all have data, but it's locked away in disconnected systems that don't talk to each other. The Open Data Portal solves that. Think of it as a single library where anyone - a government official, a researcher, a student, or an entrepreneur - can come to find, share, and use data easily. It even uses machine learning to automatically describe datasets and score their quality, so you know what you're working with. Whether it's data on public health, education, agriculture, or finance, it's all here in one place. There's also a built-in community forum where people can collaborate and contribute. This is what turns raw data into real decisions."
+    gesture_message_english: "This is Subsidy Management. Here, the Upanzi Program Management System, or UPMS, manages social protection programs, their beneficiaries, and the subsidies they receive, linked to their digital identity."
+    bridge_message_english: "With a trusted digital identity, a government can send its support straight to the people who need it."
+    image: "images/dec/dpi_stack_diagram2_tablet.png"
+    closing_message_english: "When you claim a benefit, your digital ID is used to check that it is really meant for you. Only the right people can see and change each program's records. And the benefit can then be redeemed at a shop through MojaShop, which you will see at our next stop."
+    point_at_exhibit: false
     cultural_knowledge: ["DeicticShape"]
 
   5:
-    robot_location_description: "Data Exchange Booth 2"
+    robot_location_description: "Mojashop & Bank Agent Booth"
     robot_location_pose:
       x: 1.6
       y: 1.6
@@ -75,7 +95,13 @@ locations:
       x: 1.6
       y: 0.4
       z: 0.82
-    gesture_message_english: "And here is proof of what good data can do in healthcare! We have two projects that show this beautifully. The first is HumekaFL - imagine a mother gives birth in a rural clinic far from any specialist. The doctor needs to know immediately if the baby is in distress. This system listens to the newborn's cry and alerts the doctor within seconds, giving them the information they need to act fast and save that baby's life. Patient data stays on-site, so privacy is protected. The second is our Malaria Diagnosis project. Traditionally, a doctor would spend a long time examining slides under a microscope to identify which type of malaria a patient has. Now, that same diagnosis can be done digitally and quickly, so patients get the right treatment faster. Doctors also have access to a live dashboard showing malaria patterns across regions, helping hospitals prepare and respond before outbreaks get worse. In both cases, the story is the same: better data means faster care, better decisions, and ultimately more lives saved."
+    gesture_message_english: "Now that you've seen the building blocks of Upanzi's digital infrastructure, let's put it to use! Think of this like setting up your very first bank account - but done digitally, in minutes, using just your digital ID."
+    bridge_message_english: "Next, let's talk about money: bank accounts, shops and payments."
+    image: "images/dec/dpi_stack_diagram1_tablet.png"
+    closing_message_english: "No long queues, no paperwork, no hassle. Behind the scenes, we've connected Mifos - a banking platform - into Mojaloop, which is the payment network that links banks, mobile money wallets, and financial services into one system. What that means for you as a citizen is simple: once your account is open, you can send and receive money instantly, whether it's to a friend across town, a business across the country, or even someone in another country entirely. We've also built MojaShop - a digital marketplace where merchants and customers can transact using all these connected tools. And to make sure everything works safely and reliably, the entire system has been put through rigorous security and quality testing. This is what digital financial inclusion looks like in practice."
+    second_message_english: "Agents matter too: our study of mobile money in Kenya and Tanzania found that strict ID checks push people into risky workarounds, such as using someone else's ID. We designed a new way to check identity on the phone itself, with biometrics, so that agents see less of your personal data, and most users preferred it."
+    second_image: "images/dec/mobile_money_kyc_main_tablet.png"
+    point_at_exhibit: false
     cultural_knowledge: ["DeicticShape"]
 
   6:
@@ -88,11 +114,16 @@ locations:
       x: 1.2
       y: 3.2
       z: 0.82
-    gesture_message_english: "All the digital services you've seen today rely on one thing - a reliable internet connection. This is where our connectivity work comes in. Through the Measurement of Internet Resilience Africa Project or MIRA for short working in partnership with the Internet Society, we've built devices that measure internet strength and stability across Africa, starting right here in Kigali and expanding to more countries. Think of it as a health check for the internet - so we know exactly where it's weak and how to fix it. But what about places with no internet at all? Our second initiative tackles just that - a low-cost mesh network using wireless signals that can connect communities without traditional internet. We're already planning to deploy it in a refugee camp with World Vision, to help share health, sanitation, and education content across the camp. Because connectivity isn't a luxury - it's the foundation everything else is built on."
+    gesture_message_english: "All the digital services you've seen today rely on one thing - a reliable internet connection."
+    bridge_message_english: "Next, something that every one of these services quietly depends on."
+    image: "images/dec/mira_main_tablet.png"
+    closing_message_english: "This is where our connectivity work comes in. Through the Measurement of Internet Resilience Africa Project or MIRA for short working in partnership with the Internet Society, we've built devices that measure internet strength and stability across Africa, starting right here in Kigali and expanding to more countries. Think of it as a health check for the internet - so we know exactly where it's weak and how to fix it."
+    second_message_english: "But what about places with no internet at all? Our second initiative tackles just that - a low-cost mesh network using wireless signals that can connect communities without traditional internet. We're already planning to deploy it in a refugee camp with World Vision, to help share health, sanitation, and education content across the camp. Because connectivity isn't a luxury - it's the foundation everything else is built on."
+    second_image: "images/dec/rural_mesh_network_tablet.png"
     cultural_knowledge: ["DeicticShape"]
 
   7:
-    robot_location_description: "Cybersecurity Booth 1"
+    robot_location_description: "Grievance Redressal Booth"
     robot_location_pose:
       x: 2.4
       y: 5.2
@@ -101,11 +132,16 @@ locations:
       x: 1.2
       y: 5.2
       z: 0.82
-    gesture_message_english: ""
+    gesture_message_english: "This is Grievance Redressal, where citizens get help when something goes wrong with a service."
+    bridge_message_english: "And what happens when a citizen is not happy with a service? Let's find out."
+    image: "images/dec/government_outreach_diagram1_tablet.png"
+    closing_message_english: "For Ethiopia's national ID program, we built a chatbot that answers citizens' questions and complaints in several languages, on channels such as Telegram. It cuts the backlog of support requests and gives everyone consistent answers."
+    second_message_english: "To know your rights, our Policy Analyzer uses AI to compare identity and data protection laws from over fifty African countries, and anyone can ask it questions about them."
+    second_image: "images/dec/policy_analyzer_1_tablet.png"
     cultural_knowledge: ["DeicticShape"]
 
   8:
-    robot_location_description: "Cybersecurity Booth 2"
+    robot_location_description: "Cybersecurity & AI Booth"
     robot_location_pose:
       x: 2.4
       y: 7.6
@@ -114,7 +150,32 @@ locations:
       x: 1.2
       y: 7.6
       z: 0.82
-    gesture_message_english: ""
+    gesture_message_english: "Here is Cybersecurity and AI. All these digital services must be safe to use, so we look for weaknesses before attackers do."
+    bridge_message_english: "Next, a booth about trust: keeping citizens and their data safe."
+    image: "images/dec/egov_cybersecurity_main_tablet.png"
+    closing_message_english: "We assessed more than seventy-seven thousand government e-service assets across Africa and found over four hundred confirmed vulnerabilities, with recommendations on how to fix them."
+    second_message_english: "AI can also save lives. Imagine a mother gives birth in a rural clinic far from any specialist. HumekaFL listens to the newborn's cry and alerts the doctor within seconds if the baby is in distress, and patient data stays on-site, so privacy is protected."
+    second_image: "images/dec/humekafl_main_tablet.png"
+    cultural_knowledge: ["DeicticShape"]
+
+  10:
+    robot_location_description: "Operations Monitoring Booth"
+    # Pose and target: placeholders (the ending location, the booth before),
+    # to be set on the mapped hall like the others
+    robot_location_pose:
+      x: 4.0
+      y: 6.8
+      theta: 100.0
+    gesture_target:
+      x: 1.2
+      y: 7.6
+      z: 0.82
+    bridge_message_english: "We have one more booth to see, a little further along this side of the hall."
+    image: "images/dec/security_operations_centre_main_tablet.png"
+    gesture_message_english: "Our last booth is Operations Monitoring. Here, Africa's first academic Security Operations Centre monitors systems, detects suspicious activity, and gives analysts a queue of alerts to investigate and respond to."
+    closing_message_english: "It uses machine learning to spot unusual behaviour, and it trains students in real security operations, helping to close Africa's cybersecurity skills gap. We help universities set up their own, building a network across Africa that shares threat intelligence."
+    second_message_english: "Together with AfricaCERT, we also place honeypots, decoy systems, across networks in Africa, to learn about attacks as they happen and share what we find with security teams and internet providers."
+    second_image: "images/dec/honeynet_soc_tablet.png"
     cultural_knowledge: ["DeicticShape"]
 
   9:
