@@ -87,16 +87,17 @@ std::string tourLogDirectory()
   return ::testing::TempDir() + "behavior_controller_tours";
 }
 
-/// Points ConfigManager at the shipped culture KB and @p environment_kb, then
-/// loads both from the source tree's data/ directory.
-void loadKnowledgeBase(const std::string & environment_kb)
+/// Points ConfigManager at the shipped culture KB and @p environment_kb, plus
+/// any @p extra configuration lines, then loads both KBs from the source
+/// tree's data/ directory.
+void loadKnowledgeBase(const std::string & environment_kb, const std::string & extra = "")
 {
   const std::string config = ::testing::TempDir() + "behavior_controller_scenario_config.yaml";
   // The tour record goes to the test's temporary directory, not ~/.ros/tours.
   std::ofstream(config) <<
     "culture_knowledge_base: \"cultureKnowledgeBase.yaml\"\n"
     "environment_knowledge_base: \"" << environment_kb << "\"\n"
-    "tour_log_directory: \"" << tourLogDirectory() << "\"\n";
+    "tour_log_directory: \"" << tourLogDirectory() << "\"\n" << extra;
   ASSERT_TRUE(ConfigManager::instance().loadFromFile(config));
   ASSERT_TRUE(KnowledgeManager::instance().loadFromPackage(kPackageDir));
   std::filesystem::remove(tourLogDirectory() + "/tours.csv");
@@ -230,25 +231,23 @@ const char * const kTourPhraseKeys[] = {
   "brief_goodbye_speech", "wait_for_visitor_speech", "wait_given_up_speech",
   "still_there_speech", "drive_speech", "recovery_speech", "blocked_speech", "arrival_speech",
   "after_exhibit_speech", "anything_else_speech", "ask_question_speech", "no_answer_speech",
-  "skip_speech", "tour_stopped_speech", "time_up_speech", "kinyarwanda_greeting_speech",
-  "kinyarwanda_thanks_speech", "you_are_welcome_speech"};
+  "skip_speech", "tour_stopped_speech", "time_up_speech", "greeting_speech", "thanks_speech",
+  "kinyarwanda_greeting_speech", "kinyarwanda_thanks_speech", "you_are_welcome_speech"};
 
 /// "say <phrase>" for the culture knowledge base phrase @p id, as said to one
-/// visitor without an age/gender estimate: the formal title (title_neutral,
-/// norm_formal_title), no age variant.
+/// visitor without an age/gender estimate: no title (norm_formal_title is off
+/// by default), no age variant.
 std::string say(const std::string & id)
 {
-  auto & knowledge = KnowledgeManager::instance();
   return "say " + behavior_controller::fillTitle(
-    behavior_controller::phraseVariants(knowledge.getUtilityPhrase(id))[0],
-    knowledge.getUtilityPhrase("title_neutral"));
+    behavior_controller::phraseVariants(KnowledgeManager::instance().getUtilityPhrase(id))[0],
+    "");
 }
 
 /// What Pepper said, as the tests compare it: a phrase's other wordings
 /// (nextVariant says them in turn) as its first, so say(id) matches any.
 std::string canonical(const std::string & text)
 {
-  const std::string title = KnowledgeManager::instance().getUtilityPhrase("title_neutral");
   for (const auto & entry : KnowledgeManager::instance().getUtilityPhrases()) {
     const std::string & phrase = entry.second;
     if (phrase.find(behavior_controller::kVariantSeparator) == std::string::npos) {
@@ -256,8 +255,8 @@ std::string canonical(const std::string & text)
     }
     const auto variants = behavior_controller::phraseVariants(phrase);
     for (const auto & wording : variants) {
-      if (text == behavior_controller::fillTitle(wording, title)) {
-        return behavior_controller::fillTitle(variants[0], title);
+      if (text == behavior_controller::fillTitle(wording, "")) {
+        return behavior_controller::fillTitle(variants[0], "");
       }
     }
   }
@@ -270,19 +269,19 @@ std::string tourQuestion()
   return say("query_tour_speech");
 }
 
-/// What Pepper says from the greeting on: "Muraho" (norm_kinyarwanda_phrases),
-/// its welcome, then @p rest.
+/// What Pepper says from the greeting on: "Hello" (language "en", the
+/// default), its welcome, then @p rest.
 Events greeted(const Events & rest)
 {
-  Events said{say("kinyarwanda_greeting_speech"), say("welcome_speech")};
+  Events said{say("greeting_speech"), say("welcome_speech")};
   said.insert(said.end(), rest.begin(), rest.end());
   return said;
 }
 
-/// Said with the farewell bow: "Murakoze" (norm_kinyarwanda_phrases).
+/// Said with the farewell bow: "Thank you" (language "en", the default).
 std::string farewell()
 {
-  return say("kinyarwanda_thanks_speech");
+  return say("thanks_speech");
 }
 
 /// The node's root blackboard with the pause between visitors set to
@@ -722,7 +721,10 @@ TEST_F(ScenarioTest, InitializeTreeProvidesTheTourPhrases) {
 
   for (const char * key : kTourPhraseKeys) {
     std::string phrase;
-    EXPECT_TRUE(tree.rootBlackboard()->get(key, phrase) && !phrase.empty())
+    // arrival_speech may be empty: the tours then skip it (the lab's stops
+    // open with their own words).
+    const bool may_be_empty = std::string(key) == "arrival_speech";
+    EXPECT_TRUE(tree.rootBlackboard()->get(key, phrase) && (may_be_empty || !phrase.empty()))
       << "{" << key << "} is not set";
   }
   unsigned cooldown_msec = 0;
@@ -801,7 +803,9 @@ TEST_P(TourTest, VisitorWhoAcceptsIsShownEveryExhibitInOrder) {
       if (!info.bridgeMessage.empty()) {
         speech.push_back("say " + info.bridgeMessage);
       }
-      speech.push_back(say("arrival_speech"));
+      if (!KnowledgeManager::instance().getUtilityPhrase("arrival_speech").empty()) {
+        speech.push_back(say("arrival_speech"));
+      }
     }
     at = info.robotPose;
     if (!info.gestureMessage.empty()) {
@@ -1308,7 +1312,7 @@ TEST_F(ScenarioTest, GreetsOnlyAVisitorWhoLooksFromCloseEnough) {
   setVisitorDistance(1.5);
   ASSERT_EQ(tickUntilDone(tree, milliseconds(60000)), NodeStatus::SUCCESS) << eventLog();
   ASSERT_FALSE(events("say").empty());
-  EXPECT_EQ(events("say").front(), say("kinyarwanda_greeting_speech"));
+  EXPECT_EQ(events("say").front(), say("greeting_speech"));
 }
 
 // At a stop Pepper waits for the visitor to come within follow_distance
@@ -1526,7 +1530,24 @@ TEST_F(ScenarioTest, PepperListensBeforeItGreets) {
   EXPECT_EQ(count(before, "mic on"), 1u) << eventLog();
   EXPECT_EQ(count(before, "recognize"), 1u) << eventLog();
   EXPECT_EQ(before.back(), "mic off") << eventLog();
-  EXPECT_TRUE(events("say").front() == say("kinyarwanda_greeting_speech")) << eventLog();
+  EXPECT_TRUE(events("say").front() == say("greeting_speech")) << eventLog();
+}
+
+// With language "rw", Pepper greets with "Muraho" and thanks with "Murakoze"
+// (Kinyarwanda) instead of "Hello" and "Thank you".
+TEST_F(ScenarioTest, KinyarwandaGreetingAndThanksWithLanguageRw) {
+  ASSERT_NO_FATAL_FAILURE(
+    loadKnowledgeBase("labEnvironmentKnowledgeBase.yaml", "language: \"rw\"\n"));
+  startWorld("no thank you");
+  auto tree = treeFromFile(dataPath("lab_tour.xml"), tourBlackboard());
+  ASSERT_EQ(tickUntilDone(tree, milliseconds(60000)), NodeStatus::SUCCESS) << eventLog();
+
+  const Events said = events("say");
+  ASSERT_FALSE(said.empty()) << eventLog();
+  EXPECT_EQ(said.front(), say("kinyarwanda_greeting_speech")) << eventLog();
+  EXPECT_EQ(said.back(), say("kinyarwanda_thanks_speech")) << eventLog();
+  EXPECT_EQ(count(said, say("greeting_speech")), 0u) << eventLog();
+  EXPECT_EQ(count(said, farewell()), 0u) << eventLog();
 }
 
 // The preamble before the tour question and the parting phrase (D1.2 2-22,
@@ -1550,10 +1571,11 @@ TEST_F(ScenarioTest, VisitorHearsAPreambleAndAPartingPhrase) {
         say("brief_goodbye_speech"), parting, farewell()}));
 }
 
-// A group (two faces close by) is addressed as "honoured guests" and hears
-// the _group variants (norm_formal_title).
+// With norm_formal_title on, a group (two faces close by) is addressed as
+// "honoured guests" and hears the _group variants.
 TEST_F(ScenarioTest, GroupIsAddressedAsAGroup) {
-  ASSERT_NO_FATAL_FAILURE(loadKnowledgeBase("labEnvironmentKnowledgeBase.yaml"));
+  ASSERT_NO_FATAL_FAILURE(
+    loadKnowledgeBase("labEnvironmentKnowledgeBase.yaml", "norm_formal_title: true\n"));
   startWorld("no thank you");
   setVisitorCount(2);
   auto tree = treeFromFile(dataPath("lab_tour.xml"), tourBlackboard());
@@ -1732,13 +1754,13 @@ TEST_F(ScenarioTest, StopWithoutPointingIsDescribedFacingTheVisitors) {
 }
 
 // Each norm can be switched off (norm_*), for a study's comparison: then
-// Pepper waves, speaks English only, does not nod and greets at once.
+// Pepper waves, does not nod and greets at once.
 TEST_F(ScenarioTest, TourWithoutTheCulturalNorms) {
   ASSERT_NO_FATAL_FAILURE(loadKnowledgeBase("labEnvironmentKnowledgeBase.yaml"));
   startWorld("yes please", /*turns=*/ 1);
   auto blackboard = tourBlackboard();
   for (const char * norm : {"norm_greeting_bow", "norm_gratitude_bow", "norm_respect_bow",
-      "norm_nod", "norm_kinyarwanda_phrases", "norm_visitor_greets_first",
+      "norm_nod", "norm_visitor_greets_first",
       "norm_right_hand_pointing", "norm_social_phrases", "norm_formal_title",
       "norm_answer_pause"})
   {
@@ -1755,7 +1777,6 @@ TEST_F(ScenarioTest, TourWithoutTheCulturalNorms) {
   EXPECT_TRUE(events("gesture bow").empty()) << eventLog();
   EXPECT_TRUE(events("gesture nod").empty()) << eventLog();
   EXPECT_TRUE(events(say("kinyarwanda_greeting_speech")).empty()) << eventLog();
-  EXPECT_TRUE(events(farewell()).empty()) << eventLog();
   const Events all = events();
   const auto wave = std::find(all.begin(), all.end(), "gesture wave");
   EXPECT_EQ(count(Events(all.begin(), wave), "mic on"), 0u) << eventLog();

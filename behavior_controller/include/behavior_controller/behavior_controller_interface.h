@@ -116,21 +116,27 @@ struct LocationInfo
   Position3D gestureTarget;
   std::string gestureMessage;
   std::string closingMessage;
+  /// gesture_message_english_child / _older, closing_message_english_child /
+  /// _older (optional): the messages for that age group, by "child", "older".
+  std::map<std::string, std::string> gestureMessageByAge;
+  std::map<std::string, std::string> closingMessageByAge;
   /// cultural_knowledge: the culture knowledge base keys the stop uses.
   std::vector<std::string> culturalKnowledge;
   /// image (optional): the exhibit's picture for the tablet, a path in the
   /// tablet page's folder (tablet_display/html), e.g. "images/roomba.jpg".
   std::string image;
-  /// second_message_english (optional): said after the closing message,
-  /// about the stop's second project; "" when absent.
+  /// second_message_english (optional; _child / _older by age): said after
+  /// the closing message, about the stop's second project; "" when absent.
   std::string secondMessage;
+  std::map<std::string, std::string> secondMessageByAge;
   /// second_image (optional): the tablet's picture from the start of
   /// secondMessage, so the picture changes as Pepper turns to that project.
   std::string secondImage;
-  /// bridge_message_english (optional): said while Pepper drives to the
-  /// stop, after "follow me", leading on to it; "" when absent (then
-  /// drive_speech, as on any drive).
+  /// bridge_message_english (optional; _child / _older by age): said while
+  /// Pepper drives to the stop, after "follow me", leading on to it; "" when
+  /// absent (then drive_speech, as on any drive).
   std::string bridgeMessage;
+  std::map<std::string, std::string> bridgeMessageByAge;
   /// point_at_exhibit (optional, true when absent): false describes the
   /// exhibit without turning to it and pointing (a booth right beside the
   /// stop: user, 2026-12-29).
@@ -219,8 +225,6 @@ struct CulturalNorms
   /// Nod when the visitor agrees to the tour (3-22) and while preparing the
   /// answer to their question (3-26).
   bool nod = true;
-  /// Say "Muraho" when greeting and "Murakoze" when thanking.
-  bool kinyarwandaPhrases = true;
   /// After eye contact, listen for pause_duration before greeting, so the
   /// visitor can greet first (turn_taking_initiation_order WAIT).
   bool visitorGreetsFirst = true;
@@ -232,7 +236,8 @@ struct CulturalNorms
   bool socialPhrases = true;
   /// A formal title (2-21): "honoured guest" (title_neutral), "honoured
   /// guests" for a group, when no gendered title is said; not to a child.
-  bool formalTitle = true;
+  /// Off by default: Pepper then says no title.
+  bool formalTitle = false;
   /// At least pause_duration seconds between the visitor's last word and
   /// the answer (3-10), counting the time already spent on it.
   bool answerPause = true;
@@ -271,6 +276,9 @@ public:
   const TourFlow & getTourFlow() const {return tourFlow;}
   /// The switches of the cultural norms.
   const CulturalNorms & getCulturalNorms() const {return culturalNorms;}
+  /// "rw": greet with "Muraho" and thank with "Murakoze" (Kinyarwanda);
+  /// "en" (anything else): "Hello" and "Thank you". The rest is English.
+  const std::string & getLanguage() const {return language;}
 
 private:
   ConfigManager() = default;
@@ -283,6 +291,7 @@ private:
   VisitorAdaptation visitorAdaptation;
   TourFlow tourFlow;
   CulturalNorms culturalNorms;
+  std::string language = "en";
 
   // Non-copyable
   ConfigManager(const ConfigManager &) = delete;

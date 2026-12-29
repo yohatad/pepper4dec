@@ -93,11 +93,13 @@
  *   tour_log_directory (string, default: "~/.ros/tours"): tours.csv, one
  *       line per tour (RecordTour); "" = no record
  *   norm_greeting_bow, norm_gratitude_bow, norm_respect_bow, norm_nod,
- *       norm_kinyarwanda_phrases, norm_visitor_greets_first,
- *       norm_right_hand_pointing, norm_social_phrases, norm_formal_title,
- *       norm_answer_pause (bool, default:
- *       true): one switch per cultural norm the tours follow (CulturalNorms);
- *       false gives the behaviour without it, for studies
+ *       norm_visitor_greets_first, norm_right_hand_pointing,
+ *       norm_social_phrases, norm_answer_pause (bool, default: true),
+ *       norm_formal_title (bool, default: false): one switch per cultural
+ *       norm the tours follow (CulturalNorms); false gives the behaviour
+ *       without it, for studies
+ *   language (string, default: "en"): "rw" greets with "Muraho" and thanks
+ *       with "Murakoze"; "en" says "Hello" and "Thank you"
  *   tree_monitor_enabled (bool, default: true): publish the tree and its node
  *       statuses (/behavior_controller/tree, /behavior_controller/tree_status,
  *       std_msgs/String JSON) for the live viewer, bt_viewer.py
@@ -176,12 +178,12 @@ BehaviorControllerNode::BehaviorControllerNode()
   declare_parameter<bool>("norm_gratitude_bow", norms.gratitudeBow);
   declare_parameter<bool>("norm_respect_bow", norms.respectBow);
   declare_parameter<bool>("norm_nod", norms.nod);
-  declare_parameter<bool>("norm_kinyarwanda_phrases", norms.kinyarwandaPhrases);
   declare_parameter<bool>("norm_visitor_greets_first", norms.visitorGreetsFirst);
   declare_parameter<bool>("norm_right_hand_pointing", norms.rightHandPointing);
   declare_parameter<bool>("norm_social_phrases", norms.socialPhrases);
   declare_parameter<bool>("norm_formal_title", norms.formalTitle);
   declare_parameter<bool>("norm_answer_pause", norms.answerPause);
+  declare_parameter<std::string>("language", "en");
   declare_parameter<bool>("tree_monitor_enabled", true);
 
   // Create the companion BT node immediately so main() can add it to the

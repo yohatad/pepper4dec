@@ -17,6 +17,10 @@ phrase_greeting_english: "Greetings"
 phrase_title_english: "Excellency"
 phrase_preamble_english: "It is nice to meet you. How are you?"
 phrase_social_english: "I hope you are well"
+# Said to a child or an older visitor instead (GetVisitorProfile)
+phrase_preamble_english_child: "Nice to meet you. How are you today?"
+phrase_social_english_child: "Have a great day."
+phrase_social_english_older: "I wish you a pleasant day."
 phrase_address_older_english: "Hello"
 phrase_address_same_age_english: "Hello"
 phrase_address_younger_english: "Hello"
@@ -85,8 +89,10 @@ utility_phrases:
     tablet_tour_title: "Tour with Pepper"
     tablet_goodbye_title: "Murakoze! Thank you for visiting."
     tablet_yes_no_buttons: "Yes=yes|No=no"
-    # Kinyarwanda, said with the greeting bow and the goodbye bow
-    # (norm_kinyarwanda_phrases)
+    # Said with the greeting and the goodbye bow: in English, or with
+    # language "rw" (behavior_controller's configuration) in Kinyarwanda
+    greeting_speech: "Hello!"
+    thanks_speech: "Thank you!"
     kinyarwanda_greeting_speech: "Muraho!"
     kinyarwanda_thanks_speech: "Murakoze!"
     # The visitor said thank you after an exhibit
@@ -118,7 +124,7 @@ utility_phrases:
     # gendered_address; GetVisitorProfile). A phrase P can have variants
     # P_child and P_older, said to a visitor estimated in that age group;
     # a knowledge base that replaces P drops the variants read before it.
-    welcome_speech: "Hello {title}! I'm Pepper, your friendly robot tour guide."
+    welcome_speech: "Welcome, {title}! I'm Pepper, your friendly robot tour guide."
     query_tour_speech: "Would you like me to give you a tour?"
     # When the answer to the tour question was neither yes nor no
     repeat_question_speech: "Sorry, I did not catch that. Would you like a tour? Please say yes or no."
@@ -169,6 +175,45 @@ utility_phrases:
     # When the visitor ends the tour, and when it runs out of time
     tour_stopped_speech: "Of course. Thank you for visiting, and goodbye!"
     time_up_speech: "We have run out of time for this tour. Thank you for visiting, and goodbye!"
+
+    # Said to a child (short, everyday words) or an older visitor (polite,
+    # unhurried, one idea per sentence) instead; the greeting comes before
+    # the estimate, so it has none.
+    thanks_speech_child: "Thanks for coming."
+    thanks_speech_older: "Thank you very much!"
+    preamble_reply_speech_child: "I'm good, thanks."
+    follow_me_speech_child:
+      - "Come with me."
+      - "This way!"
+      - "Let's go over there."
+    drive_speech_child: "Stay close to me."
+    arrival_speech_child:
+      - "Here we are. Have a look."
+      - "Look, we are here!"
+      - "This is the next one. Have a look."
+    after_exhibit_speech_child:
+      - "Do you want to ask me something, or shall we go to the next one?"
+      - "Any questions? Or shall we see the next one?"
+      - "Do you want to know more, or shall we go on?"
+    after_exhibit_speech_older:
+      - "Would you like to ask anything about this, or shall we move on?"
+      - "Is there anything you would like me to explain further before we continue?"
+      - "Please feel free to ask, or shall we go on to the next one?"
+    anything_else_speech_child: "Anything else, or shall we go on?"
+    anything_else_speech_older: "Is there anything else you would like to know, or shall we move on?"
+    ask_question_speech_child: "Sure. What do you want to know?"
+    ask_question_speech_older: "Of course. What would you like to know? Please take your time."
+    repeat_question_speech_child: "Sorry, I didn't hear you. Do you want a tour? Say yes or no."
+    repeat_question_speech_older: "I am sorry, I did not catch that. Would you like a tour? Please say yes or no."
+    wait_for_visitor_speech_older: "Shall I wait for you? Please take your time."
+    maybe_another_time_speech_child: "OK. Maybe next time."
+    maybe_another_time_speech_older: "Of course. Perhaps another time."
+    brief_goodbye_speech_child: "Bye. Have a great day."
+    brief_goodbye_speech_older: "Goodbye {title}, it was a pleasure to meet you."
+    tour_stopped_speech_child: "OK. Thanks for coming, bye."
+    time_up_speech_child: "Oh, our time is up. Thanks for coming, bye."
+    time_up_speech_older: "I am afraid our time is up. Thank you for visiting, and goodbye!"
+
     # The titles {title} becomes, only with gendered_address on
     title_male: "sir"
     title_female: "madam"

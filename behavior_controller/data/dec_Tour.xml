@@ -47,12 +47,13 @@
   (RecordTour).
 
   Cultural norms (CSSR4Africa D1.2): Pepper lets the visitor greet first,
-  greets with raised hands, a slight bow and "Muraho", nods to a yes and
-  while preparing an answer, bows to a thank you and at the goodbye with
-  "Murakoze", and points with the right hand, palm up. It opens with a
-  preamble and parts with a social phrase, addresses the visitor as
-  "honoured guest" (a group as "honoured guests") when no other title is
-  said, and answers a question no sooner than pause_duration after it.
+  greets with raised hands, a slight bow and "Hello" ("Muraho" with
+  language "rw"), nods to a yes and while preparing an answer, bows to a
+  thank you and at the goodbye with "Thank you" ("Murakoze"), and points with the right hand, palm up. It opens with a
+  preamble and parts with a social phrase, can address the visitor as
+  "honoured guest" (a group as "honoured guests", norm_formal_title, off
+  by default) when no other title is said, and answers a question no
+  sooner than pause_duration after it.
   Each norm has a switch (norm_* in the configuration); the sizes come from
   the culture knowledge base (bow_extent_*, nod_extent_*, pause_duration),
   on the blackboard under their own keys.
@@ -192,8 +193,8 @@
       </Sequence>
 
       <!-- Greet with both hands raised and a slight bow (norm_greeting_bow,
-           D1.2 2-9, 2-10, 2-16, 2-17), for every visitor, saying "Muraho"
-           (norm_kinyarwanda_phrases); without the norm, a wave. -->
+           D1.2 2-9, 2-10, 2-16, 2-17), for every visitor, saying "Hello"
+           ("Muraho" with language "rw"); without the norm, a wave. -->
       <Action ID="TabletDisplay" view="welcome" title="{tablet_welcome_title}" _skipIf="!tablet"/>
       <Parallel success_count="-1" failure_count="1" name="Greeting">
         <ForceSuccess>
@@ -204,7 +205,8 @@
           <Action ID="Gesture" gesture_type="iconic" gesture_name="wave" gesture_duration="0"
                   _skipIf="norm_greeting_bow"/>
         </ForceSuccess>
-        <Action ID="TTS" text="{kinyarwanda_greeting_speech}" _skipIf="!norm_kinyarwanda_phrases"/>
+        <Action ID="TTS" text="{kinyarwanda_greeting_speech}" language="rw" _skipIf="!kinyarwanda"/>
+        <Action ID="TTS" text="{greeting_speech}" _skipIf="kinyarwanda"/>
       </Parallel>
 
       <!-- The visitor's estimated age group, title and volume, for this and
@@ -355,7 +357,8 @@
 
                 <!-- Speak only once the visitor has caught up -->
                 <SubTree ID="WaitForVisitor" _autoremap="true"/>
-                <Action ID="TTS" text="{arrival_speech}" _skipIf="at_stop"/>
+                <!-- An empty arrival_speech: the exhibit's own message says it -->
+                <Action ID="TTS" text="{arrival_speech}" _skipIf="at_stop || arrival_speech == ''"/>
                 <Action ID="StartTimer" time="{stop_start}"/>
 
                 <!-- Present exhibit. Pepper arrives facing the visitors, and the
@@ -708,7 +711,7 @@
         <Action ID="LogEvent" name="CompletedTour" level="info" message="Tour completed"/>
       </Fallback>
 
-      <!-- Thank the visitor: "Murakoze" (norm_kinyarwanda_phrases) with a
+      <!-- Thank the visitor: "Thank you" ("Murakoze" with language "rw") with a
            slight bow (norm_gratitude_bow, D1.2 3-21), then a wave; without
            the norm, a wave. Nothing when the visitor has left. -->
       <Action ID="TabletDisplay" view="goodbye" title="{tablet_goodbye_title}"
@@ -726,7 +729,8 @@
           <Action ID="Gesture" gesture_type="iconic" gesture_name="wave" gesture_duration="0"
                   _skipIf="norm_gratitude_bow"/>
         </ForceSuccess>
-        <Action ID="TTS" text="{kinyarwanda_thanks_speech}" _skipIf="!norm_kinyarwanda_phrases"/>
+        <Action ID="TTS" text="{kinyarwanda_thanks_speech}" language="rw" _skipIf="!kinyarwanda"/>
+        <Action ID="TTS" text="{thanks_speech}" _skipIf="kinyarwanda"/>
       </Parallel>
       <!-- With the bow, a wave as Pepper parts (user, 2026-12-28); without
            the norm the wave came with the thanks already -->

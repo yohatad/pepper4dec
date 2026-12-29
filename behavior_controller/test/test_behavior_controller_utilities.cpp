@@ -219,8 +219,10 @@ TEST(Singletons, KnowledgeManagerLoadsFixturePackage) {
   EXPECT_EQ(start.gestureMessage, "This is the test start.");
   EXPECT_EQ(start.closingMessage, "That was the test start.");
   EXPECT_EQ(start.secondMessage, "And here is a second project.");
+  EXPECT_EQ(start.secondMessageByAge.at("child"), "And here is another one!");
   EXPECT_EQ(start.secondImage, "images/second.png");
   EXPECT_EQ(start.bridgeMessage, "Let us go to the start.");
+  EXPECT_EQ(start.bridgeMessageByAge.at("child"), "Off we go!");
   EXPECT_TRUE(start.pointAtExhibit);      // absent: point
 
   auto booth = km.getLocationInfo("booth");
@@ -278,7 +280,7 @@ TEST(Singletons, EnvironmentPhrasesReplaceTheCultureDefaults) {
   EXPECT_NE(
     km.getUtilityPhrase("query_tour_speech").find("Digital Experience Center"),
     std::string::npos);
-  EXPECT_EQ(km.getUtilityPhrase("welcome_speech"), "Hello {title}, and welcome!");
+  EXPECT_EQ(km.getUtilityPhrase("welcome_speech"), "Welcome, {title}!");
   EXPECT_EQ(km.getUtilityPhrase("follow_me_speech"), culture_default);  // not overridden
   // No greeting_pose: none, not one left over from a knowledge base before
   EXPECT_FALSE(km.getGreetingPose().has_value());
@@ -398,7 +400,7 @@ TEST(ConfigManager, TourFlowDefaultsAndOverrides) {
   EXPECT_EQ(set.tourLogDirectory, "");
 }
 
-TEST(ConfigManager, CulturalNormsAreOnUnlessSwitchedOffButRightHand) {
+TEST(ConfigManager, CulturalNormsAreOnUnlessSwitchedOffButTitleAndRightHand) {
   const std::string config = ::testing::TempDir() + "behavior_controller_norms.yaml";
   std::ofstream(config) << "verbose_mode: false\n";
   ASSERT_TRUE(ConfigManager::instance().loadFromFile(config));
@@ -407,16 +409,15 @@ TEST(ConfigManager, CulturalNormsAreOnUnlessSwitchedOffButRightHand) {
   EXPECT_TRUE(on.gratitudeBow);
   EXPECT_TRUE(on.respectBow);
   EXPECT_TRUE(on.nod);
-  EXPECT_TRUE(on.kinyarwandaPhrases);
   EXPECT_TRUE(on.visitorGreetsFirst);
   EXPECT_FALSE(on.rightHandPointing);   // off by default: the nearer hand
   EXPECT_TRUE(on.socialPhrases);
-  EXPECT_TRUE(on.formalTitle);
+  EXPECT_FALSE(on.formalTitle);   // off by default: no title
   EXPECT_TRUE(on.answerPause);
 
   std::ofstream(config) <<
     "norm_greeting_bow: false\nnorm_gratitude_bow: false\nnorm_respect_bow: false\n"
-    "norm_nod: false\nnorm_kinyarwanda_phrases: false\nnorm_visitor_greets_first: false\n"
+    "norm_nod: false\nnorm_visitor_greets_first: false\n"
     "norm_right_hand_pointing: false\nnorm_social_phrases: false\nnorm_formal_title: false\n"
     "norm_answer_pause: false\n";
   ASSERT_TRUE(ConfigManager::instance().loadFromFile(config));
@@ -425,10 +426,28 @@ TEST(ConfigManager, CulturalNormsAreOnUnlessSwitchedOffButRightHand) {
   EXPECT_FALSE(off.gratitudeBow);
   EXPECT_FALSE(off.respectBow);
   EXPECT_FALSE(off.nod);
-  EXPECT_FALSE(off.kinyarwandaPhrases);
   EXPECT_FALSE(off.visitorGreetsFirst);
   EXPECT_FALSE(off.rightHandPointing);
   EXPECT_FALSE(off.socialPhrases);
   EXPECT_FALSE(off.formalTitle);
   EXPECT_FALSE(off.answerPause);
+
+  std::ofstream(config) << "norm_formal_title: true\n";
+  ASSERT_TRUE(ConfigManager::instance().loadFromFile(config));
+  EXPECT_TRUE(ConfigManager::instance().getCulturalNorms().formalTitle);
+}
+
+// language: "en" by default, "rw" for the Kinyarwanda greeting and thanks;
+// anything else is English.
+TEST(ConfigManager, LanguageIsEnglishUnlessKinyarwanda) {
+  const std::string config = ::testing::TempDir() + "behavior_controller_language.yaml";
+  std::ofstream(config) << "verbose_mode: false\n";
+  ASSERT_TRUE(ConfigManager::instance().loadFromFile(config));
+  EXPECT_EQ(ConfigManager::instance().getLanguage(), "en");
+  std::ofstream(config) << "language: \"rw\"\n";
+  ASSERT_TRUE(ConfigManager::instance().loadFromFile(config));
+  EXPECT_EQ(ConfigManager::instance().getLanguage(), "rw");
+  std::ofstream(config) << "language: \"fr\"\n";
+  ASSERT_TRUE(ConfigManager::instance().loadFromFile(config));
+  EXPECT_EQ(ConfigManager::instance().getLanguage(), "en");
 }

@@ -65,7 +65,8 @@ Managed via `config/behavior_controller_configuration.yaml`:
 | `tour_time_limit`, `stop_time_limit` | Seconds for a tour (no new stop after it) and for a stop's questions; 0: no limit | `1200.0`, `300.0` |
 | `min_battery_percent` | Engage no visitor below this battery charge (naoqi_driver's `/diagnostics`); 0: no check | `20` |
 | `tour_log_directory` | `tours.csv` goes here, one line per tour; `""`: no record | `~/.ros/tours` |
-| `norm_greeting_bow`, `norm_gratitude_bow`, `norm_respect_bow`, `norm_nod`, `norm_kinyarwanda_phrases`, `norm_visitor_greets_first`, `norm_right_hand_pointing`, `norm_social_phrases`, `norm_formal_title`, `norm_answer_pause` | One switch per cultural norm (below); `false` gives the behaviour without it, for studies | `true`; `norm_right_hand_pointing` `false` |
+| `norm_greeting_bow`, `norm_gratitude_bow`, `norm_respect_bow`, `norm_nod`, `norm_visitor_greets_first`, `norm_right_hand_pointing`, `norm_social_phrases`, `norm_formal_title`, `norm_answer_pause` | One switch per cultural norm (below); `false` gives the behaviour without it, for studies | `true`; `norm_formal_title`, `norm_right_hand_pointing` `false` |
+| `language` | `rw`: "Muraho!" with the greeting and "Murakoze!" with the goodbye bow (Kinyarwanda); `en`: "Hello!" and "Thank you!". The rest of the tour is English either way | `en` |
 | `tablet` | The tours use the page on Pepper's tablet (below); `false` when it is not installed | `true` |
 
 ### The tours and the visitor
@@ -120,7 +121,6 @@ whose values are on the tree's blackboard under their own keys (`{bow_extent_gre
 |---|---|---|
 | `norm_visitor_greets_first` | After eye contact it listens `pause_duration` s before greeting, so the visitor can greet first | Greets at once |
 | `norm_greeting_bow` | Greets every visitor with both hands raised and a slight bow, `bow_extent_greeting` (2-9, 2-10, 2-16, 2-17) | A wave |
-| `norm_kinyarwanda_phrases` | "Muraho!" with the greeting, "Murakoze!" with the goodbye bow | English only |
 | `norm_nod` | Nods when the visitor agrees to the tour (3-22) and while preparing the answer to a question (3-26) | No nods |
 | `norm_gratitude_bow` | A slight bow, `bow_extent_gratitude`, at the goodbye, followed by a wave, and when the visitor says thank you (3-21) | A wave at the goodbye |
 | `norm_respect_bow` | A slight bow, `bow_extent_respect`, at a stop whose `cultural_knowledge` has `BowExtentRespect` (3-23) | No bow |
@@ -184,14 +184,16 @@ before the tour question, waits up to 2 s for the visitor's estimate and then se
 
 - the **age group** (`child`, `adult`, `older`; empty without an estimate): every utility phrase
   `P` that has a variant `P_child` or `P_older` in the knowledge base is said in that variant
-  (the welcome and the tour question have them);
+  (the welcome and the tour question have them), and every `TTS` sends it to text_to_speech,
+  which speaks with that age's voice settings (slower and calmer for an older visitor, livelier
+  for a child);
 - the **volume**: `older_volume_scale` for an older visitor (1.0 by default, so unchanged), the
   configured volume otherwise;
 - the **title**: where a phrase has `{title}`, the culture knowledge base's `title_male` or
   `title_female` ("sir", "madam"), only with `gendered_address: true`, for an adult or older
   visitor estimated at least `title_min_estimates` times at a mean probability of at least
-  `title_min_confidence`. Otherwise "honoured guest" (`norm_formal_title`), or nothing for a child
-  or with the norm off ("Hello {title}!" is then said "Hello!").
+  `title_min_confidence`. Otherwise nothing ("Hello {title}!" is said "Hello!"), or with
+  `norm_formal_title: true` "honoured guest" (never to a child).
 
 The estimates have not been checked against what visitors report (face_detection logs them to
 `~/.ros/age_gender/` for that). Without them (`age_gender:=false`, the default) Pepper's speech is
@@ -271,7 +273,7 @@ All nodes registered in the factory:
 
 | BT Node | ROS2 Interface | Key Ports |
 |---------|---------------|-----------|
-| `TTS` | `dec_interfaces::action::TTS` (`/text_to_speech`) | `text` in; `status`, `message` out |
+| `TTS` | `dec_interfaces::action::TTS` (`/text_to_speech`) | `text`, `language` (`rw` for Kinyarwanda, which Kokoro skips) in; `status`, `message` out |
 | `ConversationManager` | `dec_interfaces::action::ConversationManager` (`/conversation_manager`) | `prompt`, `visitor_count` in; `response`, `intent`, `confidence`, `status` out |
 | `SpeechRecognition` | `dec_interfaces::action::SpeechRecognition` | `wait` in; `transcription`, `status` out |
 | `SpeechWithFeedback` | `naoqi_bridge_msgs::action::SpeechWithFeedback` | `say` in; `started`, `bookmark`, `current_word` out |

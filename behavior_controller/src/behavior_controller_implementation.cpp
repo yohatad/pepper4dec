@@ -465,18 +465,21 @@ void Navigate::say(const std::string & text)
       "[Navigate] text_to_speech is not there: not saying \"%s\"", text.c_str());
     return;
   }
-  // As the TTS node says it: the visitor's title and volume (GetVisitorProfile).
-  std::string title;
+  // As the TTS node says it: the visitor's title, volume and age group
+  // (GetVisitorProfile).
+  std::string title, age_group;
   double volume = 1.0;
   try {
     config().blackboard->get("visitor_title", title);
     config().blackboard->get("visitor_volume_scale", volume);
+    config().blackboard->get("visitor_age_group", age_group);
   } catch (const std::exception &) {
-    // Not set, or not of that type: neutral, the configured volume.
+    // Not set, or not of that type: neutral, the configured volume and voice.
   }
   dec_interfaces::action::TTS::Goal goal;
   goal.text = behavior_controller::fillTitle(behavior_controller::nextVariant(text), title);
   goal.volume_scale = static_cast<float>(volume);
+  goal.age_group = age_group;
   RCLCPP_INFO(
     rclcpp::get_logger("behavior_controller"), "[Navigate] Saying \"%s\" on the way",
     goal.text.c_str());
@@ -986,6 +989,11 @@ BT::PortsList TTSNode::providedPorts()
     BT::InputPort<double>(
       "volume_scale", "{visitor_volume_scale}",
       "Volume relative to the configured one, 0 < scale <= 1 (GetVisitorProfile)"),
+    BT::InputPort<std::string>(
+      "age_group", "{visitor_age_group}",
+      "child | adult | older: text_to_speech's voice settings for that age (GetVisitorProfile)"),
+    BT::InputPort<std::string>(
+      "language", "", "\"\" English, \"rw\" Kinyarwanda (Kokoro skips it)"),
     BT::OutputPort<std::string>("status", "Feedback: queuing | speaking"),
     BT::OutputPort<std::string>("message", "Result message from TTS server"),
   };
@@ -1008,11 +1016,14 @@ bool TTSNode::setGoal(Goal & goal)
     behavior_controller::nextVariant(text.value()),
     getInput<std::string>("title").value_or(""));
   goal.volume_scale = static_cast<float>(getInput<double>("volume_scale").value_or(1.0));
+  goal.age_group = getInput<std::string>("age_group").value_or("");
+  goal.language = getInput<std::string>("language").value_or("");
 
   if (ConfigManager::instance().isVerbose()) {
     RCLCPP_INFO(
       rclcpp::get_logger("behavior_controller"),
-      "[TTSNode] Goal → text=\"%s\" volume_scale=%.2f", goal.text.c_str(), goal.volume_scale);
+      "[TTSNode] Goal → text=\"%s\" volume_scale=%.2f age_group=\"%s\" language=\"%s\"",
+      goal.text.c_str(), goal.volume_scale, goal.age_group.c_str(), goal.language.c_str());
   }
   return true;
 }
@@ -1745,6 +1756,13 @@ BT::NodeStatus GetVisitorProfile::finish()
   std::unordered_map<std::string, std::string> phrases;
   try {
     phrases = KnowledgeManager::instance().getUtilityPhrases();
+    // The culture knowledge base's phrases (phrase_preamble_english, ...)
+    // take age variants too.
+    for (const auto & [key, value] : KnowledgeManager::instance().getCultureValues()) {
+      if (key.rfind("phrase_", 0) == 0) {
+        phrases.emplace(key, value);
+      }
+    }
   } catch (const std::exception &) {
     // No knowledge base (unit tests): no titles, no variants.
   }
@@ -2025,6 +2043,9 @@ BT::PortsList SelectExhibit::providedPorts()
     BT::InputPort<std::vector<std::string>>(
       "exhibit_list", "{exhibit_queue}",
       "Queue of remaining location IDs"),
+    BT::InputPort<std::string>(
+      "age_group", "{visitor_age_group}",
+      "child | older: the stop's messages for that age, when it has them (GetVisitorProfile)"),
     BT::OutputPort<std::string>("exhibit_speech", "Gesture message (gesture_message_english)"),
     BT::OutputPort<std::string>(
       "exhibit_closing_speech",
@@ -2071,13 +2092,21 @@ BT::NodeStatus SelectExhibit::tick()
   const std::string locationId = queue->front();
   LocationInfo info = KnowledgeManager::instance().getLocationInfo(locationId);
 
-  setOutput("exhibit_speech", info.gestureMessage);
-  setOutput("exhibit_closing_speech", info.closingMessage);
+  // A child or an older visitor hears the stop's messages for their age,
+  // where it has them.
+  const std::string age = getInput<std::string>("age_group").value_or("");
+  auto forAge = [&age](const std::map<std::string, std::string> & byAge,
+      const std::string & message) {
+      auto it = byAge.find(age);
+      return it != byAge.end() ? it->second : message;
+    };
+  setOutput("exhibit_speech", forAge(info.gestureMessageByAge, info.gestureMessage));
+  setOutput("exhibit_closing_speech", forAge(info.closingMessageByAge, info.closingMessage));
   setOutput("exhibit_name", info.description);
   setOutput("exhibit_image", info.image);
-  setOutput("exhibit_second_speech", info.secondMessage);
+  setOutput("exhibit_second_speech", forAge(info.secondMessageByAge, info.secondMessage));
   setOutput("exhibit_second_image", info.secondImage);
-  setOutput("exhibit_bridge_speech", info.bridgeMessage);
+  setOutput("exhibit_bridge_speech", forAge(info.bridgeMessageByAge, info.bridgeMessage));
   setOutput("exhibit_point", info.pointAtExhibit);
   setOutput("exhibit_goal_x", info.robotPose.x);
   setOutput("exhibit_goal_y", info.robotPose.y);
@@ -3261,8 +3290,9 @@ BT::Blackboard::Ptr createRootBlackboard()
   blackboard->set<bool>("norm_gratitude_bow", norms.gratitudeBow);
   blackboard->set<bool>("norm_respect_bow", norms.respectBow);
   blackboard->set<bool>("norm_nod", norms.nod);
-  blackboard->set<bool>("norm_kinyarwanda_phrases", norms.kinyarwandaPhrases);
   blackboard->set<bool>("norm_visitor_greets_first", norms.visitorGreetsFirst);
+  // language "rw": the greeting and the thanks in Kinyarwanda.
+  blackboard->set<bool>("kinyarwanda", ConfigManager::instance().getLanguage() == "rw");
   blackboard->set<bool>("norm_right_hand_pointing", norms.rightHandPointing);
   blackboard->set<bool>("norm_social_phrases", norms.socialPhrases);
   blackboard->set<bool>("norm_formal_title", norms.formalTitle);

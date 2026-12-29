@@ -39,6 +39,21 @@ ConfigManager & ConfigManager::instance()
   return inst;
 }
 
+namespace
+{
+/// "rw" (Kinyarwanda) or "en": any other value is English, with a warning.
+std::string speechLanguage(const std::string & value)
+{
+  if (value == "rw" || value == "en") {
+    return value;
+  }
+  RCLCPP_WARN(
+    rclcpp::get_logger("behavior_controller"),
+    "language '%s' is neither \"en\" nor \"rw\": using \"en\"", value.c_str());
+  return "en";
+}
+}  // namespace
+
 bool ConfigManager::loadFromFile(const std::string & configPath)
 {
   try {
@@ -77,8 +92,6 @@ bool ConfigManager::loadFromFile(const std::string & configPath)
     culturalNorms.gratitudeBow = config["norm_gratitude_bow"].as<bool>(norms.gratitudeBow);
     culturalNorms.respectBow = config["norm_respect_bow"].as<bool>(norms.respectBow);
     culturalNorms.nod = config["norm_nod"].as<bool>(norms.nod);
-    culturalNorms.kinyarwandaPhrases =
-      config["norm_kinyarwanda_phrases"].as<bool>(norms.kinyarwandaPhrases);
     culturalNorms.visitorGreetsFirst =
       config["norm_visitor_greets_first"].as<bool>(norms.visitorGreetsFirst);
     culturalNorms.rightHandPointing =
@@ -86,6 +99,7 @@ bool ConfigManager::loadFromFile(const std::string & configPath)
     culturalNorms.socialPhrases = config["norm_social_phrases"].as<bool>(norms.socialPhrases);
     culturalNorms.formalTitle = config["norm_formal_title"].as<bool>(norms.formalTitle);
     culturalNorms.answerPause = config["norm_answer_pause"].as<bool>(norms.answerPause);
+    language = speechLanguage(config["language"].as<std::string>("en"));
 
     if (verbose) {
       RCLCPP_INFO(
@@ -129,12 +143,12 @@ void ConfigManager::loadFromParameters(rclcpp_lifecycle::LifecycleNode & node)
   culturalNorms.gratitudeBow = node.get_parameter("norm_gratitude_bow").as_bool();
   culturalNorms.respectBow = node.get_parameter("norm_respect_bow").as_bool();
   culturalNorms.nod = node.get_parameter("norm_nod").as_bool();
-  culturalNorms.kinyarwandaPhrases = node.get_parameter("norm_kinyarwanda_phrases").as_bool();
   culturalNorms.visitorGreetsFirst = node.get_parameter("norm_visitor_greets_first").as_bool();
   culturalNorms.rightHandPointing = node.get_parameter("norm_right_hand_pointing").as_bool();
   culturalNorms.socialPhrases = node.get_parameter("norm_social_phrases").as_bool();
   culturalNorms.formalTitle = node.get_parameter("norm_formal_title").as_bool();
   culturalNorms.answerPause = node.get_parameter("norm_answer_pause").as_bool();
+  language = speechLanguage(node.get_parameter("language").as_string());
 }
 
 std::string ConfigManager::getScenarioSpecification()           const
@@ -290,6 +304,26 @@ bool KnowledgeManager::loadFromPackage(const std::string & packagePath)
       // Whether Pepper turns to the exhibit and points at it (optional)
       if (location["point_at_exhibit"]) {
         info.pointAtExhibit = location["point_at_exhibit"].as<bool>();
+      }
+
+      // The messages for a child or an older visitor (optional)
+      for (const std::string age : {"child", "older"}) {
+        if (location["gesture_message_english_" + age]) {
+          info.gestureMessageByAge[age] =
+            location["gesture_message_english_" + age].as<std::string>();
+        }
+        if (location["closing_message_english_" + age]) {
+          info.closingMessageByAge[age] =
+            location["closing_message_english_" + age].as<std::string>();
+        }
+        if (location["second_message_english_" + age]) {
+          info.secondMessageByAge[age] =
+            location["second_message_english_" + age].as<std::string>();
+        }
+        if (location["bridge_message_english_" + age]) {
+          info.bridgeMessageByAge[age] =
+            location["bridge_message_english_" + age].as<std::string>();
+        }
       }
 
       // Validated: a non-empty list of keys
