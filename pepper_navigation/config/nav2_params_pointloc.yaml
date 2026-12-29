@@ -116,7 +116,7 @@ controller_server:
       vx_max: 0.35
       vx_min: 0.0
       vy_max: 0.0
-      wz_max: 0.3
+      wz_max: 0.6               # was 0.3 (17 deg/s): turns too slow (user, 2026-12-28)
       motion_model: "DiffDrive"
       prune_distance: 1.7
       transform_tolerance: 0.2
@@ -461,7 +461,7 @@ behavior_server:
     # Aligned with the controller's FollowPath limits (max_vel_theta 0.3,
     # acc_lim_theta 0.8): min_rotational_vel used to be 0.4, i.e. the Spin
     # recovery asked for a rate the controller is not allowed to command.
-    max_rotational_vel: 0.3
+    max_rotational_vel: 0.6     # was 0.3: turns in place too slow (user, 2026-12-28)
     min_rotational_vel: 0.15
     rotational_acc_lim: 0.8
     behavior_plugins: ["spin", "backup", "wait"]

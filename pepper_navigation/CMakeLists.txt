@@ -175,6 +175,10 @@ if(BUILD_TESTING)
   ament_add_gtest(test_topic_liveness test/test_topic_liveness.cpp)
   target_include_directories(test_topic_liveness PRIVATE include)
 
+  # sensor_guard's turn in place: a slowed turn keeps its rate, a stop stays.
+  ament_add_gtest(test_turn_in_place test/test_turn_in_place.cpp)
+  target_include_directories(test_turn_in_place PRIVATE include)
+
   # localization_watchdog's decisions on a simulated clock: lost_duration,
   # stale_timeout, the recancel cadence and the release.
   ament_add_gtest(test_localization_health test/test_localization_health.cpp)

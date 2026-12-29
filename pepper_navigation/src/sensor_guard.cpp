@@ -20,6 +20,13 @@
  * A topic never heard from counts as lost: a sensor that failed to connect at
  * startup is the case this most needs to catch.
  *
+ * Turns in place are given back their rate: Humble's collision_monitor
+ * slowdown scales the whole command, turning included, so a turn next to an
+ * exhibit ran at 0.3 of its speed (MEASURED, see turn_in_place.h). With
+ * cmd_vel_raw_topic set, a turn-only request (|vx|, |vy| at most
+ * turn_in_place_max_linear) that the monitor slowed or stopped is passed on
+ * at the requested rate. Driving keeps the monitor's slowdown and stop.
+ *
  * Bumper contacts are not handled here: naoqi_driver latches any press into a
  * full stop for every caller (its ~/clear_bumper resets it), so a second
  * latch in the Nav2 chain only duplicated it in one profile.
@@ -39,12 +46,16 @@
  *   cmd_vel_in_topic / cmd_vel_out_topic  default cmd_vel_safe -> cmd_vel
  *   required_topics   sensor topics that must stay fresh (default: none, off)
  *   required_timeout  s before a required topic counts as lost (default 1.0)
+ *   cmd_vel_raw_topic the collision monitor's input, for turns in place
+ *                     (default "": off; ignored when it is cmd_vel_in_topic)
+ *   turn_in_place_max_linear  m/s up to which a request counts as a turn in
+ *                     place (default 0.01)
  *
  * Author: Yohannes Tadesse Haile
  * Affiliation: Carnegie Mellon University Africa
  * Email: yohatad123@gmail.com
- * Date: November 17, 2026
- * Version: v3.0 (was bumper_guard v2.0)
+ * Date: December 27, 2026
+ * Version: v3.1 (was bumper_guard v2.0)
  *
  * Copyright (C) 2025 Carnegie Mellon University Africa
  * This software is provided 'as-is' for research and educational purposes
@@ -62,10 +73,18 @@
 #include <rclcpp/rclcpp.hpp>
 
 #include "pepper_navigation/topic_liveness.h"
+#include "pepper_navigation/turn_in_place.h"
 
 namespace
 {
 constexpr char kLivenessName[] = "sensor_guard: sensor liveness";
+// The monitor answers each request at once; an older one is not the one it answered.
+constexpr double kRequestMaxAge = 0.25;   // s
+
+pepper_navigation::Velocity velocity(const geometry_msgs::msg::Twist & t)
+{
+  return {t.linear.x, t.linear.y, t.angular.z};
+}
 }  // namespace
 
 class SensorGuard : public rclcpp::Node
@@ -86,6 +105,18 @@ public:
     // Depth 1: a stale velocity is worse than a dropped one.
     cmd_sub_ = create_subscription<geometry_msgs::msg::Twist>(
       in_topic, 1, [this](geometry_msgs::msg::Twist::SharedPtr msg) {onCmdVel(*msg);});
+    const auto raw_topic = declare_parameter<std::string>("cmd_vel_raw_topic", "");
+    turn_max_linear_ = declare_parameter<double>("turn_in_place_max_linear", 0.01);
+    if (!raw_topic.empty() && raw_topic != in_topic) {
+      raw_sub_ = create_subscription<geometry_msgs::msg::Twist>(
+        raw_topic, 1, [this](geometry_msgs::msg::Twist::SharedPtr msg) {
+          raw_ = velocity(*msg);
+          raw_at_ = nowSeconds();
+        });
+      RCLCPP_INFO(
+        get_logger(), "turns in place (|v| <= %.3f m/s on %s) keep their requested rate",
+        turn_max_linear_, raw_topic.c_str());
+    }
 
     // Bound on a timer, not here: a publisher that starts after this node
     // would otherwise never be found, and the type has to be discovered.
@@ -133,6 +164,10 @@ private:
   void onCmdVel(const geometry_msgs::msg::Twist & in)
   {
     geometry_msgs::msg::Twist out = in;
+    if (raw_sub_) {
+      out.angular.z = pepper_navigation::turnRate(
+        raw_, nowSeconds() - raw_at_, velocity(in), turn_max_linear_, kRequestMaxAge);
+    }
     if (sensors_.any_stale(nowSeconds())) {
       // Blind in every direction, so no translation at all. Rotation stays:
       // the footprint is a 0.25 m circle, so turning in place sweeps nothing new.
@@ -178,6 +213,10 @@ private:
   rclcpp::Publisher<geometry_msgs::msg::Twist>::SharedPtr cmd_pub_;
   rclcpp::Publisher<diagnostic_msgs::msg::DiagnosticArray>::SharedPtr diag_pub_;
   rclcpp::Subscription<geometry_msgs::msg::Twist>::SharedPtr cmd_sub_;
+  rclcpp::Subscription<geometry_msgs::msg::Twist>::SharedPtr raw_sub_;
+  pepper_navigation::Velocity raw_;
+  double raw_at_ = pepper_navigation::kNeverSeen;
+  double turn_max_linear_ = 0.01;
   rclcpp::TimerBase::SharedPtr bind_timer_;
   rclcpp::TimerBase::SharedPtr diag_timer_;
 };

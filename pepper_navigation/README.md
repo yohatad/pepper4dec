@@ -269,6 +269,13 @@ lidar would leave the robot driving on a stale "clear". It reports
 `sensor_guard: sensor liveness` on `/diagnostics`, which the watchdog also
 treats as lost.
 
+It also gives turns in place their speed back. The collision monitor's
+slowdown and stop act on turning as well as driving; a turn in place
+(`/cmd_vel_raw` at most 0.01 m/s forward or sideways) that the monitor slowed
+or stopped goes out at the requested rate, in the slow and the stop zone, as
+Pepper's round footprint sweeps nothing new. Driving keeps the monitor's
+slowdown and stop.
+
 Bumpers are `naoqi_driver`'s: any press stops all motion, turning included,
 for every caller (Nav2, teleop, the behavior controller), and the stop holds
 after release until

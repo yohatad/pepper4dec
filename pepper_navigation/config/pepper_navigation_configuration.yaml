@@ -20,8 +20,9 @@
 # =============================================================================
 # sensor_guard: the last gate before cmd_vel, in every profile. Humble's
 # collision monitor holds its last verdict when a source goes stale, so losing
-# one of these stops translation here instead (rotation stays free). Bumper
-# contacts are naoqi_driver's: it latches any press into a full stop.
+# one of these stops translation here instead (rotation stays free). Turns in
+# place keep their rate through the monitor's slowdown. Bumper contacts are
+# naoqi_driver's: it latches any press into a full stop.
 # =============================================================================
 
 sensor_guard:
@@ -30,6 +31,10 @@ sensor_guard:
     cmd_vel_out_topic: "cmd_vel"        # what Pepper drives on
     required_topics: ["/points_safety"]
     required_timeout: 1.0               # s of silence before a topic counts as lost
+    # The collision monitor's slowdown and stop act on turning too; a turn in
+    # place keeps its requested rate in both zones: the footprint is a circle
+    cmd_vel_raw_topic: "cmd_vel_raw"    # the monitor's input; "" turns this off
+    turn_in_place_max_linear: 0.01      # m/s: up to this, a request is a turn in place
 
 # =============================================================================
 # tf_nav_relay: /tf without Pepper's joint tree, on /tf_nav, for the Nav2
