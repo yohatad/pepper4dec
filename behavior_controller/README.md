@@ -129,6 +129,41 @@ whose values are on the tree's blackboard under their own keys (`{bow_extent_gre
 | `norm_formal_title` | Where a phrase has `{title}` and no gendered title is said: "honoured guest", for a group "honoured guests" (`title_neutral`, `title_neutral_group`; 2-21); none for a child | No title |
 | `norm_answer_pause` | An answer starts no sooner than `pause_duration` s after the question (3-10) | At once |
 
+### Where Pepper waits and greets
+
+Pepper waits at the environment knowledge base's `standby_pose` (the dock, at the DEC) and
+says nothing there. With a `greeting_pose`, it drives there for a visitor who made eye contact
+and greets them only once they look at it there (nobody within 30 s: back to the standby pose);
+the tour starts from there. Without one it greets at the standby pose. The goodbye is said where
+the tour ends, and Pepper then drives back to the standby pose without a word.
+
+```yaml
+standby_pose:  {x: 12.3, y: 2.3, theta: 90.0}   # the dock
+greeting_pose: {x: 11.7, y: 5.6, theta: 90.0}   # the front, optional
+```
+
+### Varied wordings
+
+A utility phrase may be a list of wordings instead of one string; each use says the next one in
+turn, so the phrases said at every stop ("Please follow me", "Here we are.", "Do you have a
+question about this, or shall we move on?") differ from one stop to the next. Age and group
+variants (`_child`, `_older`, `_group`) may be lists too. The turn carries on from one tour to the
+next; it starts from the first wording when the knowledge base is loaded.
+
+```yaml
+    follow_me_speech:
+      - "Please follow me"
+      - "This way, please."
+```
+
+### Per-stop options
+
+Besides its words (`gesture_message_english`, `closing_message_english`), a stop in the
+environment knowledge base may have a second project (`second_message_english`, `second_image`),
+a line said on the way there (`bridge_message_english`, instead of `drive_speech`), and
+`point_at_exhibit: false`: no turn to the booth and no pointing, for a booth right beside the stop;
+Pepper says its words facing the visitors.
+
 ### Tablet
 
 With `tablet: true` the tours show views on the page on Pepper's tablet (`tablet_display`, which

@@ -239,7 +239,28 @@ std::string say(const std::string & id)
 {
   auto & knowledge = KnowledgeManager::instance();
   return "say " + behavior_controller::fillTitle(
-    knowledge.getUtilityPhrase(id), knowledge.getUtilityPhrase("title_neutral"));
+    behavior_controller::phraseVariants(knowledge.getUtilityPhrase(id))[0],
+    knowledge.getUtilityPhrase("title_neutral"));
+}
+
+/// What Pepper said, as the tests compare it: a phrase's other wordings
+/// (nextVariant says them in turn) as its first, so say(id) matches any.
+std::string canonical(const std::string & text)
+{
+  const std::string title = KnowledgeManager::instance().getUtilityPhrase("title_neutral");
+  for (const auto & entry : KnowledgeManager::instance().getUtilityPhrases()) {
+    const std::string & phrase = entry.second;
+    if (phrase.find(behavior_controller::kVariantSeparator) == std::string::npos) {
+      continue;
+    }
+    const auto variants = behavior_controller::phraseVariants(phrase);
+    for (const auto & wording : variants) {
+      if (text == behavior_controller::fillTitle(wording, title)) {
+        return behavior_controller::fillTitle(variants[0], title);
+      }
+    }
+  }
+  return text;
 }
 
 /// "say" the tour question: the environment knowledge base's query_tour_speech.
@@ -412,14 +433,14 @@ protected:
     serveAction<SpeechWithFeedback>(
       "/naoqi_driver/speech_with_feedback",
       [this](const SpeechWithFeedback::Goal & goal) {
-        log("say " + goal.say);
+        log("say " + canonical(goal.say));
         Reply<SpeechWithFeedback> reply;
         reply.result.success = true;
         return reply;
       });
     serveAction<TTS>(
       "/text_to_speech", [this](const TTS::Goal & goal) {
-        log("say " + goal.text);
+        log("say " + canonical(goal.text));
         *pepper_spoke_ = true;
         Reply<TTS> reply;
         reply.result.success = true;

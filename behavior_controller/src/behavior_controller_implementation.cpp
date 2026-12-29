@@ -475,7 +475,7 @@ void Navigate::say(const std::string & text)
     // Not set, or not of that type: neutral, the configured volume.
   }
   dec_interfaces::action::TTS::Goal goal;
-  goal.text = behavior_controller::fillTitle(text, title);
+  goal.text = behavior_controller::fillTitle(behavior_controller::nextVariant(text), title);
   goal.volume_scale = static_cast<float>(volume);
   RCLCPP_INFO(
     rclcpp::get_logger("behavior_controller"), "[Navigate] Saying \"%s\" on the way",
@@ -904,7 +904,7 @@ bool SpeechWithFeedbackNode::setGoal(Goal & goal)
     return false;
   }
 
-  goal.say = say.value();
+  goal.say = behavior_controller::nextVariant(say.value());
 
   auto mode = getInput<std::string>("body_language_mode");
   goal.body_language_mode = (mode && !mode.value().empty()) ? mode.value() : "contextual";
@@ -1005,7 +1005,8 @@ bool TTSNode::setGoal(Goal & goal)
   // Without a GetVisitorProfile (or its blackboard entries): no title, the
   // configured volume.
   goal.text = behavior_controller::fillTitle(
-    text.value(), getInput<std::string>("title").value_or(""));
+    behavior_controller::nextVariant(text.value()),
+    getInput<std::string>("title").value_or(""));
   goal.volume_scale = static_cast<float>(getInput<double>("volume_scale").value_or(1.0));
 
   if (ConfigManager::instance().isVerbose()) {
@@ -2384,6 +2385,54 @@ VisitorProfile visitorProfile(
   return profile;
 }
 
+std::vector<std::string> phraseVariants(const std::string & text)
+{
+  std::vector<std::string> out;
+  const std::string separator = kVariantSeparator;
+  size_t start = 0;
+  while (true) {
+    const size_t at = text.find(separator, start);
+    const std::string part = TextUtils::trim(
+      text.substr(start, at == std::string::npos ? std::string::npos : at - start));
+    if (!part.empty()) {
+      out.push_back(part);
+    }
+    if (at == std::string::npos) {
+      break;
+    }
+    start = at + separator.size();
+  }
+  if (out.empty()) {
+    out.push_back(text);
+  }
+  return out;
+}
+
+namespace
+{
+std::mutex variantMutex;
+std::map<std::string, size_t> variantNext;   // phrase -> its next wording
+}  // namespace
+
+std::string nextVariant(const std::string & text)
+{
+  if (text.find(kVariantSeparator) == std::string::npos) {
+    return text;
+  }
+  const std::vector<std::string> variants = phraseVariants(text);
+  std::lock_guard<std::mutex> lock(variantMutex);
+  size_t & next = variantNext[text];
+  const std::string out = variants[next % variants.size()];
+  ++next;
+  return out;
+}
+
+void resetVariants()
+{
+  std::lock_guard<std::mutex> lock(variantMutex);
+  variantNext.clear();
+}
+
 std::string fillTitle(const std::string & text, const std::string & title)
 {
   static const std::string kPlaceholder = "{title}";
@@ -2805,8 +2854,9 @@ BT::NodeStatus TabletDisplay::tick()
     };
   std_msgs::msg::String msg;
   msg.data = behavior_controller::tabletMessage(
-    in("view"), behavior_controller::fillTitle(in("title"), visitorTitle),
-    behavior_controller::fillTitle(in("text"), visitorTitle),
+    in("view"),
+    behavior_controller::fillTitle(behavior_controller::nextVariant(in("title")), visitorTitle),
+    behavior_controller::fillTitle(behavior_controller::nextVariant(in("text")), visitorTitle),
     in("image"), in("buttons"));
   pub_->publish(msg);
   if (ConfigManager::instance().isVerbose()) {

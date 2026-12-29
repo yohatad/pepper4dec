@@ -1199,6 +1199,27 @@ VisitorProfile visitorProfile(
  */
 std::string fillTitle(const std::string & text, const std::string & title);
 
+/// Separates a phrase's wordings: a phrase given as a list in the knowledge
+/// base is kept as its wordings joined by this.
+constexpr const char * kVariantSeparator = "||";
+
+/**
+ * @brief The wordings of @p text: its parts between kVariantSeparator,
+ * trimmed; @p text itself when it has only one.
+ */
+std::vector<std::string> phraseVariants(const std::string & text);
+
+/**
+ * @brief The wording of @p text to say now: each use of the same phrase says
+ * the next of its wordings in turn (user, 2026-12-29: the same words at
+ * every booth sounded repetitive). A phrase with one wording is returned as
+ * it is.
+ */
+std::string nextVariant(const std::string & text);
+
+/// Every phrase starts again from its first wording (when a knowledge base is loaded).
+void resetVariants();
+
 /**
  * @brief How many faces in @p faces are within @p maxDistance (m): the
  *        visitors Pepper is talking to. A face of unknown distance counts.

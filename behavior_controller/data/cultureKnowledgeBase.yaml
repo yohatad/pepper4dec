@@ -99,10 +99,18 @@ utility_phrases:
     title_neutral: "honoured guest"
     title_neutral_group: "honoured guests"
     # P_group variants are said to a group (more than one face within 3 m)
-    after_exhibit_speech_group: "Does anyone have a question about this, or shall we move on?"
+    after_exhibit_speech_group:
+      - "Does anyone have a question about this, or shall we move on?"
+      - "Any questions from the group before we continue?"
+      - "Would anyone like to ask something here, or shall we go on?"
+      - "Is there anything you would all like to know about this, or shall we continue?"
     still_there_speech_group: "Are you all still with me?"
     wait_for_visitor_speech_group: "Shall I wait for everyone?"
-    follow_me_speech: "Please follow me"
+    follow_me_speech:
+      - "Please follow me"
+      - "This way, please."
+      - "Come with me, please."
+      - "Let's walk over together."
     maybe_another_time_speech: "Maybe another time"
     # Defaults: an environment knowledge base's own utility_phrases replace
     # these (its welcome and tour question name the place).
@@ -130,14 +138,32 @@ utility_phrases:
     # Before the next stop, when nobody is in view
     still_there_speech: "Are you still with me?"
     # During a drive, and on arrival at the next stop
-    drive_speech: "Please stay close to me."
+    drive_speech:
+      - "Please stay close to me."
+      - "Please stay with me, it is not far."
+      - "Follow me, please, it is just over here."
     recovery_speech: "Excuse me, I need to find my way."
     blocked_speech: "Excuse me, may I pass?"
-    arrival_speech: "Here we are."
+    arrival_speech:
+      - "Here we are."
+      - "And here we are."
+      - "This is our next stop."
+      - "We have arrived."
     # After each exhibit: questions and requests (stop, skip, repeat)
-    after_exhibit_speech: "Do you have a question about this, or shall we move on?"
-    anything_else_speech: "Anything else, or shall we move on?"
-    ask_question_speech: "Of course. What would you like to know?"
+    after_exhibit_speech:
+      - "Do you have a question about this, or shall we move on?"
+      - "Any questions about this one before we continue?"
+      - "Would you like to ask anything here, or shall we go on?"
+      - "Is there something you would like to know about this, or shall we continue?"
+    anything_else_speech:
+      - "Anything else, or shall we move on?"
+      - "Is there anything more you would like to know?"
+      - "Any other questions before we go on?"
+    ask_question_speech:
+      - "Of course. What would you like to know?"
+      - "Sure, go ahead."
+      - "Of course, what is your question?"
+      - "Yes, please ask."
     no_answer_speech: "Sorry, I cannot answer that right now."
     skip_speech: "All right, we will skip the next stop."
     # When the visitor ends the tour, and when it runs out of time

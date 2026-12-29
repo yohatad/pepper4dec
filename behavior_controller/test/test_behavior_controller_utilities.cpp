@@ -192,6 +192,19 @@ TEST(Singletons, KnowledgeManagerLoadsFixturePackage) {
   // Utility phrases: integer and string keys both usable as string IDs.
   EXPECT_EQ(km.getUtilityPhrase("1"), "Hello from the test fixture");
   EXPECT_EQ(km.getUtilityPhrase("greeting"), "Welcome to the test lab");
+  // A list of wordings is kept together, and said in turn
+  const std::string onward = km.getUtilityPhrase("onward");
+  EXPECT_EQ(
+    behavior_controller::phraseVariants(onward),
+    (std::vector<std::string>{"Shall we go on?", "Ready for the next one?", "Let's move on."}));
+  EXPECT_EQ(behavior_controller::nextVariant(onward), "Shall we go on?");
+  EXPECT_EQ(behavior_controller::nextVariant(onward), "Ready for the next one?");
+  EXPECT_EQ(behavior_controller::nextVariant(onward), "Let's move on.");
+  EXPECT_EQ(behavior_controller::nextVariant(onward), "Shall we go on?");
+  behavior_controller::resetVariants();
+  EXPECT_EQ(behavior_controller::nextVariant(onward), "Shall we go on?");
+  // One wording: as it is
+  EXPECT_EQ(behavior_controller::nextVariant("Here we are."), "Here we are.");
   EXPECT_THROW(km.getUtilityPhrase("nonexistent"), std::runtime_error);
 
   // Locations: full field round trip from YAML to LocationInfo.

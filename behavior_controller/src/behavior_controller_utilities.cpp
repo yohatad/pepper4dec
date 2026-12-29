@@ -174,7 +174,19 @@ void KnowledgeManager::readUtilityPhrases(const YAML::Node & knowledgeBase)
       }
     }
     for (const auto & phraseNode : phrases) {
-      utilityPhrases[phraseNode.first.as<std::string>()] = phraseNode.second.as<std::string>();
+      // A list: several wordings, said in turn (nextVariant)
+      std::string text;
+      if (phraseNode.second.IsSequence()) {
+        for (const auto & wording : phraseNode.second) {
+          if (!text.empty()) {
+            text += std::string(" ") + behavior_controller::kVariantSeparator + " ";
+          }
+          text += wording.as<std::string>();
+        }
+      } else {
+        text = phraseNode.second.as<std::string>();
+      }
+      utilityPhrases[phraseNode.first.as<std::string>()] = text;
     }
   }
 }
@@ -202,6 +214,7 @@ bool KnowledgeManager::loadFromPackage(const std::string & packagePath)
       return false;
     }
     // Loading again (another environment) must not keep the last one's data.
+    behavior_controller::resetVariants();
     utilityPhrases.clear();
     cultureValues.clear();
     locations.clear();

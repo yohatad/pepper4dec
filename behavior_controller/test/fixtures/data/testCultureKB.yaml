@@ -7,3 +7,5 @@ utility_phrases:
   english:
     1: "Hello from the test fixture"
     greeting: "Welcome to the test lab"
+    # Several wordings, said in turn
+    onward: ["Shall we go on?", "Ready for the next one?", "Let's move on."]
