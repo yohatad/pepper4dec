@@ -62,6 +62,24 @@ def volume_scale(requested: float) -> float:
     return min(float(requested), 1.0)
 
 
+AGE_GROUPS = ("child", "older")
+
+
+def age_setting(age_group: str, adult: float, by_age: dict) -> float:
+    """
+    Return the voice setting for a TTS goal's age_group.
+
+    *by_age* maps "child" and "older" to their values; any other age group
+    ("", "adult", or unknown) gets *adult*, the configured setting.
+    """
+    return float(by_age.get(age_group, adult)) if age_group in AGE_GROUPS else float(adult)
+
+
+def skips_language(engine: str, language: str) -> bool:
+    """True if *engine* cannot say text in *language*: Kokoro has no Kinyarwanda."""
+    return engine.startswith("kokoro") and (language or "").strip().lower() == "rw"
+
+
 def loudness_percent(value) -> float:
     """A loudness as a percentage of the configured volume, within 0-100."""
     return max(0.0, min(100.0, float(value)))
@@ -217,9 +235,11 @@ def getkokoro_pipeline():
     return kokoro_pipeline
 
 
-def synthesize_kokoro(text: str, voice: str, sample_rate: int) -> np.ndarray:
+def synthesize_kokoro(
+    text: str, voice: str, sample_rate: int, speed: float = 1.0
+) -> np.ndarray:
     """
-    Synthesise *text* with Kokoro-82M.
+    Synthesise *text* with Kokoro-82M at *speed* (1.0 normal, below 1 slower).
 
     Returns a float32 numpy array at *sample_rate* Hz.
     The model is loaded once and cached for the process lifetime.
@@ -227,7 +247,7 @@ def synthesize_kokoro(text: str, voice: str, sample_rate: int) -> np.ndarray:
     pipeline = getkokoro_pipeline()
 
     chunks = []
-    for _, _, audio_chunk in pipeline(text, voice=voice, speed=1.0):
+    for _, _, audio_chunk in pipeline(text, voice=voice, speed=speed):
         if audio_chunk is not None:
             chunks.append(np.asarray(audio_chunk, dtype=np.float32))
 

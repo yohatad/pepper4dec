@@ -39,6 +39,12 @@ text_to_speech:
     voice: "af_bella"
     sample_rate: 24000
     output_device: -1
+    # Speaking rate (1.0 normal, below 1 slower); a goal's age_group "child"
+    # or "older" uses its own. Kokoro has no Kinyarwanda: goals with
+    # language "rw" ("Muraho", "Murakoze") are skipped.
+    kokoro_speed: 1.0
+    kokoro_speed_child: 0.95
+    kokoro_speed_older: 0.85
 
     # ElevenLabs backend settings
     elevenlabs_api_key: ""  # Set via: export ELEVENLABS_API_KEY="sk_..."
@@ -54,6 +60,14 @@ text_to_speech:
     elevenlabs_similarity_boost: 0.75
     elevenlabs_style: 0.3
     elevenlabs_speed: 1.05
+    # For a goal's age_group "child" (a little livelier) and "older" (calmer, slower);
+    # "" or "adult" uses the settings above.
+    elevenlabs_stability_child: 0.6
+    elevenlabs_style_child: 0.35
+    elevenlabs_speed_child: 1.0
+    elevenlabs_stability_older: 0.9
+    elevenlabs_style_older: 0.1
+    elevenlabs_speed_older: 0.85
 
     # Stream volume multiplier (kokoro_pepper / elevenlabs_pepper with playback_method=stream)
     # 1.0 = unity; clips at ±32767. Try 1.5–3.0 to boost Kokoro volume on Pepper.
