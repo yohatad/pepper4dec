@@ -187,3 +187,29 @@ TEST_F(BaseTurnTest, TurnsAcrossTheOdometryWrap)
   run(15.0, -120.0 * kDeg);    // 70 deg to the left, past +-180
   EXPECT_NEAR(body_, 240.0 * kDeg, 9.0 * kDeg);
 }
+
+// A seek (SeekVisitors) found the visitor: the turn starts at once, even for
+// one only 20 degrees to the side, and ends facing them.
+TEST_F(BaseTurnTest, TurnsAtOnceToAVisitorASeekFound)
+{
+  for (const double person : {20.0 * kDeg, -100.0 * kDeg}) {
+    turn_ = BaseTurn();
+    body_ = 0.0;
+    turn_.odometry(body_, now_);
+    ASSERT_TRUE(turn_.turnTo(person, now_));
+    EXPECT_TRUE(turn_.turning());
+    run(15.0, person);
+    EXPECT_NEAR(body_, person, 9.0 * kDeg);
+    EXPECT_FALSE(turn_.turning());
+  }
+}
+
+TEST_F(BaseTurnTest, NoSeekTurnWithoutOdometryOrWhenAlreadyFacingTheVisitor)
+{
+  EXPECT_FALSE(turn_.turnTo(60.0 * kDeg, now_));     // no odometry yet
+  turn_.odometry(0.0, now_);
+  EXPECT_FALSE(turn_.turnTo(5.0 * kDeg, now_));      // within the stop angle
+  EXPECT_FALSE(turn_.turning());
+  ASSERT_TRUE(turn_.yaw());
+  EXPECT_EQ(*turn_.yaw(), 0.0);
+}

@@ -91,6 +91,12 @@ OvertAttentionNode::OvertAttentionNode(const rclcpp::NodeOptions & options)
   declare_parameter("base_turn_head_limit_deg", 60.0);
   declare_parameter("base_turn_cmd_vel_topic", std::string("/cmd_vel_raw"));
   declare_parameter("base_turn_odom_topic", std::string("/pepper_odom"));
+  // Looking for visitors (/overt_attention/seek_visitors): the head looks this
+  // far to each side, holds each step this long for face detection, and the
+  // seek gives up after seek_timeout_s.
+  declare_parameter("seek_window_deg", 60.0);
+  declare_parameter("seek_step_dwell_s", 1.0);
+  declare_parameter("seek_timeout_s", 10.0);
   declare_parameter(
     "base_turn_cancel_actions", std::vector<std::string>{
     "/navigate_to_pose", "/navigate_through_poses", "/follow_waypoints", "/follow_path",
@@ -239,6 +245,10 @@ OvertAttentionNode::on_cleanup(const rclcpp_lifecycle::State &)
   sub_joint_states_.reset();
   sub_head_busy_.reset();
   base_turn_timer_.reset();
+  if (seek_goal_) {
+    finishSeek(false, "overt_attention shutting down");
+  }
+  seek_server_.reset();
   sub_odom_.reset();
   sub_cmd_vel_.reset();
   sub_actions_.clear();
@@ -520,6 +530,9 @@ void OvertAttentionNode::onFaces(const dec_interfaces::msg::FaceDetection::Share
   last_face_time_ = current_time;
 
   base_turn_.sawFace(best_face->world_yaw, current_time);
+  if (seek_goal_ && !seek_turning_ && current_time - other_driver_time_ > 2.0) {
+    seekFound(best_face->world_yaw, current_time);
+  }
 
   // Clamp and publish
   double yaw = clamp(best_face->world_yaw, -faceYawLimit(), faceYawLimit());
@@ -687,6 +700,9 @@ void OvertAttentionNode::onPersons(const dec_interfaces::msg::PersonDetection::S
 
 void OvertAttentionNode::onSaliency(const std_msgs::msg::Float32MultiArray::SharedPtr msg)
 {
+  if (seek_goal_) {
+    return;   // a seek moves the head: to its steps, then with the body turn
+  }
   if (!attention_enabled_) {
     return;
   }
@@ -1050,6 +1066,8 @@ void OvertAttentionNode::configureBaseTurn()
   base_turn_timer_ = create_wall_timer(
     std::chrono::milliseconds(50), std::bind(&OvertAttentionNode::baseTurnTick, this));
 
+  configureSeek();
+
   RCLCPP_INFO(
     get_logger(), "Turning the body: %s, velocity on %s", base_turn_enabled_ ? "on" : "off",
     pub_base_->get_topic_name());
@@ -1076,10 +1094,11 @@ void OvertAttentionNode::baseTurnTick()
       return std::any_of(actions.begin(), actions.end(), [](const auto & a) {return a.second;});
     };
   const double now = get_clock()->now().seconds();
-  const bool allowed = base_turn_enabled_ && attention_enabled_ && !active(cancel_actions_) &&
-    now - other_driver_time_ > 2.0;
+  const bool allowed = (base_turn_enabled_ || seek_turning_) && attention_enabled_ &&
+    !active(cancel_actions_) && now - other_driver_time_ > 2.0;
   const bool paused = head_held_ || active(wait_actions_);
 
+  seekTick(now);
   const bool was_turning = base_turn_.turning();
   const double speed = base_turn_.step(now, allowed, paused);
   const double gaze = base_turn_.gaze();
@@ -1120,5 +1139,149 @@ void OvertAttentionNode::baseTurnTick()
       pub_base_->publish(geometry_msgs::msg::Twist());
     }
     --stop_commands_;
+  }
+}
+
+//=============================================================================
+// Looking for visitors around where Pepper faces (SeekVisitors)
+//=============================================================================
+
+void OvertAttentionNode::configureSeek()
+{
+  constexpr double kDeg = M_PI / 180.0;
+  seek_window_ = get_parameter("seek_window_deg").as_double() * kDeg;
+  seek_dwell_ = get_parameter("seek_step_dwell_s").as_double();
+  seek_timeout_ = get_parameter("seek_timeout_s").as_double();
+
+  using GoalHandle = rclcpp_action::ServerGoalHandle<SeekVisitors>;
+  seek_server_ = rclcpp_action::create_server<SeekVisitors>(
+    this, "/overt_attention/seek_visitors",
+    [this](const rclcpp_action::GoalUUID &, std::shared_ptr<const SeekVisitors::Goal>) {
+      return attention_enabled_ ? rclcpp_action::GoalResponse::ACCEPT_AND_EXECUTE :
+      rclcpp_action::GoalResponse::REJECT;
+    },
+    [](const std::shared_ptr<GoalHandle>) {return rclcpp_action::CancelResponse::ACCEPT;},
+    [this](const std::shared_ptr<GoalHandle> goal_handle) {
+      if (seek_goal_) {
+        finishSeek(false, "a new seek replaced it");
+      }
+      constexpr double kDegree = M_PI / 180.0;
+      const auto & goal = *goal_handle->get_goal();
+      const double window = std::min(
+        goal.window_deg > 0.0f ? goal.window_deg * kDegree : seek_window_, face_yaw_lim_);
+      const double now = get_clock()->now().seconds();
+      seek_goal_ = goal_handle;
+      seek_turning_ = false;
+      // Straight ahead first, then each side: halfway and the whole window
+      seek_steps_ = {0.0, window / 2.0, window, -window / 2.0, -window};
+      seek_step_ = 0;
+      seek_step_since_ = now;
+      seek_reached_.reset();
+      seek_deadline_ = now + (goal.timeout_s > 0.0f ? goal.timeout_s : seek_timeout_);
+      seek_start_yaw_ = base_turn_.yaw().value_or(0.0);
+      current_face_id_.reset();   // a face seen before the seek is looked for again
+      RCLCPP_INFO(
+        get_logger(), "Looking for visitors within %.0f\xc2\xb0 to each side",
+        window / kDegree);
+    });
+}
+
+void OvertAttentionNode::finishSeek(bool found, const std::string & message)
+{
+  if (!seek_goal_) {
+    return;
+  }
+  auto result = std::make_shared<SeekVisitors::Result>();
+  result->found = found;
+  const auto yaw = base_turn_.yaw();
+  result->turned_deg = static_cast<float>(
+    yaw ? overt_attention::BaseTurn::wrap(*yaw - seek_start_yaw_) * 180.0 / M_PI : 0.0);
+  result->message = message;
+  if (seek_goal_->is_canceling()) {
+    seek_goal_->canceled(result);
+  } else if (seek_goal_->is_executing()) {
+    seek_goal_->succeed(result);
+  }
+  RCLCPP_INFO(
+    get_logger(), "Looking for visitors: %s (body turned %.0f\xc2\xb0)", message.c_str(),
+    result->turned_deg);
+  seek_goal_.reset();
+  seek_turning_ = false;
+}
+
+void OvertAttentionNode::seekFound(double bearing, double now)
+{
+  if (base_turn_.turnTo(bearing, now)) {
+    seek_turning_ = true;
+    RCLCPP_INFO(
+      get_logger(), "Visitor found at %.0f\xc2\xb0: turning to face them", bearing * 180.0 / M_PI);
+  } else {
+    finishSeek(true, "visitor found, already facing them");
+  }
+}
+
+void OvertAttentionNode::seekTick(double now)
+{
+  if (!seek_goal_) {
+    return;
+  }
+  if (seek_goal_->is_canceling()) {
+    if (seek_turning_) {
+      stopBase();
+    }
+    finishSeek(false, "cancelled");
+    return;
+  }
+  if (!attention_enabled_) {
+    if (seek_turning_) {
+      stopBase();
+    }
+    finishSeek(false, "attention switched off");
+    return;
+  }
+  if (seek_turning_) {
+    // The turn is base_turn_'s (baseTurnTick); done when it has stopped.
+    if (!base_turn_.turning()) {
+      finishSeek(true, "visitor found, facing them");
+    }
+    return;
+  }
+  if (now > seek_deadline_) {
+    finishSeek(false, "nobody found");
+    moveHeadToDefault();
+    return;
+  }
+  if (now - other_driver_time_ <= 2.0) {
+    // Nav2 has only just stopped driving: the base is not ours yet (no turn
+    // would start), so wait before looking around.
+    seek_step_since_ = now;
+    return;
+  }
+  if (head_held_) {
+    seek_step_since_ = now;   // a gesture moves the head: start this step again
+    seek_reached_.reset();
+    return;
+  }
+  // Sweep: send the head to the step, hold it there for face detection, next
+  const double yaw = seek_steps_[seek_step_];
+  const bool there = head_yaw_ && std::abs(*head_yaw_ - yaw) < 3.0 * M_PI / 180.0;
+  if (!there && now - seek_step_since_ < 3.0) {
+    if (!seek_reached_ && head_yaw_) {
+      publishHeadCommand(yaw, default_pitch_);
+    }
+    return;
+  }
+  if (!seek_reached_) {
+    seek_reached_ = now;
+    auto feedback = std::make_shared<SeekVisitors::Feedback>();
+    feedback->head_yaw_deg = static_cast<float>(yaw * 180.0 / M_PI);
+    feedback->face_seen = false;
+    seek_goal_->publish_feedback(feedback);
+  }
+  if (now - *seek_reached_ >= seek_dwell_) {
+    seek_step_ = (seek_step_ + 1) % seek_steps_.size();
+    seek_step_since_ = now;
+    seek_reached_.reset();
+    publishHeadCommand(seek_steps_[seek_step_], default_pitch_);
   }
 }

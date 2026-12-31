@@ -130,6 +130,16 @@ without navigation running, set `base_turn_cmd_vel_topic` to `/cmd_vel`.
 
 `scripts/base_turn_fake_driver.py` tries it without the robot, against a fake driver.
 
+## 🔎 Looking for Visitors
+
+The action `/overt_attention/seek_visitors` (`dec_interfaces/SeekVisitors`), which
+the tours use at each stop, looks for visitors around where Pepper faces: the head
+looks straight ahead, then halfway and all the way to each side (`seek_window_deg`,
+60°), holding each step for `seek_step_dwell_s`. At the first face within
+attention distance the body turns at once until it faces that person, the head
+following, whether or not turning is otherwise on. Nobody by `seek_timeout_s`: the
+result is `found: false` and the head looks straight ahead again.
+
 ## ⚖️ Attention Prioritization Logic
 
 1. **Engaged Faces**: Faces with mutual gaze receive highest priority (2x bonus)
