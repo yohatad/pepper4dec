@@ -79,9 +79,10 @@ text_to_speech:
     # are soft-limited instead of cut. naoqi_volume (0-100) sets Pepper's own
     # voice. Measure all three on the robot, through its microphones, with
     #   ros2 run text_to_speech calibrate_voice_levels
-    # and set what it prints.
-    kokoro_gain_db: 0.0
-    elevenlabs_gain_db: -8.0
+    # and set what it prints. Measured on Pepper .230 at master volume 40 %
+    # (2026-12-31): all three within 1 dB of each other.
+    kokoro_gain_db: 4.9
+    elevenlabs_gain_db: -3.2
     naoqi_volume: 100.0
 
     # Pepper's loudness, in percent of the configured volume (stream_volume,
