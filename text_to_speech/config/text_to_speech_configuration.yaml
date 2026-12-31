@@ -48,8 +48,9 @@ text_to_speech:
     elevenlabs_gain_db: -3.2
     naoqi_volume: 100.0                  # Pepper's own voice, 0-100
     # Loudness in % of the above; -1 = the culture knowledge base's
-    # expression_loudness. Settable while running (ramped).
-    loudness: -1.0
+    # expression_loudness. 100 for now: the culture volume is not used yet,
+    # Pepper's master volume (40 % in tests) sets it. Settable while running.
+    loudness: 100.0
     loudness_ramp_s: 0.5
     culture_knowledge_base: ""           # "" = behavior_controller's
 
