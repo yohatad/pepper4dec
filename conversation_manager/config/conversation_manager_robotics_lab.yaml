@@ -1,0 +1,9 @@
+# The Robotics and AI Lab instead of the Upanzi Network: loaded on top of
+# conversation_manager_configuration.yaml with knowledge:=robotics_lab.
+# For testing: the three robots the lab tour shows (Roomba, Lynxmotion arm,
+# Pepper).
+conversation_manager:
+  ros__parameters:
+    collection_name: robotics_lab_knowledge
+    data_default_path: ./data/robotics_lab_data.json
+    system_prompt_path: ./data/system_prompt_robotics_lab.txt

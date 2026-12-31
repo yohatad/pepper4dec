@@ -40,6 +40,9 @@ parameters=[...], or `ros2 param set` at runtime):
     culture_knowledge_base (str, default: ""): that knowledge base;
         "" = behavior_controller's data/cultureKnowledgeBase.yaml
     data_default_path (str, default: <package share>/data/upanzi_data.json)
+    system_prompt_path (str, default: ""): the system prompt; "" =
+        data/system_prompt.txt (the Upanzi Network). The Robotics and AI Lab's
+        is data/system_prompt_robotics_lab.txt (launch knowledge:=robotics_lab).
 
     LLM_API_KEY is never a ROS parameter -- it must be exported as an
     environment variable, since ROS parameters are visible via `ros2 param
@@ -135,6 +138,7 @@ class ConversationManagerNode(LifecycleNode):
         self.declare_parameter('cultural_prompt', True)
         self.declare_parameter('culture_knowledge_base', '')
         self.declare_parameter('data_default_path', DEFAULT_DATA_PATH)
+        self.declare_parameter('system_prompt_path', '')
 
     # ── Lifecycle callbacks ─────────────────────────────────────────────────────
 
@@ -158,6 +162,7 @@ class ConversationManagerNode(LifecycleNode):
             cultural_prompt=self.get_parameter('cultural_prompt').value,
             culture_knowledge_base=self.get_parameter('culture_knowledge_base').value,
             data_default_path=self.get_parameter('data_default_path').value,
+            system_prompt_path=self.get_parameter('system_prompt_path').value,
             verbose=self.get_parameter('verbose_mode').value,
         )
         try:
@@ -285,7 +290,7 @@ class ConversationManagerNode(LifecycleNode):
             self.collection = setup_collection(
                 name=name,
                 json_path=str(data_path_obj),
-                description="Upanzi Network Knowledge Base"
+                description=f"{name} knowledge base"
             )
 
             if self.collection:
