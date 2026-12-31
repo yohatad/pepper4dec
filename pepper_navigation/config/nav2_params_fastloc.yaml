@@ -106,7 +106,7 @@ controller_server:
       vx_max: 0.35
       vx_min: 0.0
       vy_max: 0.0
-      wz_max: 0.6               # was 0.3 (17 deg/s): turns too slow (user, 2026-12-28)
+      wz_max: 0.3               # driving: Pepper weaved at 0.6 on the robot (2026-12-31); Spin turns in place at 0.6
       motion_model: "DiffDrive"
       prune_distance: 1.7
       transform_tolerance: 0.2
@@ -471,7 +471,7 @@ behavior_server:
     robot_base_frame: base_footprint
     transform_tolerance: 0.1
     simulate_ahead_time: 2.0
-    # Matches FollowPath's limits so Spin can't outrun the controller.
+    # Faster than FollowPath's wz_max (0.3, for driving): Spin only turns in place.
     max_rotational_vel: 0.6     # was 0.3: turns in place too slow (user, 2026-12-28)
     min_rotational_vel: 0.15
     rotational_acc_lim: 0.8

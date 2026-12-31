@@ -116,7 +116,7 @@ controller_server:
       vx_max: 0.35
       vx_min: 0.0
       vy_max: 0.0
-      wz_max: 0.6               # was 0.3 (17 deg/s): turns too slow (user, 2026-12-28)
+      wz_max: 0.3               # driving: Pepper weaved at 0.6 on the robot (2026-12-31); Spin turns in place at 0.6
       motion_model: "DiffDrive"
       prune_distance: 1.7
       transform_tolerance: 0.2
