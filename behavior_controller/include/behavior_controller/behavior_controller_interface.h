@@ -72,6 +72,7 @@
 #include "naoqi_bridge_msgs/action/speech_with_feedback.hpp"
 // Actions
 #include "dec_interfaces/action/tts.hpp"
+#include "dec_interfaces/action/seek_visitors.hpp"
 #include "dec_interfaces/action/gesture.hpp"
 #include "dec_interfaces/action/animate_behavior.hpp"
 #include "dec_interfaces/action/speech_recognition.hpp"
@@ -446,6 +447,28 @@ public:
   static BT::PortsList providedPorts();
   bool setGoal(Goal & goal) override;
   BT::NodeStatus onFeedback(const std::shared_ptr<const Feedback> feedback) override;
+  BT::NodeStatus onResultReceived(const WrappedResult & result) override;
+  BT::NodeStatus onFailure(BT::ActionNodeErrorCode error) override;
+};
+
+/**
+ * @class SeekVisitors
+ * @brief Wraps dec_interfaces::action::SeekVisitors (overt_attention): look
+ *        for visitors around where Pepper faces and turn the body to them.
+ *        SUCCESS when someone was found, FAILURE when nobody was.
+ */
+class SeekVisitorsNode
+  : public BT::RosActionNode<dec_interfaces::action::SeekVisitors>
+{
+public:
+  SeekVisitorsNode(
+    const std::string & name,
+    const BT::NodeConfig & config,
+    const BT::RosNodeParams & params)
+  : BT::RosActionNode<dec_interfaces::action::SeekVisitors>(name, config, params) {}
+
+  static BT::PortsList providedPorts();
+  bool setGoal(Goal & goal) override;
   BT::NodeStatus onResultReceived(const WrappedResult & result) override;
   BT::NodeStatus onFailure(BT::ActionNodeErrorCode error) override;
 };

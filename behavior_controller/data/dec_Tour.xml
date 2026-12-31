@@ -376,6 +376,14 @@
                      exhibit while pointing, and Nav2 does the turning. -->
                 <Sequence name="PresentExhibit">
                   <Action ID="SetOvertAttention" enabled="true"/>
+                  <!-- The stop's heading is only an estimate of where the
+                       visitors stand: look around it for faces and turn to
+                       them (overt_attention). A stop where Pepper points
+                       does this once it has turned back from the exhibit. -->
+                  <ForceSuccess>
+                    <Action ID="SeekVisitors"
+                            _skipIf="exhibit_point &amp;&amp; !(exhibit_location_x == 0 &amp;&amp; exhibit_location_y == 0 &amp;&amp; exhibit_location_z == 0)"/>
+                  </ForceSuccess>
                   <!-- The exhibit on the tablet: its name and picture -->
                   <Action ID="TabletDisplay" view="exhibit" title="{exhibit_name}" image="{exhibit_image}"
                           _skipIf="!tablet || (exhibit_location_x == 0 &amp;&amp; exhibit_location_y == 0 &amp;&amp; exhibit_location_z == 0)"/>
@@ -422,6 +430,8 @@
                           <Action ID="TurnTo" heading="{exhibit_goal_theta}"/>
                         </ForceSuccess>
                         <Action ID="SetOvertAttention" enabled="true"/>
+                        <!-- Back at the stop's heading: find the visitors -->
+                        <ForceSuccess><Action ID="SeekVisitors"/></ForceSuccess>
                       </Sequence>
                       <ForceSuccess><Action ID="SetBodyTurn" enabled="true"/></ForceSuccess>
                     </Sequence>

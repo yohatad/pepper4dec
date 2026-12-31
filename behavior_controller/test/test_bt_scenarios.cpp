@@ -58,6 +58,7 @@ using ConversationManager = dec_interfaces::action::ConversationManager;
 using Gesture = dec_interfaces::action::Gesture;
 using NavigateToPose = nav2_msgs::action::NavigateToPose;
 using Spin = nav2_msgs::action::Spin;
+using SeekVisitors = dec_interfaces::action::SeekVisitors;
 using SpeechRecognition = dec_interfaces::action::SpeechRecognition;
 using SpeechWithFeedback = naoqi_bridge_msgs::action::SpeechWithFeedback;
 using TTS = dec_interfaces::action::TTS;
@@ -387,6 +388,15 @@ protected:
       [this](const SetBool::Request & request, SetBool::Response & response) {
         log(request.data ? "attention on" : "attention off");
         response.success = true;
+      });
+    // overt_attention finds the visitors wherever Pepper looks for them.
+    serveAction<SeekVisitors>(
+      "/overt_attention/seek_visitors", [this](const SeekVisitors::Goal &) {
+        log("seek visitors");
+        Reply<SeekVisitors> reply;
+        reply.result.found = true;
+        reply.result.message = "visitor found, facing them";
+        return reply;
       });
     serveService<SetBool>(
       "/overt_attention/set_base_turn_enabled",
@@ -2039,4 +2049,52 @@ int main(int argc, char ** argv)
   const int result = RUN_ALL_TESTS();
   rclcpp::shutdown();
   return result;
+}
+
+// At every stop Pepper looks for its visitors around the stop's heading and
+// turns to them (SeekVisitors): where it points, once it has turned back from
+// the exhibit, before the closing message; elsewhere as soon as it arrives,
+// before it says anything there.
+TEST_F(ScenarioTest, LooksForTheVisitorsAtEveryStop) {
+  ASSERT_NO_FATAL_FAILURE(loadKnowledgeBase(labGreetingAtStandby()));
+  startWorld("yes please", /*turns=*/ 1);
+  auto tree = treeFromFile(dataPath("lab_tour.xml"), tourBlackboard());
+  ASSERT_EQ(tickUntilDone(tree, milliseconds(120000)), NodeStatus::SUCCESS) << eventLog();
+
+  auto & knowledge = KnowledgeManager::instance();
+  const auto & stops = knowledge.getTourSpecification().locationIds;
+  EXPECT_EQ(events("seek visitors").size(), stops.size()) << eventLog();
+
+  const Events all = events();
+  for (const auto & id : stops) {
+    const LocationInfo info = knowledge.getLocationInfo(id);
+    const auto & target = info.gestureTarget;
+    const bool points = info.pointAtExhibit &&
+      (target.x != 0.0 || target.y != 0.0 || target.z != 0.0);
+    const auto said = std::find(all.begin(), all.end(), "say " + info.gestureMessage);
+    ASSERT_NE(said, all.end()) << info.gestureMessage << eventLog();
+    if (points) {
+      // pointing, turning back, then seeking, before the closing message.
+      // Pointing and the description start together: either may come first.
+      const auto arrived = std::find(
+        all.begin(), said, describeNavigation(
+          info.robotPose.x, info.robotPose.y, info.robotPose.theta));
+      const auto pointed = std::find(
+        arrived, all.end(), describePoint(target.x, target.y, target.z));
+      ASSERT_NE(pointed, all.end()) << "stop " << id << eventLog();
+      const auto sought = std::find(pointed, all.end(), "seek visitors");
+      const auto closing = std::find(said, all.end(), "say " + info.closingMessage);
+      EXPECT_LT(pointed, sought) << "stop " << id << eventLog();
+      EXPECT_LT(sought, closing) << "stop " << id << eventLog();
+    } else {
+      // the seek comes right before the stop's first words
+      const auto before = std::make_reverse_iterator(said);
+      const auto sought = std::find(before, all.rend(), "seek visitors");
+      const auto other = std::find_if(
+        before, all.rend(), [](const std::string & e) {
+          return e.rfind("say ", 0) == 0;
+        });
+      EXPECT_LT(sought, other) << "stop " << id << eventLog();
+    }
+  }
 }

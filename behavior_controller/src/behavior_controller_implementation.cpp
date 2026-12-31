@@ -138,6 +138,56 @@ BT::NodeStatus AnimateBehaviorNode::onFailure(BT::ActionNodeErrorCode error)
 }
 
 //=============================================================================
+// SeekVisitors
+// Action: /overt_attention/seek_visitors  (dec_interfaces::action::SeekVisitors)
+//
+// At a stop the pose's heading is only an estimate of where the visitors
+// stand: overt_attention looks around it and turns the body to the first face.
+//=============================================================================
+
+BT::PortsList SeekVisitorsNode::providedPorts()
+{
+  return {
+    BT::InputPort<std::string>(
+      "action_name", "/overt_attention/seek_visitors",
+      "Action server name"),
+    BT::InputPort<float>("window_deg", 0.0f, "How far to each side to look (0 = its default)"),
+    BT::InputPort<float>("timeout_s", 0.0f, "Give up after this long (0 = its default)"),
+    BT::OutputPort<float>("turned_deg", "How far the body turned, left positive"),
+  };
+}
+
+bool SeekVisitorsNode::setGoal(Goal & goal)
+{
+  goal.window_deg = getInput<float>("window_deg").value_or(0.0f);
+  goal.timeout_s = getInput<float>("timeout_s").value_or(0.0f);
+  if (ConfigManager::instance().isVerbose()) {
+    RCLCPP_INFO(
+      rclcpp::get_logger("behavior_controller"),
+      "[SeekVisitors] Goal → window=%.0f deg timeout=%.0f s", goal.window_deg, goal.timeout_s);
+  }
+  return true;
+}
+
+BT::NodeStatus SeekVisitorsNode::onResultReceived(const WrappedResult & result)
+{
+  setOutput("turned_deg", result.result->turned_deg);
+  RCLCPP_INFO(
+    rclcpp::get_logger("behavior_controller"),
+    "[SeekVisitors] %s (turned %.0f deg)", result.result->message.c_str(),
+    result.result->turned_deg);
+  return result.result->found ? BT::NodeStatus::SUCCESS : BT::NodeStatus::FAILURE;
+}
+
+BT::NodeStatus SeekVisitorsNode::onFailure(BT::ActionNodeErrorCode error)
+{
+  RCLCPP_WARN(
+    rclcpp::get_logger("behavior_controller"),
+    "[SeekVisitors] Action error: %s", toStr(error));
+  return BT::NodeStatus::FAILURE;
+}
+
+//=============================================================================
 // StopAnimateBehavior
 // Service: /animate_behavior/stop  (std_srvs::srv::Trigger)
 //
@@ -3158,6 +3208,7 @@ void registerNodes(BT::BehaviorTreeFactory & factory, const BT::RosNodeParams & 
   factory.registerNodeType<StopAnimateBehavior>("StopAnimateBehavior", params);
   factory.registerNodeType<SetOvertAttention>("SetOvertAttention", params);
   factory.registerNodeType<SetBodyTurn>("SetBodyTurn", params);
+  factory.registerNodeType<SeekVisitorsNode>("SeekVisitors", params);
   factory.registerNodeType<SetSpeechListening>("SetSpeechListening", params);
   factory.registerNodeType<GestureNode>("Gesture", params);
   factory.registerNodeType<Navigate>("Navigate", params);
