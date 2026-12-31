@@ -4,7 +4,7 @@ Check every environment knowledge base's tour against the map it is for.
 The other tests run the tours against simulated navigation, which accepts any
 pose. These check the poses themselves on the occupancy grid Nav2 loads:
 
-  - every stop, and the standby pose, is on a free cell with room around it
+  - every stop, the standby pose and the greeting pose, is on a free cell with room around it
     (a stop next to a wall sits inside the costmaps' inflation, and Nav2 may
     stop short of it or fail to settle there);
   - Pepper can drive from the standby pose to every stop, through free cells
@@ -144,6 +144,8 @@ def tour(kb):
     """(name, pose, gesture target) of the standby pose and each tour stop."""
     standby = kb.get('standby_pose', DEFAULT_STANDBY)
     stops = [('standby pose', standby, None)]
+    if kb.get('greeting_pose'):
+        stops.append(('greeting pose', kb['greeting_pose'], None))
     for i in kb['tour_specification']:
         loc = kb['locations'][i]
         name = f"stop {i} ({loc.get('robot_location_description', '')})"
