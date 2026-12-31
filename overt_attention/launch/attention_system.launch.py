@@ -65,11 +65,36 @@ from launch import LaunchDescription
 from launch.actions import IncludeLaunchDescription
 from launch.launch_description_sources import PythonLaunchDescriptionSource
 from launch_ros.actions import Node
-from launch.actions import DeclareLaunchArgument
+from launch.actions import DeclareLaunchArgument, OpaqueFunction
 from launch.substitutions import LaunchConfiguration
 from launch.conditions import IfCondition
 from ament_index_python.packages import get_package_share_directory
 import os
+import tempfile
+
+import yaml
+
+
+def _attention_controller(context, *args, **kwargs):
+    """
+    Start the attention controller, with base_turn_cmd_vel_topic in a second parameter file.
+
+    A node-named entry in the configuration beats a parameter dict, so the
+    override goes in a YAML of its own, loaded after the configuration.
+    """
+    params_file = LaunchConfiguration('params_file').perform(context)
+    topic = LaunchConfiguration('base_turn_cmd_vel_topic').perform(context)
+    with tempfile.NamedTemporaryFile(
+            'w', prefix='overt_attention_', suffix='.yaml', delete=False) as f:
+        yaml.safe_dump(
+            {'overt_attention': {'ros__parameters': {'base_turn_cmd_vel_topic': topic}}}, f)
+    return [Node(
+        package='overt_attention',
+        executable='overt_attention',
+        name='overt_attention',
+        parameters=[params_file, f.name],
+        output='screen'
+    )]
 
 
 def generate_launch_description():
@@ -163,16 +188,7 @@ def generate_launch_description():
         ),
 
         # Attention controller
-        Node(
-            package='overt_attention',
-            executable='overt_attention',
-            name='overt_attention',
-            parameters=[
-                LaunchConfiguration('params_file'),
-                {'base_turn_cmd_vel_topic': LaunchConfiguration('base_turn_cmd_vel_topic')}
-            ],
-            output='screen'
-        ),
+        OpaqueFunction(function=_attention_controller),
 
         # Visualization
         Node(
