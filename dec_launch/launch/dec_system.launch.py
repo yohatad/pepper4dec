@@ -111,7 +111,7 @@ from launch.actions import (DeclareLaunchArgument, GroupAction,
                             IncludeLaunchDescription, OpaqueFunction)
 from launch.conditions import IfCondition, UnlessCondition
 from launch.launch_description_sources import PythonLaunchDescriptionSource
-from launch.substitutions import LaunchConfiguration
+from launch.substitutions import LaunchConfiguration, PythonExpression
 from launch_ros.actions import Node
 from ament_index_python.packages import get_package_share_directory
 
@@ -266,7 +266,13 @@ def generate_launch_description():
         _include('overt_attention', 'attention_system.launch.py',
                  launch_arguments={
                      'launch_realsense': LaunchConfiguration('attention_realsense'),
-                     'age_gender': LaunchConfiguration('age_gender')}.items()),
+                     'age_gender': LaunchConfiguration('age_gender'),
+                     # Body turns go through the collision monitor (/cmd_vel_raw);
+                     # the odometry profile has none, nor has no navigation at all
+                     'base_turn_cmd_vel_topic': PythonExpression([
+                         "'/cmd_vel' if '", LaunchConfiguration('nav_profile'),
+                         "' == 'odom' or '", LaunchConfiguration('enable_navigation'),
+                         "' == 'false' else '/cmd_vel_raw'"])}.items()),
 
         # Localization, only when no nav profile is nesting it already.
         # Owns map -> odom and publishes /localization/pose.

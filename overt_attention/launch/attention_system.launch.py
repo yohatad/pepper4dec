@@ -33,6 +33,9 @@ Launch arguments:
     age_require_mutual_gaze (default: "", the configuration's)
         Passed to face_detection.launch.py: "false" also estimates the ages of
         people who do not look at Pepper (social navigation).
+    base_turn_cmd_vel_topic (default: "/cmd_vel_raw")
+        Where overt_attention sends its body turns. /cmd_vel when no collision
+        monitor forwards /cmd_vel_raw (Nav2's odometry profile, no navigation).
 
 Configuration:
     config/overt_attention_configuration.yaml — a shared wildcard block plus
@@ -100,6 +103,13 @@ def generate_launch_description():
         ),
 
         DeclareLaunchArgument(
+            'base_turn_cmd_vel_topic',
+            default_value='/cmd_vel_raw',
+            description="Where overt_attention sends its body turns: /cmd_vel_raw (through "
+                        "Nav2's collision monitor), or /cmd_vel when no collision monitor runs"
+        ),
+
+        DeclareLaunchArgument(
             'launch_realsense',
             default_value='true',
             description='Start the RealSense driver. false when the detectors use '
@@ -157,7 +167,10 @@ def generate_launch_description():
             package='overt_attention',
             executable='overt_attention',
             name='overt_attention',
-            parameters=[LaunchConfiguration('params_file')],
+            parameters=[
+                LaunchConfiguration('params_file'),
+                {'base_turn_cmd_vel_topic': LaunchConfiguration('base_turn_cmd_vel_topic')}
+            ],
             output='screen'
         ),
 
