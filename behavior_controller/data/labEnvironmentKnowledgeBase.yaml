@@ -5,11 +5,20 @@
 # stop faces the visitors; the exhibit may be behind Pepper, which turns to
 # point at it and back. gesture_message_english is said while pointing,
 # closing_message_english (optional) after that, facing the visitors again.
-# Gesture targets are the exhibits' own places, picked on the map.
+# Gesture targets are the exhibits' own places, picked on the map. To move
+# any of these poses, drag them on the map with ~/ros2_ws/utils/map_point_picker.py
+# (Open knowledge base..., Save to knowledge base).
 tour_specification: [1, 2, 3, 4, 5]
 
-# Where the tour starts and Pepper waits between visitors: the first stop.
+# Where Pepper waits between visitors, saying nothing: the dock. For now the
+# map's origin, behind the start, until the dock's place in the lab is set.
 standby_pose:
+  x: 0.0
+  y: 0.0
+  theta: 0.0
+
+# Where Pepper greets a visitor who looked at it from the standby pose; without it, at the standby pose.
+greeting_pose:
   x: 0.62
   y: 0.02
   theta: 0.5
@@ -59,6 +68,9 @@ locations:
       y: 1.54
       z: 0.5
     gesture_message_english: "Our first robot is the Roomba. You may have seen one at home: it is a robot vacuum cleaner."
+    bridge_message_english: "Let's start with the smallest robot in the lab, and one of the hardest working."
+    bridge_message_english_child: "Let's start with a little robot that works very hard."
+    bridge_message_english_older: "Let us begin with the smallest robot in the lab."
     closing_message_english: "Here, we use it for teaching mobile robotics. It is small and simple, which makes it great for learning. It has a bumper at the front, so it knows when it hits something, and sensors underneath, so it does not fall down the stairs. Students write programs that use those sensors to help it find its way around a room."
     gesture_message_english_child: "Here's our first robot, the Roomba. It cleans the floor all by itself."
     closing_message_english_child: "When it bumps into something, it feels it and turns around. And it has special sensors underneath, so it never falls down the stairs. Students here teach it how to find its way around, a bit like finding your way through a maze."
@@ -78,6 +90,9 @@ locations:
       y: -4.78
       z: 0.5
     gesture_message_english: "Next, this is the Lynxmotion robot, a robot arm."
+    bridge_message_english: "From a robot that moves around a room, to one that stays in place and works with its arm."
+    bridge_message_english_child: "This robot can't walk, but it can grab things."
+    bridge_message_english_older: "Now, a robot that stays in one place and works with its arm."
     closing_message_english: "We use it for teaching robot manipulation, which means picking things up and moving them. Each joint is turned by a small motor, a bit like your shoulder, elbow and wrist. Students work out how far to turn each motor so the gripper lands exactly where they want it. It sounds easy, but it takes quite a lot of maths!"
     gesture_message_english_child: "Next, meet the Lynxmotion robot. It has an arm, a bit like yours."
     closing_message_english_child: "It has a shoulder, an elbow and a wrist, and a hand that can grab things. Each part has a little motor inside. Students teach it how to pick things up and put them down somewhere else. That is harder than it looks."
@@ -97,6 +112,9 @@ locations:
       y: -0.94
       z: 0.5
     gesture_message_english: "And now, meet the Pepper humanoid robot. As you can see, we are the same model!"
+    bridge_message_english: "For the last one, a robot I know very well."
+    bridge_message_english_child: "Now, the robot I like best. You'll soon see why."
+    bridge_message_english_older: "Finally, a robot I know very well."
     closing_message_english: "We use it for research in social robotics and human-robot interaction. That means studying how robots should behave around people: how close to stand, when to speak, and how to greet someone politely. Some of what I am doing with you right now, like the bow when I greeted you, comes from that research."
     gesture_message_english_child: "Look who's here: another Pepper robot, just like me. We could be twins."
     closing_message_english_child: "Scientists here use it to learn how robots should behave with people, like how to say hello nicely and how close to stand. When I bowed to you at the start, that was something they taught me."
