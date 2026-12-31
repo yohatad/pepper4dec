@@ -1,140 +1,79 @@
 # Text-to-Speech Configuration
 text_to_speech:
   ros__parameters:
-    # Log each sentence as it is synthesised and played.
-    verbose_mode: false
+    verbose_mode: false                  # log each sentence as it is played
 
-    # Synthesis + playback backend:
-    #   "naoqi_ros"          - Pepper's on-board ALTextToSpeech (no extra deps)
-    #   "kokoro_local"       - Kokoro-82M synthesised locally, laptop speakers
-    #   "kokoro_pepper"      - Kokoro-82M synthesised locally, Pepper's speakers
-    #   "elevenlabs_local"   - ElevenLabs API synthesised, laptop speakers
-    #   "elevenlabs_pepper"  - ElevenLabs API synthesised, Pepper's speakers
-    # naoqi_ros: Pepper's own voice, through naoqi_driver's speech action,
-    # which reports when Pepper has finished speaking.
-    # Override per run with the launch argument tts_engine, e.g.
-    # tts_engine:=elevenlabs_pepper.
+    # Voice: naoqi_ros (Pepper's own), kokoro_pepper, elevenlabs_pepper, or
+    # kokoro_local / elevenlabs_local (laptop speakers). Launch: tts_engine:=...
     engine: "naoqi_ros"
 
-    # Playback method for *_pepper backends:
-    #   "file"   - naoqi_driver SCPs WAV to robot, plays via ALAudioPlayer (full feedback)
-    #              Requires passwordless SSH key access from driver machine to robot.
-    #   "stream" - Raw PCM chunks via send_audio_buffer / ALAudioDevice (no SCP needed).
-    #              With elevenlabs_pepper, audio plays as it arrives and co-speech
-    #              gestures start with the first chunk on the speaker.
+    # *_pepper: "stream" (send_audio_buffer) or "file" (needs SSH to the robot)
     playback_method: "stream"
-    # Every chunk streamed to Pepper is also published here, exactly as sent,
-    # for speech_event to cancel Pepper's own voice from its microphones (so
-    # it can hear a visitor while Pepper talks). "" = not published.
+    # Streamed audio, republished for speech_event's echo cancelling ("" = off)
     reference_audio_topic: "/text_to_speech/reference_audio"
 
-    # naoqi_ros backend settings
+    # naoqi_ros
     naoqi_speech_action: "/naoqi_driver/speech_with_feedback"
-    # Speaking-rate estimate: only the action goal's timeout (twice the
-    # estimate) and naoqi_ros' safety limit if NAOqi never reports the end.
-    chars_per_second: 12.0
+    chars_per_second: 12.0               # only for the action's timeout
     speech_padding_s: 0.5
 
-    # Kokoro backends settings
+    # Kokoro (no Kinyarwanda: "rw" sentences are skipped)
     voice: "af_bella"
     sample_rate: 24000
     output_device: -1
-    # Speaking rate (1.0 normal, below 1 slower); a goal's age_group "child"
-    # or "older" uses its own. Kokoro has no Kinyarwanda: goals with
-    # language "rw" ("Muraho", "Murakoze") are skipped.
-    kokoro_speed: 1.0
+    kokoro_speed: 1.0                    # 1.0 normal, below 1 slower
     kokoro_speed_child: 0.95
     kokoro_speed_older: 0.85
 
-    # ElevenLabs backend settings
-    elevenlabs_api_key: ""  # Set via: export ELEVENLABS_API_KEY="sk_..."
-    elevenlabs_voice_id: "hpp4J3VqNfWAUOO0d1Us"   # Bella: American, professional, bright
-    elevenlabs_model: "eleven_turbo_v2_5"           # fastest model; eleven_multilingual_v2 for more languages
-
-    # ElevenLabs voice settings (all 0.0–1.0; speed 0.7–1.2)
-    # stability:        0.0 = more expressive/variable, 1.0 = very consistent
-    # similarity_boost: how closely to match the original voice clone
-    # style:            speaking style exaggeration (0.0 = off; costs more latency)
-    # speed:            0.7 = slower, 1.0 = normal, 1.2 = faster
-    elevenlabs_stability: 0.83
+    # ElevenLabs (key: export ELEVENLABS_API_KEY=...)
+    elevenlabs_api_key: ""
+    elevenlabs_voice_id: "hpp4J3VqNfWAUOO0d1Us"   # Bella
+    elevenlabs_model: "eleven_turbo_v2_5"
+    elevenlabs_stability: 0.83           # 0-1: expressive .. consistent
     elevenlabs_similarity_boost: 0.75
-    elevenlabs_style: 0.3
-    elevenlabs_speed: 1.05
-    # For a goal's age_group "child" (a little livelier) and "older" (calmer, slower);
-    # "" or "adult" uses the settings above.
-    elevenlabs_stability_child: 0.6
+    elevenlabs_style: 0.3                # 0 = off
+    elevenlabs_speed: 1.05               # 0.7-1.2
+    elevenlabs_stability_child: 0.6      # livelier for a child
     elevenlabs_style_child: 0.35
     elevenlabs_speed_child: 1.0
-    elevenlabs_stability_older: 0.9
+    elevenlabs_stability_older: 0.9      # calmer and slower for an older visitor
     elevenlabs_style_older: 0.1
     elevenlabs_speed_older: 0.85
 
-    # Stream volume multiplier (kokoro_pepper / elevenlabs_pepper with playback_method=stream)
-    # 1.0 = unity; clips at ±32767. Try 1.5–3.0 to boost Kokoro volume on Pepper.
-    stream_volume: 2.0
-
-    # The three voices at one level. ElevenLabs comes some 8 dB louder than
-    # Kokoro for the same sentence (-16 against -24 dBFS, 2026-12-31), and at
-    # stream_volume 2.0 it clipped; each engine gets its own gain, and peaks
-    # are soft-limited instead of cut. naoqi_volume (0-100) sets Pepper's own
-    # voice. Measure all three on the robot, through its microphones, with
+    # Volume. The three voices are matched to Pepper's own voice at master
+    # volume 40 % (Pepper .230, 2026-12-31); to measure again on the robot:
     #   ros2 run text_to_speech calibrate_voice_levels
-    # and set what it prints. Measured on Pepper .230 at master volume 40 %
-    # (2026-12-31): all three within 1 dB of each other.
+    stream_volume: 2.0                   # gain on streamed audio
     kokoro_gain_db: 4.9
     elevenlabs_gain_db: -3.2
-    naoqi_volume: 100.0
-
-    # Pepper's loudness, in percent of the configured volume (stream_volume,
-    # ALTextToSpeech's own): -1 = the culture knowledge base's
-    # expression_loudness (CSSR4Africa D1.2; "" = behavior_controller's
-    # data/cultureKnowledgeBase.yaml). `ros2 param set /text_to_speech
-    # loudness 60` changes it while running, ramped over loudness_ramp_s.
+    naoqi_volume: 100.0                  # Pepper's own voice, 0-100
+    # Loudness in % of the above; -1 = the culture knowledge base's
+    # expression_loudness. Settable while running (ramped).
     loudness: -1.0
     loudness_ramp_s: 0.5
-    culture_knowledge_base: ""
+    culture_knowledge_base: ""           # "" = behavior_controller's
 
-    # Each sentence as a subtitle on Pepper's tablet page (tablet_display),
-    # through naoqi_driver's tablet bridge, as Pepper says it
+    # Subtitles on Pepper's tablet
     tablet_subtitles: true
     tablet_display_topic: "/naoqi_driver/tablet/display"
 
-    # Co-speech gestures: Pepper gestures while it talks, with every engine
-    # (data/co_speech_gestures.yaml: a keyword gesture per sentence, body-talk
-    # between, arms home when speech ends). Needs naoqi_driver's
-    # /naoqi_driver/run_animation action.
-    # Deliberate gestures win: while an action listed in
-    # gesture_yield_to_actions has an active goal, the co-speech gesture is
-    # cancelled and none starts; they resume if Pepper is still talking. No
-    # gestures while the base moves (gesture_cmd_vel_topic). The behavior
-    # tree can switch them with /text_to_speech/set_gestures_enabled.
+    # Co-speech gestures (data/co_speech_gestures.yaml). They give way to
+    # gesture_yield_to_actions and stop while the base moves.
     co_speech_gestures_enabled: true
-    gesture_config: "data/co_speech_gestures.yaml"   # relative to the package share, or absolute
+    gesture_config: "data/co_speech_gestures.yaml"
     gesture_yield_to_actions: "/gesture_execution,/animate_behavior"
     gesture_run_animation_action: "/naoqi_driver/run_animation"
     gesture_joint_angles_topic: "/joint_angles"
     gesture_cmd_vel_topic: "/cmd_vel"
-    gesture_home_speed: 0.15                          # fraction of max joint speed
-    # "Yes" nods and "no" shakes the head (head_gesture groups), made by
-    # gesture_execution around where the head is looking; skipped if it is
-    # not running. The nod angle is its whole swing (it nods twice in
-    # 2.4 s or more), the shake's its first swing. 5-30 deg, from 1000 ms.
+    gesture_home_speed: 0.15             # fraction of max joint speed
+    # "Yes" nods and "no" shakes (gesture_execution); angles 5-30 deg
     gesture_head_action: "/gesture_execution"
     gesture_nod_angle_deg: 23
     gesture_nod_duration_ms: 2600
     gesture_shake_angle_deg: 20
     gesture_shake_duration_ms: 2200
-    # Streamed audio (playback_method stream) is heard ~0.6 s after it is sent
-    # to Pepper; start gestures this much later. Less than the full lag: a
-    # gesture naturally leads its word a little. 0 = no delay.
-    gesture_start_delay_s: 0.4
+    gesture_start_delay_s: 0.4           # streamed audio is heard ~0.6 s late
 
-    # When Pepper has really finished speaking. Speech recognition
-    # (/speech_event/set_enabled) stays muted, and a /text_to_speech goal
-    # does not succeed, until then, so a behaviour tree can listen as soon
-    # as the goal returns. Without this speech_event transcribed Pepper's
-    # last words (tested on Pepper, 2026-12-09).
-    # Streamed audio is still playing speaker_lag_s after its play time.
-    speaker_lag_s: 0.6
-    # The room's echo once the sound has ended, every engine.
-    echo_tail_s: 0.3
+    # End of speech: the microphones stay muted until then
+    speaker_lag_s: 0.6                   # streamed audio still playing
+    echo_tail_s: 0.3                     # the room's echo
