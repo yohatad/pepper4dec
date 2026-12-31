@@ -45,6 +45,7 @@ class Node:
 
     wait_for_echo = app.TextToSpeechNode.wait_for_echo
     gain = app.TextToSpeechNode.gain
+    engine_gain = app.TextToSpeechNode.engine_gain
     stream_elevenlabs_to_robot = app.TextToSpeechNode.stream_elevenlabs_to_robot
     play_via_stream = app.TextToSpeechNode.play_via_stream
     play_via_file = app.TextToSpeechNode.play_via_file
@@ -55,6 +56,9 @@ class Node:
         self.events = []
         self.node_name = 'text_to_speech'
         self.stream_volume = 1.0
+        self.engine = 'kokoro_pepper'
+        self.kokoro_gain_db = self.elevenlabs_gain_db = 0.0
+        self.naoqi_volume = 100.0
         self._volume_scale = 1.0
         self.loudness = LoudnessRamp()
         self.state_lock = threading.Lock()

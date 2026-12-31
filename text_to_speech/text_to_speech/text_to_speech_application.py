@@ -75,6 +75,14 @@ text_to_speech_configuration.yaml at launch or `ros2 param set` at runtime):
     output_device (int, default: -1)
     playback_method (str, default: "stream")
     stream_volume (float, default: 2.0)
+    kokoro_gain_db / elevenlabs_gain_db (float, defaults: 0.0 / -8.0): each
+        synthesising engine's level change, so that the voices sound equally
+        loud (ElevenLabs comes some 8 dB louder than Kokoro); loud peaks are
+        soft-limited instead of clipped.
+    naoqi_volume (float, default: 100): Pepper's own voice, in percent of
+        ALTextToSpeech's volume, to match the other two
+        (`ros2 run text_to_speech calibrate_voice_levels` measures all three
+        on the robot).
     loudness (float, default: -1): Pepper's loudness, in percent of the
         configured volume (the vol tag for Pepper's voice, a gain on streamed and
         local audio); -1 = the culture knowledge base's expression_loudness
@@ -188,6 +196,8 @@ from .text_to_speech_implementation import (
     iter_robot_chunks,
     LoudnessRamp,
     naoqi_volume_tag,
+    gain_from_db,
+    soft_limit,
     prepare_stream_audio,
     resample_chunks,
     ROBOT_RATE,
@@ -259,6 +269,12 @@ class TextToSpeechNode(LifecycleNode):
         self.declare_parameter("output_device", -1)
         self.declare_parameter("playback_method", "stream")
         self.declare_parameter("stream_volume", 2.0)
+        # The three voices at one level (calibrate_voice_levels measures
+        # them through Pepper's microphones): a gain per synthesising engine,
+        # and Pepper's own voice in percent of ALTextToSpeech's volume.
+        self.declare_parameter("kokoro_gain_db", 0.0)
+        self.declare_parameter("elevenlabs_gain_db", -8.0)
+        self.declare_parameter("naoqi_volume", 100.0)
         # Set as 60 or 60.0 with `ros2 param set`: either type is taken.
         self.declare_parameter(
             "loudness", -1.0, ParameterDescriptor(dynamic_typing=True))
@@ -340,6 +356,14 @@ class TextToSpeechNode(LifecycleNode):
         """The sentence's volume factor (its goal's) times the loudness now."""
         return self._volume_scale * self.loudness.scale()
 
+    def engine_gain(self) -> float:
+        """This engine's level match (kokoro_gain_db, elevenlabs_gain_db) as a factor."""
+        if self.engine.startswith("kokoro"):
+            return gain_from_db(self.kokoro_gain_db)
+        if self.engine.startswith("elevenlabs"):
+            return gain_from_db(self.elevenlabs_gain_db)
+        return 1.0
+
     # ── Lifecycle callbacks ─────────────────────────────────────────────────────
 
     def on_configure(self, _state) -> TransitionCallbackReturn:
@@ -354,6 +378,9 @@ class TextToSpeechNode(LifecycleNode):
         self.output_device = int(self.get_parameter("output_device").value)
         self.playback_method = self.get_parameter("playback_method").value
         self.stream_volume = float(self.get_parameter("stream_volume").value)
+        self.kokoro_gain_db = float(self.get_parameter("kokoro_gain_db").value)
+        self.elevenlabs_gain_db = float(self.get_parameter("elevenlabs_gain_db").value)
+        self.naoqi_volume = max(0.0, min(100.0, float(self.get_parameter("naoqi_volume").value)))
         self.loudness.ramp_s = max(0.0, float(self.get_parameter("loudness_ramp_s").value))
         self.loudness.jump(self.loudness_for(self.get_parameter("loudness").value))
         self.get_logger().info(
@@ -818,7 +845,7 @@ class TextToSpeechNode(LifecycleNode):
                 f"{self.node_name}: [naoqi_ros] {self.naoqi_speech_action} not available")
             return
         goal = SpeechWithFeedback.Goal()
-        goal.say = naoqi_volume_tag(self.gain()) + sentence
+        goal.say = naoqi_volume_tag(self.gain() * self.naoqi_volume / 100.0) + sentence
         goal.body_language_mode = "disabled"
 
         accepted = threading.Event()
@@ -884,7 +911,8 @@ class TextToSpeechNode(LifecycleNode):
                 f"{self.node_name}: [kokoro_local] playing {duration_s:.2f}s"
             )
             self.playback_started()
-            completed = self.audio_player.play(audio * self.gain())
+            completed = self.audio_player.play(
+                soft_limit(audio * self.engine_gain() * self.gain()))
             if not completed:
                 self.get_logger().info(
                     f"{self.node_name}: [kokoro_local] playback interrupted"
@@ -954,7 +982,8 @@ class TextToSpeechNode(LifecycleNode):
             )
             self.playback_started()
             completed = self.audio_player.play_chunks(
-                chunk * self.gain() for chunk in resample_chunks(gen, api_rate, self.sample_rate)
+                soft_limit(chunk * self.engine_gain() * self.gain())
+                for chunk in resample_chunks(gen, api_rate, self.sample_rate)
             )
             if not completed:
                 self.get_logger().info(
@@ -1044,7 +1073,7 @@ class TextToSpeechNode(LifecycleNode):
         """
         def volume():
             """Read for each chunk: a loudness change ramps within the sentence."""
-            return float(self.stream_volume) * self.gain()
+            return float(self.stream_volume) * self.engine_gain() * self.gain()
 
         delay = self.gesture_start_delay_s
         self.set_mic_enabled(False)
@@ -1126,7 +1155,7 @@ class TextToSpeechNode(LifecycleNode):
 
         goal = PlayAudio.Goal()
         goal.file_id = file_id
-        goal.volume = 0.85 * self.gain()
+        goal.volume = min(1.0, 0.85 * self.engine_gain() * self.gain())
         goal.pan = 0.0
         goal.loop = False
 
@@ -1147,7 +1176,7 @@ class TextToSpeechNode(LifecycleNode):
         """Play audio via send_audio_buffer service (low-latency streaming)."""
         def volume():
             """Read for each chunk: a loudness change ramps within the sentence."""
-            return float(self.stream_volume) * self.gain()
+            return float(self.stream_volume) * self.engine_gain() * self.gain()
 
         self.set_mic_enabled(False)
         pacer = StreamPacer(clock=time.monotonic)
