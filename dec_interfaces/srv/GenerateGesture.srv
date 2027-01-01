@@ -1,0 +1,27 @@
+# GenerateGesture.srv
+#
+# Service: /gesture_generator/generate  (gesture_generator)
+#
+# Speech audio in, Pepper's arm motion for it out: a pretrained co-speech
+# gesture model (EMAGE) moves a speaking person's body to the audio, and the
+# arms are retargeted onto Pepper's shoulder and elbow joints, within their
+# limits, starting and ending at the co-speech home pose. text_to_speech's
+# gesture_mode "generated" asks for each sentence and plays the motion from
+# when its audio starts.
+
+# ── Request ───────────────────────────────────────────────────────────────────
+# Mono speech, -1 to 1
+float32[] audio
+uint32 sample_rate
+
+---
+
+# ── Response ──────────────────────────────────────────────────────────────────
+bool success
+# "OK", or why not
+string message
+# The joints moved, and their angles (rad) frame by frame: frame 0's joints
+# in joint_names' order, then frame 1's, and so on, fps frames a second
+string[] joint_names
+float32 fps
+float32[] angles

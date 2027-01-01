@@ -14,6 +14,7 @@ rosidl_generate_interfaces(${PROJECT_NAME}
   "msg/FaceDetection.msg"
   "msg/PersonDetection.msg"
   "srv/GetDepthROI.srv"
+  "srv/GenerateGesture.srv"
   "action/ConversationManager.action"
   "action/TTS.action"
   "action/Gesture.action"
