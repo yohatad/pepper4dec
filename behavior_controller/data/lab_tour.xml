@@ -12,6 +12,14 @@
   lab and the DEC (exhibits, welcome, tour question, the standby pose the tour
   starts from and returns to) is in the environment knowledge base.
 
+  Where Pepper waits, greets and ends: it waits silently at the standby pose
+  (the dock, at the DEC). With a greeting_pose in the knowledge base, it
+  first comes to it for a visitor it has seen and greets them there
+  (ComeToTheFront), and starts the tour from there; without one it greets at
+  the standby pose and starts from it. The goodbye is said where the tour
+  ends (the last stop); then Pepper drives back to the standby pose without
+  a word.
+
   The idle animation (AnimateBehavior) runs only while Pepper waits for a
   visitor (DetectVisitor, and the cooldown after a tour), and stops
   (StopAnimateBehavior) before it first speaks: from then until the goodbye,
@@ -39,12 +47,13 @@
   (RecordTour).
 
   Cultural norms (CSSR4Africa D1.2): Pepper lets the visitor greet first,
-  greets with raised hands, a slight bow and "Muraho", nods to a yes and
-  while preparing an answer, bows to a thank you and at the goodbye with
-  "Murakoze", and points with the right hand, palm up. It opens with a
-  preamble and parts with a social phrase, addresses the visitor as
-  "honoured guest" (a group as "honoured guests") when no other title is
-  said, and answers a question no sooner than pause_duration after it.
+  greets with raised hands, a slight bow and "Hello" ("Muraho" with
+  language "rw"), nods to a yes and while preparing an answer, bows to a
+  thank you and at the goodbye with "Thank you" ("Murakoze"), and points with the right hand, palm up. It opens with a
+  preamble and parts with a social phrase, can address the visitor as
+  "honoured guest" (a group as "honoured guests", norm_formal_title, off
+  by default) when no other title is said, and answers a question no
+  sooner than pause_duration after it.
   Each norm has a switch (norm_* in the configuration); the sizes come from
   the culture knowledge base (bow_extent_*, nod_extent_*, pause_duration),
   on the blackboard under their own keys.
@@ -76,6 +85,9 @@
            Pepper waits for a visitor -->
       <Action ID="TabletDisplay" view="idle" _skipIf="!tablet"/>
       <SubTree ID="DetectVisitor" _autoremap="true"/>
+      <!-- Nothing is said at the standby pose: with a greeting_pose, Pepper
+           first comes to the front for the visitor (user, 2026-12-28) -->
+      <SubTree ID="ComeToTheFront" _autoremap="true" _skipIf="!greeting_pose"/>
       <Action ID="StartTimer" time="{tour_start}"/>
       <SubTree ID="EngageVisitor" _autoremap="true"/>
 
@@ -128,13 +140,36 @@
         </Sequence>
       </Fallback>
       <!-- Animate in background while waiting for a visitor: someone who
-           makes eye contact within greet_distance. The Parallel succeeds as
+           makes eye contact within notice_distance (greet_distance unless
+           Pepper comes to the front for them). The Parallel succeeds as
            soon as IsMutualGazeDiscovered does, then halts AnimateBehavior
            cleanly. -->
       <Parallel success_count="1" failure_count="1" name="AnimateWhileDetecting">
         <Action ID="AnimateBehavior" _skipIf="!idle_animation" behavior_type="All" selected_range="0.5" duration_seconds="0"/>
-        <Action ID="IsMutualGazeDiscovered" timeout="30.0" max_distance="{greet_distance}"/>
+        <Action ID="IsMutualGazeDiscovered" timeout="30.0" max_distance="{notice_distance}"/>
       </Parallel>
+    </Sequence>
+  </BehaviorTree>
+
+  <!-- I b. Come to the front: from the standby pose (the dock) to the
+       greeting_pose, silently, and greet only once someone makes eye contact
+       there. A failed drive greets from where Pepper is; nobody at the front
+       within 30 s: back to the standby pose, silently, and the tree starts
+       again (FAILURE). -->
+  <BehaviorTree ID="ComeToTheFront">
+    <Sequence name="ComeToTheFrontSequence">
+      <Action ID="StopAnimateBehavior" _skipIf="!idle_animation"/>
+      <ForceSuccess>
+        <SubTree ID="DriveToGreeting" _autoremap="true"/>
+      </ForceSuccess>
+      <Fallback name="VisitorAtTheFront">
+        <Action ID="IsMutualGazeDiscovered" timeout="30.0" max_distance="{greet_distance}"/>
+        <Sequence name="NobodyAtTheFront">
+          <Action ID="LogEvent" level="info" message="Nobody at the front: back to standby"/>
+          <ForceSuccess><SubTree ID="DriveToStandby" _autoremap="true"/></ForceSuccess>
+          <AlwaysFailure/>
+        </Sequence>
+      </Fallback>
     </Sequence>
   </BehaviorTree>
 
@@ -158,8 +193,8 @@
       </Sequence>
 
       <!-- Greet with both hands raised and a slight bow (norm_greeting_bow,
-           D1.2 2-9, 2-10, 2-16, 2-17), for every visitor, saying "Muraho"
-           (norm_kinyarwanda_phrases); without the norm, a wave. -->
+           D1.2 2-9, 2-10, 2-16, 2-17), for every visitor, saying "Hello"
+           ("Muraho" with language "rw"); without the norm, a wave. -->
       <Action ID="TabletDisplay" view="welcome" title="{tablet_welcome_title}" _skipIf="!tablet"/>
       <Parallel success_count="-1" failure_count="1" name="Greeting">
         <ForceSuccess>
@@ -170,7 +205,8 @@
           <Action ID="Gesture" gesture_type="iconic" gesture_name="wave" gesture_duration="0"
                   _skipIf="norm_greeting_bow"/>
         </ForceSuccess>
-        <Action ID="TTS" text="{kinyarwanda_greeting_speech}" _skipIf="!norm_kinyarwanda_phrases"/>
+        <Action ID="TTS" text="{kinyarwanda_greeting_speech}" language="rw" _skipIf="!kinyarwanda"/>
+        <Action ID="TTS" text="{greeting_speech}" _skipIf="kinyarwanda"/>
       </Parallel>
 
       <!-- The visitor's estimated age group, title and volume, for this and
@@ -261,8 +297,9 @@
   <BehaviorTree ID="VisitExhibit">
     <Sequence name="VisitExhibitSequence">
       <Action ID="RetrieveListOfExhibits" exhibit_list="{exhibit_queue}"/>
-      <!-- Return to starting position before beginning the tour loop -->
-      <SubTree ID="DriveToStandby" _autoremap="true"/>
+      <!-- Start from the standby pose; with a greeting_pose Pepper is
+           already at the front, where it greeted the visitor -->
+      <SubTree ID="DriveToStandby" _autoremap="true" _skipIf="greeting_pose"/>
 
       <!-- Visit exhibits until the queue is empty. WhileDoElse is not a loop
            (it ticks its branch once and returns), so KeepRunningUntilFailure
@@ -289,7 +326,11 @@
                         exhibit_location_z="{exhibit_location_z}"
                         exhibit_bow_respect="{exhibit_bow_respect}"
                         exhibit_name="{exhibit_name}"
-                        exhibit_image="{exhibit_image}"/>
+                        exhibit_image="{exhibit_image}"
+                        exhibit_second_speech="{exhibit_second_speech}"
+                        exhibit_second_image="{exhibit_second_image}"
+                        exhibit_bridge_speech="{exhibit_bridge_speech}"
+                        exhibit_point="{exhibit_point}"/>
                 <Action ID="TabletDisplay" view="tour" title="{tablet_tour_title}" _skipIf="!tablet"/>
                 <!-- Already there (the first stop is often the standby pose):
                      no "follow me" and no arrival line. -->
@@ -302,13 +343,22 @@
                 </ForceSuccess>
                 <Action ID="TTS" text="{follow_me_speech}" _skipIf="at_stop"/>
 
-                <!-- Navigate to location with recovery -->
-                <SubTree ID="NavigateToLocation" _autoremap="true"/>
+                <!-- Navigate to location with recovery. A stop's bridge line
+                     (bridge_message_english) is said on the way, leading on
+                     to it, instead of drive_speech (user, 2026-12-28) -->
+                <Script code="drive_line := drive_speech"/>
+                <Script code="drive_line := ''" _skipIf="at_stop || exhibit_bridge_speech == ''"/>
+                <Parallel success_count="-1" failure_count="1" name="DriveWithBridge">
+                  <SubTree ID="NavigateToLocation" _autoremap="true"/>
+                  <Action ID="TTS" text="{exhibit_bridge_speech}"
+                          _skipIf="at_stop || exhibit_bridge_speech == ''"/>
+                </Parallel>
                 <Script code="failed_drives := 0"/>
 
                 <!-- Speak only once the visitor has caught up -->
                 <SubTree ID="WaitForVisitor" _autoremap="true"/>
-                <Action ID="TTS" text="{arrival_speech}" _skipIf="at_stop"/>
+                <!-- An empty arrival_speech: the exhibit's own message says it -->
+                <Action ID="TTS" text="{arrival_speech}" _skipIf="at_stop || arrival_speech == ''"/>
                 <Action ID="StartTimer" time="{stop_start}"/>
 
                 <!-- Present exhibit. Pepper arrives facing the visitors, and the
@@ -316,7 +366,8 @@
                      direction, point while speaking, turn back to the visitors
                      and say the closing message, if there is one.
                      A stop with no target (0, 0, 0), such as the start and end
-                     stops, is described without turning or pointing; one with no
+                     stops, or with point_at_exhibit false (a booth right beside
+                     it), is described without turning or pointing; one with no
                      gesture_message_english is pointed at in silence. A failed
                      turn or gesture does not fail the stop: only a failed drive
                      skips it with the "cannot get to this exhibit" apology.
@@ -325,6 +376,14 @@
                      exhibit while pointing, and Nav2 does the turning. -->
                 <Sequence name="PresentExhibit">
                   <Action ID="SetOvertAttention" enabled="true"/>
+                  <!-- The stop's heading is only an estimate of where the
+                       visitors stand: look around it for faces and turn to
+                       them (overt_attention). A stop where Pepper points
+                       does this once it has turned back from the exhibit. -->
+                  <ForceSuccess>
+                    <Action ID="SeekVisitors"
+                            _skipIf="exhibit_point &amp;&amp; !(exhibit_location_x == 0 &amp;&amp; exhibit_location_y == 0 &amp;&amp; exhibit_location_z == 0)"/>
+                  </ForceSuccess>
                   <!-- The exhibit on the tablet: its name and picture -->
                   <Action ID="TabletDisplay" view="exhibit" title="{exhibit_name}" image="{exhibit_image}"
                           _skipIf="!tablet || (exhibit_location_x == 0 &amp;&amp; exhibit_location_y == 0 &amp;&amp; exhibit_location_z == 0)"/>
@@ -336,7 +395,7 @@
                   </ForceSuccess>
 
                   <Sequence name="TurnToExhibit"
-                            _skipIf="exhibit_location_x == 0 &amp;&amp; exhibit_location_y == 0 &amp;&amp; exhibit_location_z == 0">
+                            _skipIf="!exhibit_point || (exhibit_location_x == 0 &amp;&amp; exhibit_location_y == 0 &amp;&amp; exhibit_location_z == 0)">
                     <Action ID="SetOvertAttention" enabled="false"/>
                     <ForceSuccess>
                       <!-- The right hand points (norm_right_hand_pointing,
@@ -356,7 +415,7 @@
                             _skipIf="exhibit_speech == ''"/>
                     <Sequence name="PointThenFaceVisitor">
                       <Sequence name="PointAndTurnBack"
-                                _skipIf="exhibit_location_x == 0 &amp;&amp; exhibit_location_y == 0 &amp;&amp; exhibit_location_z == 0">
+                                _skipIf="!exhibit_point || (exhibit_location_x == 0 &amp;&amp; exhibit_location_y == 0 &amp;&amp; exhibit_location_z == 0)">
                         <Fallback name="PointAtExhibit">
                           <Action ID="Gesture"
                                   gesture_type="deictic"
@@ -371,6 +430,8 @@
                           <Action ID="TurnTo" heading="{exhibit_goal_theta}"/>
                         </ForceSuccess>
                         <Action ID="SetOvertAttention" enabled="true"/>
+                        <!-- Back at the stop's heading: find the visitors -->
+                        <ForceSuccess><Action ID="SeekVisitors"/></ForceSuccess>
                       </Sequence>
                       <ForceSuccess><Action ID="SetBodyTurn" enabled="true"/></ForceSuccess>
                     </Sequence>
@@ -378,6 +439,16 @@
 
                   <Action ID="TTS" text="{exhibit_closing_speech}"
                           _skipIf="exhibit_closing_speech == ''"/>
+
+                  <!-- The stop's second project, if it has one: its picture
+                       on the tablet as Pepper starts on it, so the picture
+                       follows what Pepper says -->
+                  <Sequence name="SecondPart" _skipIf="exhibit_second_speech == ''">
+                    <Action ID="TabletDisplay" view="exhibit" title="{exhibit_name}"
+                            image="{exhibit_second_image}"
+                            _skipIf="!tablet || exhibit_second_image == ''"/>
+                    <Action ID="TTS" text="{exhibit_second_speech}"/>
+                  </Sequence>
                 </Sequence>
 
                 <!-- Mark exhibit as visited -->
@@ -650,9 +721,9 @@
         <Action ID="LogEvent" name="CompletedTour" level="info" message="Tour completed"/>
       </Fallback>
 
-      <!-- Thank the visitor: "Murakoze" (norm_kinyarwanda_phrases) with a
-           slight bow (norm_gratitude_bow, D1.2 3-21; no waving, 2-11);
-           without the norm, a wave. Nothing when the visitor has left. -->
+      <!-- Thank the visitor: "Thank you" ("Murakoze" with language "rw") with a
+           slight bow (norm_gratitude_bow, D1.2 3-21), then a wave; without
+           the norm, a wave. Nothing when the visitor has left. -->
       <Action ID="TabletDisplay" view="goodbye" title="{tablet_goodbye_title}"
               _skipIf="!tablet || tour_end == 'visitor_left'"/>
       <!-- A social phrase to part with (norm_social_phrases, D1.2 2-25) -->
@@ -668,9 +739,17 @@
           <Action ID="Gesture" gesture_type="iconic" gesture_name="wave" gesture_duration="0"
                   _skipIf="norm_gratitude_bow"/>
         </ForceSuccess>
-        <Action ID="TTS" text="{kinyarwanda_thanks_speech}" _skipIf="!norm_kinyarwanda_phrases"/>
+        <Action ID="TTS" text="{kinyarwanda_thanks_speech}" language="rw" _skipIf="!kinyarwanda"/>
+        <Action ID="TTS" text="{thanks_speech}" _skipIf="kinyarwanda"/>
       </Parallel>
-      <!-- Return to standby position; failing to must not skip the pause -->
+      <!-- With the bow, a wave as Pepper parts (user, 2026-12-28); without
+           the norm the wave came with the thanks already -->
+      <ForceSuccess>
+        <Action ID="Gesture" gesture_type="iconic" gesture_name="wave" gesture_duration="0"
+                _skipIf="!norm_gratitude_bow || tour_end == 'visitor_left'"/>
+      </ForceSuccess>
+      <!-- Return to standby position (the dock), without a word: the goodbye
+           was said where the tour ended. Failing to must not skip the pause -->
       <Fallback name="ReturnToStandby">
         <SubTree ID="DriveToStandby" _autoremap="true"/>
         <Action ID="LogEvent" level="warn" message="Could not return to the standby position"/>
@@ -690,6 +769,22 @@
        visitors) with overt attention off, as every drive is: attention faces
        the visitor while Pepper speaks, never while it moves. Attention is
        switched back on whether or not the drive succeeds. -->
+  <!-- Drive to the greeting_pose (ComeToTheFront), the same way -->
+  <BehaviorTree ID="DriveToGreeting">
+    <Fallback name="DriveToGreetingOrRestoreAttention">
+      <Sequence>
+        <ForceSuccess><Action ID="SetBodyTurn" enabled="false"/></ForceSuccess>
+        <Action ID="SetOvertAttention" enabled="false"/>
+        <Action ID="Navigate" goal_x="{greeting_x}" goal_y="{greeting_y}" goal_theta="{greeting_theta}"/>
+        <Action ID="SetOvertAttention" enabled="true"/>
+      </Sequence>
+      <Sequence>
+        <Action ID="SetOvertAttention" enabled="true"/>
+        <AlwaysFailure/>
+      </Sequence>
+    </Fallback>
+  </BehaviorTree>
+
   <BehaviorTree ID="DriveToStandby">
     <Fallback name="DriveToStandbyOrRestoreAttention">
       <Sequence>
@@ -720,7 +815,7 @@
                 goal_x="{exhibit_goal_x}"
                 goal_y="{exhibit_goal_y}"
                 goal_theta="{exhibit_goal_theta}"
-                drive_speech="{drive_speech}"
+                drive_speech="{drive_line}"
                 recovery_speech="{recovery_speech}"
                 blocked_speech="{blocked_speech}"
                 />
@@ -832,6 +927,10 @@
       <output_port name="exhibit_bow_respect">The stop's cultural_knowledge has BowExtentRespect</output_port>
       <output_port name="exhibit_name">The stop's robot_location_description, for the tablet</output_port>
       <output_port name="exhibit_image">The stop's image for the tablet (empty when it has none)</output_port>
+      <output_port name="exhibit_second_speech">Said after the closing message, about the stop's second project (second_message_english, empty when absent)</output_port>
+      <output_port name="exhibit_second_image">The tablet's picture while the second part is said (second_image, empty when absent)</output_port>
+      <output_port name="exhibit_bridge_speech">Said while driving to the stop (bridge_message_english, empty when absent)</output_port>
+      <output_port name="exhibit_point">Turn to the exhibit and point at it (point_at_exhibit, true when absent)</output_port>
     </Action>
 
     <Action ID="TabletDisplay">

@@ -39,6 +39,21 @@ ConfigManager & ConfigManager::instance()
   return inst;
 }
 
+namespace
+{
+/// "rw" (Kinyarwanda) or "en": any other value is English, with a warning.
+std::string speechLanguage(const std::string & value)
+{
+  if (value == "rw" || value == "en") {
+    return value;
+  }
+  RCLCPP_WARN(
+    rclcpp::get_logger("behavior_controller"),
+    "language '%s' is neither \"en\" nor \"rw\": using \"en\"", value.c_str());
+  return "en";
+}
+}  // namespace
+
 bool ConfigManager::loadFromFile(const std::string & configPath)
 {
   try {
@@ -64,6 +79,7 @@ bool ConfigManager::loadFromFile(const std::string & configPath)
       config["older_volume_scale"].as<double>(defaults.olderVolumeScale);
     const TourFlow flow;
     tourFlow.greetDistance = config["greet_distance"].as<double>(flow.greetDistance);
+    tourFlow.noticeDistance = config["notice_distance"].as<double>(flow.noticeDistance);
     tourFlow.followDistance = config["follow_distance"].as<double>(flow.followDistance);
     tourFlow.visitorWait = config["visitor_wait"].as<double>(flow.visitorWait);
     tourFlow.tourTimeLimit = config["tour_time_limit"].as<double>(flow.tourTimeLimit);
@@ -76,8 +92,6 @@ bool ConfigManager::loadFromFile(const std::string & configPath)
     culturalNorms.gratitudeBow = config["norm_gratitude_bow"].as<bool>(norms.gratitudeBow);
     culturalNorms.respectBow = config["norm_respect_bow"].as<bool>(norms.respectBow);
     culturalNorms.nod = config["norm_nod"].as<bool>(norms.nod);
-    culturalNorms.kinyarwandaPhrases =
-      config["norm_kinyarwanda_phrases"].as<bool>(norms.kinyarwandaPhrases);
     culturalNorms.visitorGreetsFirst =
       config["norm_visitor_greets_first"].as<bool>(norms.visitorGreetsFirst);
     culturalNorms.rightHandPointing =
@@ -85,6 +99,7 @@ bool ConfigManager::loadFromFile(const std::string & configPath)
     culturalNorms.socialPhrases = config["norm_social_phrases"].as<bool>(norms.socialPhrases);
     culturalNorms.formalTitle = config["norm_formal_title"].as<bool>(norms.formalTitle);
     culturalNorms.answerPause = config["norm_answer_pause"].as<bool>(norms.answerPause);
+    language = speechLanguage(config["language"].as<std::string>("en"));
 
     if (verbose) {
       RCLCPP_INFO(
@@ -116,6 +131,7 @@ void ConfigManager::loadFromParameters(rclcpp_lifecycle::LifecycleNode & node)
   visitorAdaptation.olderMinAge = node.get_parameter("older_min_age").as_double();
   visitorAdaptation.olderVolumeScale = node.get_parameter("older_volume_scale").as_double();
   tourFlow.greetDistance = node.get_parameter("greet_distance").as_double();
+  tourFlow.noticeDistance = node.get_parameter("notice_distance").as_double();
   tourFlow.followDistance = node.get_parameter("follow_distance").as_double();
   tourFlow.visitorWait = node.get_parameter("visitor_wait").as_double();
   tourFlow.tourTimeLimit = node.get_parameter("tour_time_limit").as_double();
@@ -127,12 +143,12 @@ void ConfigManager::loadFromParameters(rclcpp_lifecycle::LifecycleNode & node)
   culturalNorms.gratitudeBow = node.get_parameter("norm_gratitude_bow").as_bool();
   culturalNorms.respectBow = node.get_parameter("norm_respect_bow").as_bool();
   culturalNorms.nod = node.get_parameter("norm_nod").as_bool();
-  culturalNorms.kinyarwandaPhrases = node.get_parameter("norm_kinyarwanda_phrases").as_bool();
   culturalNorms.visitorGreetsFirst = node.get_parameter("norm_visitor_greets_first").as_bool();
   culturalNorms.rightHandPointing = node.get_parameter("norm_right_hand_pointing").as_bool();
   culturalNorms.socialPhrases = node.get_parameter("norm_social_phrases").as_bool();
   culturalNorms.formalTitle = node.get_parameter("norm_formal_title").as_bool();
   culturalNorms.answerPause = node.get_parameter("norm_answer_pause").as_bool();
+  language = speechLanguage(node.get_parameter("language").as_string());
 }
 
 std::string ConfigManager::getScenarioSpecification()           const
@@ -172,7 +188,19 @@ void KnowledgeManager::readUtilityPhrases(const YAML::Node & knowledgeBase)
       }
     }
     for (const auto & phraseNode : phrases) {
-      utilityPhrases[phraseNode.first.as<std::string>()] = phraseNode.second.as<std::string>();
+      // A list: several wordings, said in turn (nextVariant)
+      std::string text;
+      if (phraseNode.second.IsSequence()) {
+        for (const auto & wording : phraseNode.second) {
+          if (!text.empty()) {
+            text += std::string(" ") + behavior_controller::kVariantSeparator + " ";
+          }
+          text += wording.as<std::string>();
+        }
+      } else {
+        text = phraseNode.second.as<std::string>();
+      }
+      utilityPhrases[phraseNode.first.as<std::string>()] = text;
     }
   }
 }
@@ -200,11 +228,13 @@ bool KnowledgeManager::loadFromPackage(const std::string & packagePath)
       return false;
     }
     // Loading again (another environment) must not keep the last one's data.
+    behavior_controller::resetVariants();
     utilityPhrases.clear();
     cultureValues.clear();
     locations.clear();
     tourSpec.reset();
     standbyPose = RobotPose(4.0, 6.8, 90.0);
+    greetingPose.reset();
     idleAnimation = true;
     loaded = false;
 
@@ -257,6 +287,45 @@ bool KnowledgeManager::loadFromPackage(const std::string & packagePath)
         info.closingMessage = location["closing_message_english"].as<std::string>();
       }
 
+      // A second part, about the stop's second project, with its own
+      // picture on the tablet (optional)
+      if (location["second_message_english"]) {
+        info.secondMessage = location["second_message_english"].as<std::string>();
+      }
+      if (location["second_image"]) {
+        info.secondImage = location["second_image"].as<std::string>();
+      }
+
+      // Said on the way to the stop (optional)
+      if (location["bridge_message_english"]) {
+        info.bridgeMessage = location["bridge_message_english"].as<std::string>();
+      }
+
+      // Whether Pepper turns to the exhibit and points at it (optional)
+      if (location["point_at_exhibit"]) {
+        info.pointAtExhibit = location["point_at_exhibit"].as<bool>();
+      }
+
+      // The messages for a child or an older visitor (optional)
+      for (const std::string age : {"child", "older"}) {
+        if (location["gesture_message_english_" + age]) {
+          info.gestureMessageByAge[age] =
+            location["gesture_message_english_" + age].as<std::string>();
+        }
+        if (location["closing_message_english_" + age]) {
+          info.closingMessageByAge[age] =
+            location["closing_message_english_" + age].as<std::string>();
+        }
+        if (location["second_message_english_" + age]) {
+          info.secondMessageByAge[age] =
+            location["second_message_english_" + age].as<std::string>();
+        }
+        if (location["bridge_message_english_" + age]) {
+          info.bridgeMessageByAge[age] =
+            location["bridge_message_english_" + age].as<std::string>();
+        }
+      }
+
       // Validated: a non-empty list of keys
       for (const auto & key : location["cultural_knowledge"]) {
         info.culturalKnowledge.push_back(key.as<std::string>());
@@ -275,6 +344,13 @@ bool KnowledgeManager::loadFromPackage(const std::string & packagePath)
       const auto & standby = envConfig["standby_pose"];
       standbyPose = RobotPose(
         standby["x"].as<double>(), standby["y"].as<double>(), standby["theta"].as<double>());
+    }
+
+    // greeting_pose is optional: greet at the standby pose when absent.
+    if (envConfig["greeting_pose"]) {
+      const auto & greeting = envConfig["greeting_pose"];
+      greetingPose = RobotPose(
+        greeting["x"].as<double>(), greeting["y"].as<double>(), greeting["theta"].as<double>());
     }
 
     // idle_animation is optional: on when absent.
@@ -731,26 +807,30 @@ bool validateEnvironmentKnowledgeBase(const std::string & filePath)
     }
   }
 
-  // --- standby_pose: optional map with x, y (numeric), theta in [0, 360] ---
-  if (root["standby_pose"]) {
-    const auto & standby = root["standby_pose"];
-    if (!standby.IsMap()) {
-      RCLCPP_ERROR(logger, "[KB Validation] 'standby_pose' must be a map with x, y, theta");
+  // --- standby_pose, greeting_pose: optional maps with x, y (numeric),
+  // theta in [0, 360] ---
+  for (const char * key : {"standby_pose", "greeting_pose"}) {
+    if (!root[key]) {
+      continue;
+    }
+    const auto & pose = root[key];
+    if (!pose.IsMap()) {
+      RCLCPP_ERROR(logger, "[KB Validation] '%s' must be a map with x, y, theta", key);
       valid = false;
-    } else {
-      for (const char * field : {"x", "y", "theta"}) {
-        try {
-          const double value = standby[field].as<double>();
-          if (std::string(field) == "theta" && (value < 0.0 || value > 360.0)) {
-            RCLCPP_ERROR(
-              logger, "[KB Validation] standby_pose.theta=%.2f is outside [0, 360]", value);
-            valid = false;
-          }
-        } catch (const YAML::Exception &) {
+      continue;
+    }
+    for (const char * field : {"x", "y", "theta"}) {
+      try {
+        const double value = pose[field].as<double>();
+        if (std::string(field) == "theta" && (value < 0.0 || value > 360.0)) {
           RCLCPP_ERROR(
-            logger, "[KB Validation] standby_pose.%s is missing or not numeric", field);
+            logger, "[KB Validation] %s.theta=%.2f is outside [0, 360]", key, value);
           valid = false;
         }
+      } catch (const YAML::Exception &) {
+        RCLCPP_ERROR(
+          logger, "[KB Validation] %s.%s is missing or not numeric", key, field);
+        valid = false;
       }
     }
   }
@@ -895,13 +975,29 @@ bool validateEnvironmentKnowledgeBase(const std::string & filePath)
       }
     }
 
-    // closing_message_english: optional string
-    if (loc["closing_message_english"] && !loc["closing_message_english"].IsScalar()) {
-      RCLCPP_ERROR(
-        logger,
-        "[KB Validation] Location '%s': 'closing_message_english' is not a string",
-        locId.c_str());
-      valid = false;
+    // closing_message_english, second_message_english, second_image,
+    // bridge_message_english: optional strings
+    for (const char * field :
+      {"closing_message_english", "second_message_english", "second_image",
+        "bridge_message_english"})
+    {
+      if (loc[field] && !loc[field].IsScalar()) {
+        RCLCPP_ERROR(
+          logger, "[KB Validation] Location '%s': '%s' is not a string", locId.c_str(), field);
+        valid = false;
+      }
+    }
+
+    // point_at_exhibit: optional bool
+    if (loc["point_at_exhibit"]) {
+      try {
+        (void)loc["point_at_exhibit"].as<bool>();
+      } catch (const YAML::Exception &) {
+        RCLCPP_ERROR(
+          logger, "[KB Validation] Location '%s': 'point_at_exhibit' is not true or false",
+          locId.c_str());
+        valid = false;
+      }
     }
 
     // cultural_knowledge: non-empty sequence of non-empty strings

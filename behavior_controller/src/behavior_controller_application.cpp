@@ -80,6 +80,8 @@
  *       visitor, relative to the configured one (at most 1.0)
  *   greet_distance (double, default: 2.0): greet only after eye contact
  *       within this distance (m)
+ *   notice_distance (double, default: 6.0): with a greeting_pose, notice a
+ *       visitor's eye contact from the standby pose within this distance (m)
  *   follow_distance (double, default: 1.5), visitor_wait (double, default:
  *       10.0): at each stop, wait up to visitor_wait seconds (twice) for
  *       someone within follow_distance before speaking
@@ -91,11 +93,13 @@
  *   tour_log_directory (string, default: "~/.ros/tours"): tours.csv, one
  *       line per tour (RecordTour); "" = no record
  *   norm_greeting_bow, norm_gratitude_bow, norm_respect_bow, norm_nod,
- *       norm_kinyarwanda_phrases, norm_visitor_greets_first,
- *       norm_right_hand_pointing, norm_social_phrases, norm_formal_title,
- *       norm_answer_pause (bool, default:
- *       true): one switch per cultural norm the tours follow (CulturalNorms);
- *       false gives the behaviour without it, for studies
+ *       norm_visitor_greets_first, norm_right_hand_pointing,
+ *       norm_social_phrases, norm_answer_pause (bool, default: true),
+ *       norm_formal_title (bool, default: false): one switch per cultural
+ *       norm the tours follow (CulturalNorms); false gives the behaviour
+ *       without it, for studies
+ *   language (string, default: "en"): "rw" greets with "Muraho" and thanks
+ *       with "Murakoze"; "en" says "Hello" and "Thank you"
  *   tree_monitor_enabled (bool, default: true): publish the tree and its node
  *       statuses (/behavior_controller/tree, /behavior_controller/tree_status,
  *       std_msgs/String JSON) for the live viewer, bt_viewer.py
@@ -162,6 +166,7 @@ BehaviorControllerNode::BehaviorControllerNode()
   declare_parameter<double>("older_volume_scale", adaptation.olderVolumeScale);
   const TourFlow flow;
   declare_parameter<double>("greet_distance", flow.greetDistance);
+  declare_parameter<double>("notice_distance", flow.noticeDistance);
   declare_parameter<double>("follow_distance", flow.followDistance);
   declare_parameter<double>("visitor_wait", flow.visitorWait);
   declare_parameter<double>("tour_time_limit", flow.tourTimeLimit);
@@ -173,12 +178,12 @@ BehaviorControllerNode::BehaviorControllerNode()
   declare_parameter<bool>("norm_gratitude_bow", norms.gratitudeBow);
   declare_parameter<bool>("norm_respect_bow", norms.respectBow);
   declare_parameter<bool>("norm_nod", norms.nod);
-  declare_parameter<bool>("norm_kinyarwanda_phrases", norms.kinyarwandaPhrases);
   declare_parameter<bool>("norm_visitor_greets_first", norms.visitorGreetsFirst);
   declare_parameter<bool>("norm_right_hand_pointing", norms.rightHandPointing);
   declare_parameter<bool>("norm_social_phrases", norms.socialPhrases);
   declare_parameter<bool>("norm_formal_title", norms.formalTitle);
   declare_parameter<bool>("norm_answer_pause", norms.answerPause);
+  declare_parameter<std::string>("language", "en");
   declare_parameter<bool>("tree_monitor_enabled", true);
 
   // Create the companion BT node immediately so main() can add it to the

@@ -19,6 +19,7 @@
  */
 
 #include <gtest/gtest.h>
+#include <yaml-cpp/yaml.h>
 
 #include <filesystem>
 #include <fstream>
@@ -191,6 +192,19 @@ TEST(Singletons, KnowledgeManagerLoadsFixturePackage) {
   // Utility phrases: integer and string keys both usable as string IDs.
   EXPECT_EQ(km.getUtilityPhrase("1"), "Hello from the test fixture");
   EXPECT_EQ(km.getUtilityPhrase("greeting"), "Welcome to the test lab");
+  // A list of wordings is kept together, and said in turn
+  const std::string onward = km.getUtilityPhrase("onward");
+  EXPECT_EQ(
+    behavior_controller::phraseVariants(onward),
+    (std::vector<std::string>{"Shall we go on?", "Ready for the next one?", "Let's move on."}));
+  EXPECT_EQ(behavior_controller::nextVariant(onward), "Shall we go on?");
+  EXPECT_EQ(behavior_controller::nextVariant(onward), "Ready for the next one?");
+  EXPECT_EQ(behavior_controller::nextVariant(onward), "Let's move on.");
+  EXPECT_EQ(behavior_controller::nextVariant(onward), "Shall we go on?");
+  behavior_controller::resetVariants();
+  EXPECT_EQ(behavior_controller::nextVariant(onward), "Shall we go on?");
+  // One wording: as it is
+  EXPECT_EQ(behavior_controller::nextVariant("Here we are."), "Here we are.");
   EXPECT_THROW(km.getUtilityPhrase("nonexistent"), std::runtime_error);
 
   // Locations: full field round trip from YAML to LocationInfo.
@@ -204,11 +218,21 @@ TEST(Singletons, KnowledgeManagerLoadsFixturePackage) {
   EXPECT_DOUBLE_EQ(start.gestureTarget.z, 0.75);
   EXPECT_EQ(start.gestureMessage, "This is the test start.");
   EXPECT_EQ(start.closingMessage, "That was the test start.");
+  EXPECT_EQ(start.secondMessage, "And here is a second project.");
+  EXPECT_EQ(start.secondMessageByAge.at("child"), "And here is another one!");
+  EXPECT_EQ(start.secondImage, "images/second.png");
+  EXPECT_EQ(start.bridgeMessage, "Let us go to the start.");
+  EXPECT_EQ(start.bridgeMessageByAge.at("child"), "Off we go!");
+  EXPECT_TRUE(start.pointAtExhibit);      // absent: point
 
   auto booth = km.getLocationInfo("booth");
   EXPECT_EQ(booth.description, "Test booth");
   EXPECT_EQ(booth.gestureMessage, "");    // empty message is allowed
   EXPECT_EQ(booth.closingMessage, "");    // optional, absent here
+  EXPECT_EQ(booth.secondMessage, "");     // optional, absent here
+  EXPECT_EQ(booth.secondImage, "");
+  EXPECT_EQ(booth.bridgeMessage, "");     // optional, absent here
+  EXPECT_FALSE(booth.pointAtExhibit);
   EXPECT_EQ(booth.culturalKnowledge, (std::vector<std::string>{"TestNorm", "OtherNorm"}));
 
   // The culture knowledge base's values, as text; utility_phrases is not one
@@ -218,6 +242,12 @@ TEST(Singletons, KnowledgeManagerLoadsFixturePackage) {
   EXPECT_EQ(values.count("utility_phrases"), 0u);
 
   EXPECT_THROW(km.getLocationInfo("ghost"), std::runtime_error);
+
+  // The optional greeting pose, theta in degrees as written
+  ASSERT_TRUE(km.getGreetingPose().has_value());
+  EXPECT_DOUBLE_EQ(km.getGreetingPose()->x, 3.5);
+  EXPECT_DOUBLE_EQ(km.getGreetingPose()->y, 1.0);
+  EXPECT_DOUBLE_EQ(km.getGreetingPose()->theta, 180.0);
 
   // Tour specification preserves order and coerces integer IDs to strings.
   auto tour = km.getTourSpecification();
@@ -250,8 +280,33 @@ TEST(Singletons, EnvironmentPhrasesReplaceTheCultureDefaults) {
   EXPECT_NE(
     km.getUtilityPhrase("query_tour_speech").find("Digital Experience Center"),
     std::string::npos);
-  EXPECT_EQ(km.getUtilityPhrase("welcome_speech"), "Hello {title}, and welcome!");
+  EXPECT_EQ(km.getUtilityPhrase("welcome_speech"), "Welcome, {title}!");
   EXPECT_EQ(km.getUtilityPhrase("follow_me_speech"), culture_default);  // not overridden
+  // No greeting_pose: none, not one left over from a knowledge base before
+  EXPECT_FALSE(km.getGreetingPose().has_value());
+}
+
+// point_at_exhibit must be true or false.
+TEST(KnowledgeBaseValidator, RejectsAPointAtExhibitThatIsNotABool) {
+  const std::string fixture = std::string(kFixtureDir) + "/data/testEnvKB.yaml";
+  const std::string bad = ::testing::TempDir() + "behavior_controller_bad_point.yaml";
+  YAML::Node kb = YAML::LoadFile(fixture);
+  kb["locations"]["booth"]["point_at_exhibit"] = "sometimes";
+  std::ofstream(bad) << kb;
+  EXPECT_FALSE(behavior_controller::validateEnvironmentKnowledgeBase(bad));
+}
+
+// greeting_pose is checked like standby_pose: x, y, theta in [0, 360].
+TEST(KnowledgeBaseValidator, RejectsABadGreetingPose) {
+  const std::string fixture = std::string(kFixtureDir) + "/data/testEnvKB.yaml";
+  const std::string bad = ::testing::TempDir() + "behavior_controller_bad_greeting.yaml";
+  YAML::Node kb = YAML::LoadFile(fixture);
+  kb["greeting_pose"]["theta"] = 400.0;
+  std::ofstream(bad) << kb;
+  EXPECT_FALSE(behavior_controller::validateEnvironmentKnowledgeBase(bad));
+  kb["greeting_pose"] = "the front";
+  std::ofstream(bad) << kb;
+  EXPECT_FALSE(behavior_controller::validateEnvironmentKnowledgeBase(bad));
 }
 
 // A phrase an environment replaces loses the culture's age variants of it:
@@ -321,6 +376,7 @@ TEST(ConfigManager, TourFlowDefaultsAndOverrides) {
   ASSERT_TRUE(ConfigManager::instance().loadFromFile(config));
   const auto & loaded = ConfigManager::instance().getTourFlow();
   EXPECT_DOUBLE_EQ(loaded.greetDistance, 2.0);
+  EXPECT_DOUBLE_EQ(loaded.noticeDistance, 6.0);
   EXPECT_DOUBLE_EQ(loaded.followDistance, 1.5);
   EXPECT_DOUBLE_EQ(loaded.visitorWait, 10.0);
   EXPECT_DOUBLE_EQ(loaded.tourTimeLimit, 1200.0);
@@ -329,11 +385,13 @@ TEST(ConfigManager, TourFlowDefaultsAndOverrides) {
   EXPECT_EQ(loaded.tourLogDirectory, "~/.ros/tours");
 
   std::ofstream(config) <<
-    "greet_distance: 2.5\nfollow_distance: 1.0\nvisitor_wait: 5.0\ntour_time_limit: 0.0\n"
+    "greet_distance: 2.5\nnotice_distance: 4.0\nfollow_distance: 1.0\nvisitor_wait: 5.0\n"
+    "tour_time_limit: 0.0\n"
     "stop_time_limit: 60.0\nmin_battery_percent: 0\ntour_log_directory: \"\"\n";
   ASSERT_TRUE(ConfigManager::instance().loadFromFile(config));
   const auto & set = ConfigManager::instance().getTourFlow();
   EXPECT_DOUBLE_EQ(set.greetDistance, 2.5);
+  EXPECT_DOUBLE_EQ(set.noticeDistance, 4.0);
   EXPECT_DOUBLE_EQ(set.followDistance, 1.0);
   EXPECT_DOUBLE_EQ(set.visitorWait, 5.0);
   EXPECT_DOUBLE_EQ(set.tourTimeLimit, 0.0);
@@ -342,7 +400,7 @@ TEST(ConfigManager, TourFlowDefaultsAndOverrides) {
   EXPECT_EQ(set.tourLogDirectory, "");
 }
 
-TEST(ConfigManager, CulturalNormsAreOnUnlessSwitchedOff) {
+TEST(ConfigManager, CulturalNormsAreOnUnlessSwitchedOffButTitleAndRightHand) {
   const std::string config = ::testing::TempDir() + "behavior_controller_norms.yaml";
   std::ofstream(config) << "verbose_mode: false\n";
   ASSERT_TRUE(ConfigManager::instance().loadFromFile(config));
@@ -351,16 +409,15 @@ TEST(ConfigManager, CulturalNormsAreOnUnlessSwitchedOff) {
   EXPECT_TRUE(on.gratitudeBow);
   EXPECT_TRUE(on.respectBow);
   EXPECT_TRUE(on.nod);
-  EXPECT_TRUE(on.kinyarwandaPhrases);
   EXPECT_TRUE(on.visitorGreetsFirst);
-  EXPECT_TRUE(on.rightHandPointing);
+  EXPECT_FALSE(on.rightHandPointing);   // off by default: the nearer hand
   EXPECT_TRUE(on.socialPhrases);
-  EXPECT_TRUE(on.formalTitle);
+  EXPECT_FALSE(on.formalTitle);   // off by default: no title
   EXPECT_TRUE(on.answerPause);
 
   std::ofstream(config) <<
     "norm_greeting_bow: false\nnorm_gratitude_bow: false\nnorm_respect_bow: false\n"
-    "norm_nod: false\nnorm_kinyarwanda_phrases: false\nnorm_visitor_greets_first: false\n"
+    "norm_nod: false\nnorm_visitor_greets_first: false\n"
     "norm_right_hand_pointing: false\nnorm_social_phrases: false\nnorm_formal_title: false\n"
     "norm_answer_pause: false\n";
   ASSERT_TRUE(ConfigManager::instance().loadFromFile(config));
@@ -369,10 +426,28 @@ TEST(ConfigManager, CulturalNormsAreOnUnlessSwitchedOff) {
   EXPECT_FALSE(off.gratitudeBow);
   EXPECT_FALSE(off.respectBow);
   EXPECT_FALSE(off.nod);
-  EXPECT_FALSE(off.kinyarwandaPhrases);
   EXPECT_FALSE(off.visitorGreetsFirst);
   EXPECT_FALSE(off.rightHandPointing);
   EXPECT_FALSE(off.socialPhrases);
   EXPECT_FALSE(off.formalTitle);
   EXPECT_FALSE(off.answerPause);
+
+  std::ofstream(config) << "norm_formal_title: true\n";
+  ASSERT_TRUE(ConfigManager::instance().loadFromFile(config));
+  EXPECT_TRUE(ConfigManager::instance().getCulturalNorms().formalTitle);
+}
+
+// language: "en" by default, "rw" for the Kinyarwanda greeting and thanks;
+// anything else is English.
+TEST(ConfigManager, LanguageIsEnglishUnlessKinyarwanda) {
+  const std::string config = ::testing::TempDir() + "behavior_controller_language.yaml";
+  std::ofstream(config) << "verbose_mode: false\n";
+  ASSERT_TRUE(ConfigManager::instance().loadFromFile(config));
+  EXPECT_EQ(ConfigManager::instance().getLanguage(), "en");
+  std::ofstream(config) << "language: \"rw\"\n";
+  ASSERT_TRUE(ConfigManager::instance().loadFromFile(config));
+  EXPECT_EQ(ConfigManager::instance().getLanguage(), "rw");
+  std::ofstream(config) << "language: \"fr\"\n";
+  ASSERT_TRUE(ConfigManager::instance().loadFromFile(config));
+  EXPECT_EQ(ConfigManager::instance().getLanguage(), "en");
 }

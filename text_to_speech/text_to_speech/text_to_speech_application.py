@@ -75,6 +75,14 @@ text_to_speech_configuration.yaml at launch or `ros2 param set` at runtime):
     output_device (int, default: -1)
     playback_method (str, default: "stream")
     stream_volume (float, default: 2.0)
+    kokoro_gain_db / elevenlabs_gain_db (float, defaults: 0.0 / -8.0): each
+        synthesising engine's level change, so that the voices sound equally
+        loud (ElevenLabs comes some 8 dB louder than Kokoro); loud peaks are
+        soft-limited instead of clipped.
+    naoqi_volume (float, default: 100): Pepper's own voice, in percent of
+        ALTextToSpeech's volume, to match the other two
+        (`ros2 run text_to_speech calibrate_voice_levels` measures all three
+        on the robot).
     loudness (float, default: -1): Pepper's loudness, in percent of the
         configured volume (the vol tag for Pepper's voice, a gain on streamed and
         local audio); -1 = the culture knowledge base's expression_loudness
@@ -92,6 +100,14 @@ text_to_speech_configuration.yaml at launch or `ros2 param set` at runtime):
     elevenlabs_similarity_boost (float, default: 0.75)
     elevenlabs_style (float, default: 0.3)
     elevenlabs_speed (float, default: 1.05)
+    elevenlabs_stability_child, elevenlabs_style_child, elevenlabs_speed_child
+        (float, defaults: 0.6, 0.35, 1.0): the settings for a goal whose
+        age_group is "child" (a little livelier)
+    elevenlabs_stability_older, elevenlabs_style_older, elevenlabs_speed_older
+        (float, defaults: 0.9, 0.1, 0.85): for "older" (calmer, slower)
+    kokoro_speed (float, default: 1.0): Kokoro's speaking rate
+    kokoro_speed_child, kokoro_speed_older (float, defaults: 0.95, 0.85): the
+        rate for a goal whose age_group is "child" or "older"
     co_speech_gestures_enabled (bool, default: true)
     gesture_config (str, default: "data/co_speech_gestures.yaml")
     gesture_yield_to_actions (str, default: "/gesture_execution,/animate_behavior")
@@ -180,6 +196,8 @@ from .text_to_speech_implementation import (
     iter_robot_chunks,
     LoudnessRamp,
     naoqi_volume_tag,
+    gain_from_db,
+    soft_limit,
     prepare_stream_audio,
     resample_chunks,
     ROBOT_RATE,
@@ -192,9 +210,19 @@ from .text_to_speech_implementation import (
     stream_elevenlabs,
     stream_elevenlabs_timed,
     volume_scale,
+    age_setting,
+    skips_language,
 )
 
 SOFTWARE_VERSION = "v1.0"
+
+# (setting, child, older): the voice settings that follow a goal's age_group.
+AGE_VOICE_DEFAULTS = (
+    ("kokoro_speed", 0.95, 0.85),
+    ("elevenlabs_stability", 0.6, 0.9),
+    ("elevenlabs_style", 0.35, 0.1),
+    ("elevenlabs_speed", 1.0, 0.85),
+)
 
 
 # ---------------------------------------------------------------------------
@@ -241,6 +269,12 @@ class TextToSpeechNode(LifecycleNode):
         self.declare_parameter("output_device", -1)
         self.declare_parameter("playback_method", "stream")
         self.declare_parameter("stream_volume", 2.0)
+        # The three voices at one level (calibrate_voice_levels measures
+        # them through Pepper's microphones): a gain per synthesising engine,
+        # and Pepper's own voice in percent of ALTextToSpeech's volume.
+        self.declare_parameter("kokoro_gain_db", 0.0)
+        self.declare_parameter("elevenlabs_gain_db", -8.0)
+        self.declare_parameter("naoqi_volume", 100.0)
         # Set as 60 or 60.0 with `ros2 param set`: either type is taken.
         self.declare_parameter(
             "loudness", -1.0, ParameterDescriptor(dynamic_typing=True))
@@ -255,6 +289,12 @@ class TextToSpeechNode(LifecycleNode):
         self.declare_parameter("elevenlabs_similarity_boost", 0.75)
         self.declare_parameter("elevenlabs_style", 0.3)
         self.declare_parameter("elevenlabs_speed", 1.05)
+        self.declare_parameter("kokoro_speed", 1.0)
+        # Voice settings per age group (a goal's age_group); "" / "adult" use
+        # the ones above.
+        for name, child, older in AGE_VOICE_DEFAULTS:
+            self.declare_parameter(f"{name}_child", child)
+            self.declare_parameter(f"{name}_older", older)
         # Co-speech gestures (text_to_speech_gesture.py)
         self.declare_parameter("co_speech_gestures_enabled", True)
         self.declare_parameter("gesture_config", "data/co_speech_gestures.yaml")
@@ -316,6 +356,14 @@ class TextToSpeechNode(LifecycleNode):
         """The sentence's volume factor (its goal's) times the loudness now."""
         return self._volume_scale * self.loudness.scale()
 
+    def engine_gain(self) -> float:
+        """This engine's level match (kokoro_gain_db, elevenlabs_gain_db) as a factor."""
+        if self.engine.startswith("kokoro"):
+            return gain_from_db(self.kokoro_gain_db)
+        if self.engine.startswith("elevenlabs"):
+            return gain_from_db(self.elevenlabs_gain_db)
+        return 1.0
+
     # ── Lifecycle callbacks ─────────────────────────────────────────────────────
 
     def on_configure(self, _state) -> TransitionCallbackReturn:
@@ -330,6 +378,9 @@ class TextToSpeechNode(LifecycleNode):
         self.output_device = int(self.get_parameter("output_device").value)
         self.playback_method = self.get_parameter("playback_method").value
         self.stream_volume = float(self.get_parameter("stream_volume").value)
+        self.kokoro_gain_db = float(self.get_parameter("kokoro_gain_db").value)
+        self.elevenlabs_gain_db = float(self.get_parameter("elevenlabs_gain_db").value)
+        self.naoqi_volume = max(0.0, min(100.0, float(self.get_parameter("naoqi_volume").value)))
         self.loudness.ramp_s = max(0.0, float(self.get_parameter("loudness_ramp_s").value))
         self.loudness.jump(self.loudness_for(self.get_parameter("loudness").value))
         self.get_logger().info(
@@ -346,6 +397,11 @@ class TextToSpeechNode(LifecycleNode):
             self.get_parameter("elevenlabs_similarity_boost").value)
         self.elevenlabs_style = float(self.get_parameter("elevenlabs_style").value)
         self.elevenlabs_speed = float(self.get_parameter("elevenlabs_speed").value)
+        self.kokoro_speed = float(self.get_parameter("kokoro_speed").value)
+        self._by_age = {
+            name: {age: float(self.get_parameter(f"{name}_{age}").value)
+                   for age in ("child", "older")}
+            for name, _, _ in AGE_VOICE_DEFAULTS}
 
         # Allow overriding the ElevenLabs key via environment variable, so it
         # never has to be committed to the params YAML.
@@ -400,6 +456,8 @@ class TextToSpeechNode(LifecycleNode):
         self._current_sentence = None
         # Volume factor of the sentence being played (its goal's volume_scale).
         self._volume_scale = 1.0
+        # Age group of the sentence being played (its goal's age_group).
+        self._age_group = ""
         self._gesture_cb_group = MutuallyExclusiveCallbackGroup()
         if not self.configure_gestures():
             return TransitionCallbackReturn.FAILURE
@@ -612,6 +670,14 @@ class TextToSpeechNode(LifecycleNode):
             goal_handle.abort()
             return result
 
+        if skips_language(self.engine, goal_handle.request.language):
+            self.get_logger().info(
+                f"{self.node_name}: {self.engine} has no Kinyarwanda: not saying '{text}'")
+            result.success = True
+            result.message = f"Skipped: {self.engine} has no Kinyarwanda"
+            goal_handle.succeed()
+            return result
+
         feedback_msg = TTS.Feedback()
         feedback_msg.status = "queuing"
         goal_handle.publish_feedback(feedback_msg)
@@ -628,9 +694,12 @@ class TextToSpeechNode(LifecycleNode):
         # duration). Measured: ElevenLabs' first audio takes ~1 s whatever
         # the length; Kokoro makes 32 s of speech in 0.3 s on the GPU, 7 s on
         # CPU only (long texts can be prepared early by the behaviour tree).
-        # A goal's sentence travels with its volume factor; the stream
-        # topic's sentences are plain strings, at the configured volume.
-        self.sentence_queue.put((text, volume_scale(goal_handle.request.volume_scale)))
+        # A goal's sentence travels with its volume factor and age group; the
+        # stream topic's sentences are plain strings, at the configured volume
+        # and voice.
+        self.sentence_queue.put((
+            text, volume_scale(goal_handle.request.volume_scale),
+            goal_handle.request.age_group))
         self.sentence_queue.put(sentinel)
 
         feedback_msg.status = "speaking"
@@ -657,6 +726,10 @@ class TextToSpeechNode(LifecycleNode):
         goal_handle.succeed()
         return result
 
+    def voice_setting(self, name: str) -> float:
+        """The voice setting *name* (e.g. kokoro_speed) for the sentence's age group."""
+        return age_setting(self._age_group, getattr(self, name), self._by_age[name])
+
     # ── Background playback loop ─────────────────────────────────────────────────
 
     def playback_loop(self):
@@ -665,7 +738,7 @@ class TextToSpeechNode(LifecycleNode):
 
         Queue items are either:
           str       — sentence to speak at the configured volume
-          tuple     — (sentence, volume factor), from a /text_to_speech goal
+          tuple     — (sentence, volume factor, age group), from a /text_to_speech goal
           callable  — sentinel signalling that a /text_to_speech action goal is done
         """
         while not self.shutdown:
@@ -685,11 +758,12 @@ class TextToSpeechNode(LifecycleNode):
                 self.finish_speech_if_idle()
                 continue
 
-            sentence, self._volume_scale = item if isinstance(item, tuple) else (item, 1.0)
+            sentence, self._volume_scale, self._age_group = (
+                item if isinstance(item, tuple) else (item, 1.0, ""))
             try:
                 self.speak_sentence(sentence)
             finally:
-                self._volume_scale = 1.0
+                self._volume_scale, self._age_group = 1.0, ""
             self.finish_speech_if_idle()
 
     def speech_pending(self) -> bool:
@@ -771,7 +845,7 @@ class TextToSpeechNode(LifecycleNode):
                 f"{self.node_name}: [naoqi_ros] {self.naoqi_speech_action} not available")
             return
         goal = SpeechWithFeedback.Goal()
-        goal.say = naoqi_volume_tag(self.gain()) + sentence
+        goal.say = naoqi_volume_tag(self.gain() * self.naoqi_volume / 100.0) + sentence
         goal.body_language_mode = "disabled"
 
         accepted = threading.Event()
@@ -823,7 +897,8 @@ class TextToSpeechNode(LifecycleNode):
         )
         try:
             audio = synthesize_kokoro(
-                sentence, self.voice, self.sample_rate
+                sentence, self.voice, self.sample_rate,
+                speed=self.voice_setting("kokoro_speed"),
             )
         except RuntimeError as e:
             self.get_logger().error(str(e))
@@ -836,7 +911,8 @@ class TextToSpeechNode(LifecycleNode):
                 f"{self.node_name}: [kokoro_local] playing {duration_s:.2f}s"
             )
             self.playback_started()
-            completed = self.audio_player.play(audio * self.gain())
+            completed = self.audio_player.play(
+                soft_limit(audio * self.engine_gain() * self.gain()))
             if not completed:
                 self.get_logger().info(
                     f"{self.node_name}: [kokoro_local] playback interrupted"
@@ -865,7 +941,8 @@ class TextToSpeechNode(LifecycleNode):
         # 1. Synthesise
         try:
             audio = synthesize_kokoro(
-                sentence, self.voice, self.sample_rate
+                sentence, self.voice, self.sample_rate,
+                speed=self.voice_setting("kokoro_speed"),
             )
         except RuntimeError as e:
             self.get_logger().error(str(e))
@@ -898,14 +975,15 @@ class TextToSpeechNode(LifecycleNode):
                 api_key=self.elevenlabs_api_key,
                 model_id=self.elevenlabs_model,
                 sample_rate=self.sample_rate,
-                stability=self.elevenlabs_stability,
+                stability=self.voice_setting("elevenlabs_stability"),
                 similarity_boost=self.elevenlabs_similarity_boost,
-                style=self.elevenlabs_style,
-                speed=self.elevenlabs_speed,
+                style=self.voice_setting("elevenlabs_style"),
+                speed=self.voice_setting("elevenlabs_speed"),
             )
             self.playback_started()
             completed = self.audio_player.play_chunks(
-                chunk * self.gain() for chunk in resample_chunks(gen, api_rate, self.sample_rate)
+                soft_limit(chunk * self.engine_gain() * self.gain())
+                for chunk in resample_chunks(gen, api_rate, self.sample_rate)
             )
             if not completed:
                 self.get_logger().info(
@@ -944,10 +1022,10 @@ class TextToSpeechNode(LifecycleNode):
                     api_key=self.elevenlabs_api_key,
                     model_id=self.elevenlabs_model,
                     sample_rate=self.sample_rate,
-                    stability=self.elevenlabs_stability,
+                    stability=self.voice_setting("elevenlabs_stability"),
                     similarity_boost=self.elevenlabs_similarity_boost,
-                    style=self.elevenlabs_style,
-                    speed=self.elevenlabs_speed,
+                    style=self.voice_setting("elevenlabs_style"),
+                    speed=self.voice_setting("elevenlabs_speed"),
                 )
             except RuntimeError as e:
                 self.get_logger().error(str(e))
@@ -964,10 +1042,10 @@ class TextToSpeechNode(LifecycleNode):
                 api_key=self.elevenlabs_api_key,
                 model_id=self.elevenlabs_model,
                 sample_rate=self.sample_rate,
-                stability=self.elevenlabs_stability,
+                stability=self.voice_setting("elevenlabs_stability"),
                 similarity_boost=self.elevenlabs_similarity_boost,
-                style=self.elevenlabs_style,
-                speed=self.elevenlabs_speed,
+                style=self.voice_setting("elevenlabs_style"),
+                speed=self.voice_setting("elevenlabs_speed"),
             )
         except RuntimeError as e:
             self.get_logger().error(str(e))
@@ -995,7 +1073,7 @@ class TextToSpeechNode(LifecycleNode):
         """
         def volume():
             """Read for each chunk: a loudness change ramps within the sentence."""
-            return float(self.stream_volume) * self.gain()
+            return float(self.stream_volume) * self.engine_gain() * self.gain()
 
         delay = self.gesture_start_delay_s
         self.set_mic_enabled(False)
@@ -1077,7 +1155,7 @@ class TextToSpeechNode(LifecycleNode):
 
         goal = PlayAudio.Goal()
         goal.file_id = file_id
-        goal.volume = 0.85 * self.gain()
+        goal.volume = min(1.0, 0.85 * self.engine_gain() * self.gain())
         goal.pan = 0.0
         goal.loop = False
 
@@ -1098,7 +1176,7 @@ class TextToSpeechNode(LifecycleNode):
         """Play audio via send_audio_buffer service (low-latency streaming)."""
         def volume():
             """Read for each chunk: a loudness change ramps within the sentence."""
-            return float(self.stream_volume) * self.gain()
+            return float(self.stream_volume) * self.engine_gain() * self.gain()
 
         self.set_mic_enabled(False)
         pacer = StreamPacer(clock=time.monotonic)

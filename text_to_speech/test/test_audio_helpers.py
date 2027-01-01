@@ -300,6 +300,34 @@ def test_volume_scale(requested, expected):
     assert tts.volume_scale(requested) == pytest.approx(expected)
 
 
+# ─────────────────────────────────────────────────────────────────────────────
+# age_setting / skips_language: a goal's age group and language
+# ─────────────────────────────────────────────────────────────────────────────
+
+@pytest.mark.parametrize("age_group,expected", [
+    ("child", 0.95),
+    ("older", 0.85),
+    ("adult", 1.0),        # the configured setting
+    ("", 1.0),             # no estimate
+    ("teen", 1.0),         # unknown: the configured setting
+])
+def test_age_setting(age_group, expected):
+    by_age = {"child": 0.95, "older": 0.85}
+    assert tts.age_setting(age_group, 1.0, by_age) == pytest.approx(expected)
+
+
+@pytest.mark.parametrize("engine,language,skipped", [
+    ("kokoro_local", "rw", True),
+    ("kokoro_pepper", "RW", True),
+    ("kokoro_local", "", False),
+    ("elevenlabs_local", "rw", False),
+    ("elevenlabs_pepper", "rw", False),
+    ("naoqi_ros", "rw", False),
+])
+def test_kokoro_skips_kinyarwanda(engine, language, skipped):
+    assert tts.skips_language(engine, language) is skipped
+
+
 def test_naoqi_volume_tag_only_when_quieter():
     assert tts.naoqi_volume_tag(1.0) == ""
     assert tts.naoqi_volume_tag(0.8) == "\\vol=80\\ "

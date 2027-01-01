@@ -138,6 +138,56 @@ BT::NodeStatus AnimateBehaviorNode::onFailure(BT::ActionNodeErrorCode error)
 }
 
 //=============================================================================
+// SeekVisitors
+// Action: /overt_attention/seek_visitors  (dec_interfaces::action::SeekVisitors)
+//
+// At a stop the pose's heading is only an estimate of where the visitors
+// stand: overt_attention looks around it and turns the body to the first face.
+//=============================================================================
+
+BT::PortsList SeekVisitorsNode::providedPorts()
+{
+  return {
+    BT::InputPort<std::string>(
+      "action_name", "/overt_attention/seek_visitors",
+      "Action server name"),
+    BT::InputPort<float>("window_deg", 0.0f, "How far to each side to look (0 = its default)"),
+    BT::InputPort<float>("timeout_s", 0.0f, "Give up after this long (0 = its default)"),
+    BT::OutputPort<float>("turned_deg", "How far the body turned, left positive"),
+  };
+}
+
+bool SeekVisitorsNode::setGoal(Goal & goal)
+{
+  goal.window_deg = getInput<float>("window_deg").value_or(0.0f);
+  goal.timeout_s = getInput<float>("timeout_s").value_or(0.0f);
+  if (ConfigManager::instance().isVerbose()) {
+    RCLCPP_INFO(
+      rclcpp::get_logger("behavior_controller"),
+      "[SeekVisitors] Goal → window=%.0f deg timeout=%.0f s", goal.window_deg, goal.timeout_s);
+  }
+  return true;
+}
+
+BT::NodeStatus SeekVisitorsNode::onResultReceived(const WrappedResult & result)
+{
+  setOutput("turned_deg", result.result->turned_deg);
+  RCLCPP_INFO(
+    rclcpp::get_logger("behavior_controller"),
+    "[SeekVisitors] %s (turned %.0f deg)", result.result->message.c_str(),
+    result.result->turned_deg);
+  return result.result->found ? BT::NodeStatus::SUCCESS : BT::NodeStatus::FAILURE;
+}
+
+BT::NodeStatus SeekVisitorsNode::onFailure(BT::ActionNodeErrorCode error)
+{
+  RCLCPP_WARN(
+    rclcpp::get_logger("behavior_controller"),
+    "[SeekVisitors] Action error: %s", toStr(error));
+  return BT::NodeStatus::FAILURE;
+}
+
+//=============================================================================
 // StopAnimateBehavior
 // Service: /animate_behavior/stop  (std_srvs::srv::Trigger)
 //
@@ -465,18 +515,21 @@ void Navigate::say(const std::string & text)
       "[Navigate] text_to_speech is not there: not saying \"%s\"", text.c_str());
     return;
   }
-  // As the TTS node says it: the visitor's title and volume (GetVisitorProfile).
-  std::string title;
+  // As the TTS node says it: the visitor's title, volume and age group
+  // (GetVisitorProfile).
+  std::string title, age_group;
   double volume = 1.0;
   try {
     config().blackboard->get("visitor_title", title);
     config().blackboard->get("visitor_volume_scale", volume);
+    config().blackboard->get("visitor_age_group", age_group);
   } catch (const std::exception &) {
-    // Not set, or not of that type: neutral, the configured volume.
+    // Not set, or not of that type: neutral, the configured volume and voice.
   }
   dec_interfaces::action::TTS::Goal goal;
-  goal.text = behavior_controller::fillTitle(text, title);
+  goal.text = behavior_controller::fillTitle(behavior_controller::nextVariant(text), title);
   goal.volume_scale = static_cast<float>(volume);
+  goal.age_group = age_group;
   RCLCPP_INFO(
     rclcpp::get_logger("behavior_controller"), "[Navigate] Saying \"%s\" on the way",
     goal.text.c_str());
@@ -904,7 +957,7 @@ bool SpeechWithFeedbackNode::setGoal(Goal & goal)
     return false;
   }
 
-  goal.say = say.value();
+  goal.say = behavior_controller::nextVariant(say.value());
 
   auto mode = getInput<std::string>("body_language_mode");
   goal.body_language_mode = (mode && !mode.value().empty()) ? mode.value() : "contextual";
@@ -986,6 +1039,11 @@ BT::PortsList TTSNode::providedPorts()
     BT::InputPort<double>(
       "volume_scale", "{visitor_volume_scale}",
       "Volume relative to the configured one, 0 < scale <= 1 (GetVisitorProfile)"),
+    BT::InputPort<std::string>(
+      "age_group", "{visitor_age_group}",
+      "child | adult | older: text_to_speech's voice settings for that age (GetVisitorProfile)"),
+    BT::InputPort<std::string>(
+      "language", "", "\"\" English, \"rw\" Kinyarwanda (Kokoro skips it)"),
     BT::OutputPort<std::string>("status", "Feedback: queuing | speaking"),
     BT::OutputPort<std::string>("message", "Result message from TTS server"),
   };
@@ -1005,13 +1063,17 @@ bool TTSNode::setGoal(Goal & goal)
   // Without a GetVisitorProfile (or its blackboard entries): no title, the
   // configured volume.
   goal.text = behavior_controller::fillTitle(
-    text.value(), getInput<std::string>("title").value_or(""));
+    behavior_controller::nextVariant(text.value()),
+    getInput<std::string>("title").value_or(""));
   goal.volume_scale = static_cast<float>(getInput<double>("volume_scale").value_or(1.0));
+  goal.age_group = getInput<std::string>("age_group").value_or("");
+  goal.language = getInput<std::string>("language").value_or("");
 
   if (ConfigManager::instance().isVerbose()) {
     RCLCPP_INFO(
       rclcpp::get_logger("behavior_controller"),
-      "[TTSNode] Goal → text=\"%s\" volume_scale=%.2f", goal.text.c_str(), goal.volume_scale);
+      "[TTSNode] Goal → text=\"%s\" volume_scale=%.2f age_group=\"%s\" language=\"%s\"",
+      goal.text.c_str(), goal.volume_scale, goal.age_group.c_str(), goal.language.c_str());
   }
   return true;
 }
@@ -1744,6 +1806,13 @@ BT::NodeStatus GetVisitorProfile::finish()
   std::unordered_map<std::string, std::string> phrases;
   try {
     phrases = KnowledgeManager::instance().getUtilityPhrases();
+    // The culture knowledge base's phrases (phrase_preamble_english, ...)
+    // take age variants too.
+    for (const auto & [key, value] : KnowledgeManager::instance().getCultureValues()) {
+      if (key.rfind("phrase_", 0) == 0) {
+        phrases.emplace(key, value);
+      }
+    }
   } catch (const std::exception &) {
     // No knowledge base (unit tests): no titles, no variants.
   }
@@ -2024,6 +2093,9 @@ BT::PortsList SelectExhibit::providedPorts()
     BT::InputPort<std::vector<std::string>>(
       "exhibit_list", "{exhibit_queue}",
       "Queue of remaining location IDs"),
+    BT::InputPort<std::string>(
+      "age_group", "{visitor_age_group}",
+      "child | older: the stop's messages for that age, when it has them (GetVisitorProfile)"),
     BT::OutputPort<std::string>("exhibit_speech", "Gesture message (gesture_message_english)"),
     BT::OutputPort<std::string>(
       "exhibit_closing_speech",
@@ -2041,6 +2113,19 @@ BT::PortsList SelectExhibit::providedPorts()
       "exhibit_name", "The stop's robot_location_description, for the tablet"),
     BT::OutputPort<std::string>(
       "exhibit_image", "The stop's image for the tablet (empty when it has none)"),
+    BT::OutputPort<std::string>(
+      "exhibit_second_speech",
+      "Said after the closing message, about the stop's second project "
+      "(second_message_english; empty when absent)"),
+    BT::OutputPort<std::string>(
+      "exhibit_second_image",
+      "The tablet's picture while the second part is said (second_image; empty when absent)"),
+    BT::OutputPort<std::string>(
+      "exhibit_bridge_speech",
+      "Said while driving to the stop (bridge_message_english; empty when absent)"),
+    BT::OutputPort<bool>(
+      "exhibit_point",
+      "Turn to the exhibit and point at it (point_at_exhibit; true when absent)"),
   };
 }
 
@@ -2057,10 +2142,22 @@ BT::NodeStatus SelectExhibit::tick()
   const std::string locationId = queue->front();
   LocationInfo info = KnowledgeManager::instance().getLocationInfo(locationId);
 
-  setOutput("exhibit_speech", info.gestureMessage);
-  setOutput("exhibit_closing_speech", info.closingMessage);
+  // A child or an older visitor hears the stop's messages for their age,
+  // where it has them.
+  const std::string age = getInput<std::string>("age_group").value_or("");
+  auto forAge = [&age](const std::map<std::string, std::string> & byAge,
+      const std::string & message) {
+      auto it = byAge.find(age);
+      return it != byAge.end() ? it->second : message;
+    };
+  setOutput("exhibit_speech", forAge(info.gestureMessageByAge, info.gestureMessage));
+  setOutput("exhibit_closing_speech", forAge(info.closingMessageByAge, info.closingMessage));
   setOutput("exhibit_name", info.description);
   setOutput("exhibit_image", info.image);
+  setOutput("exhibit_second_speech", forAge(info.secondMessageByAge, info.secondMessage));
+  setOutput("exhibit_second_image", info.secondImage);
+  setOutput("exhibit_bridge_speech", forAge(info.bridgeMessageByAge, info.bridgeMessage));
+  setOutput("exhibit_point", info.pointAtExhibit);
   setOutput("exhibit_goal_x", info.robotPose.x);
   setOutput("exhibit_goal_y", info.robotPose.y);
   // The knowledge base gives the heading in degrees; Navigate takes radians.
@@ -2365,6 +2462,54 @@ VisitorProfile visitorProfile(
     }
   }
   return profile;
+}
+
+std::vector<std::string> phraseVariants(const std::string & text)
+{
+  std::vector<std::string> out;
+  const std::string separator = kVariantSeparator;
+  size_t start = 0;
+  while (true) {
+    const size_t at = text.find(separator, start);
+    const std::string part = TextUtils::trim(
+      text.substr(start, at == std::string::npos ? std::string::npos : at - start));
+    if (!part.empty()) {
+      out.push_back(part);
+    }
+    if (at == std::string::npos) {
+      break;
+    }
+    start = at + separator.size();
+  }
+  if (out.empty()) {
+    out.push_back(text);
+  }
+  return out;
+}
+
+namespace
+{
+std::mutex variantMutex;
+std::map<std::string, size_t> variantNext;   // phrase -> its next wording
+}  // namespace
+
+std::string nextVariant(const std::string & text)
+{
+  if (text.find(kVariantSeparator) == std::string::npos) {
+    return text;
+  }
+  const std::vector<std::string> variants = phraseVariants(text);
+  std::lock_guard<std::mutex> lock(variantMutex);
+  size_t & next = variantNext[text];
+  const std::string out = variants[next % variants.size()];
+  ++next;
+  return out;
+}
+
+void resetVariants()
+{
+  std::lock_guard<std::mutex> lock(variantMutex);
+  variantNext.clear();
 }
 
 std::string fillTitle(const std::string & text, const std::string & title)
@@ -2788,8 +2933,9 @@ BT::NodeStatus TabletDisplay::tick()
     };
   std_msgs::msg::String msg;
   msg.data = behavior_controller::tabletMessage(
-    in("view"), behavior_controller::fillTitle(in("title"), visitorTitle),
-    behavior_controller::fillTitle(in("text"), visitorTitle),
+    in("view"),
+    behavior_controller::fillTitle(behavior_controller::nextVariant(in("title")), visitorTitle),
+    behavior_controller::fillTitle(behavior_controller::nextVariant(in("text")), visitorTitle),
     in("image"), in("buttons"));
   pub_->publish(msg);
   if (ConfigManager::instance().isVerbose()) {
@@ -3062,6 +3208,7 @@ void registerNodes(BT::BehaviorTreeFactory & factory, const BT::RosNodeParams & 
   factory.registerNodeType<StopAnimateBehavior>("StopAnimateBehavior", params);
   factory.registerNodeType<SetOvertAttention>("SetOvertAttention", params);
   factory.registerNodeType<SetBodyTurn>("SetBodyTurn", params);
+  factory.registerNodeType<SeekVisitorsNode>("SeekVisitors", params);
   factory.registerNodeType<SetSpeechListening>("SetSpeechListening", params);
   factory.registerNodeType<GestureNode>("Gesture", params);
   factory.registerNodeType<Navigate>("Navigate", params);
@@ -3166,6 +3313,14 @@ BT::Blackboard::Ptr createRootBlackboard()
   blackboard->set<double>("standby_x", standby.x);
   blackboard->set<double>("standby_y", standby.y);
   blackboard->set<double>("standby_theta", standby.theta * M_PI / 180.0);
+  // Where Pepper comes to greet ({greeting_x/y/theta}); {greeting_pose} false,
+  // and the standby pose's values, when the knowledge base has none.
+  const auto greeting = KnowledgeManager::instance().getGreetingPose();
+  const auto front = greeting.value_or(standby);
+  blackboard->set<bool>("greeting_pose", greeting.has_value());
+  blackboard->set<double>("greeting_x", front.x);
+  blackboard->set<double>("greeting_y", front.y);
+  blackboard->set<double>("greeting_theta", front.theta * M_PI / 180.0);
   // The tours skip their idle animation when the knowledge base turns it off.
   blackboard->set<bool>("idle_animation", KnowledgeManager::instance().isIdleAnimationEnabled());
   // The tours' tablet views and Yes/No buttons (tablet).
@@ -3186,8 +3341,9 @@ BT::Blackboard::Ptr createRootBlackboard()
   blackboard->set<bool>("norm_gratitude_bow", norms.gratitudeBow);
   blackboard->set<bool>("norm_respect_bow", norms.respectBow);
   blackboard->set<bool>("norm_nod", norms.nod);
-  blackboard->set<bool>("norm_kinyarwanda_phrases", norms.kinyarwandaPhrases);
   blackboard->set<bool>("norm_visitor_greets_first", norms.visitorGreetsFirst);
+  // language "rw": the greeting and the thanks in Kinyarwanda.
+  blackboard->set<bool>("kinyarwanda", ConfigManager::instance().getLanguage() == "rw");
   blackboard->set<bool>("norm_right_hand_pointing", norms.rightHandPointing);
   blackboard->set<bool>("norm_social_phrases", norms.socialPhrases);
   blackboard->set<bool>("norm_formal_title", norms.formalTitle);
@@ -3197,6 +3353,11 @@ BT::Blackboard::Ptr createRootBlackboard()
   // Distances, waits and limits of the tours (TourFlow).
   const TourFlow & flow = ConfigManager::instance().getTourFlow();
   blackboard->set<double>("greet_distance", flow.greetDistance);
+  // From the standby pose: farther with a greeting_pose (Pepper comes to the
+  // visitor), else where it greets
+  blackboard->set<double>(
+    "notice_distance", KnowledgeManager::instance().getGreetingPose().has_value() ?
+    flow.noticeDistance : flow.greetDistance);
   blackboard->set<double>("follow_distance", flow.followDistance);
   blackboard->set<double>("visitor_wait", flow.visitorWait);
   blackboard->set<double>("tour_time_limit", flow.tourTimeLimit);

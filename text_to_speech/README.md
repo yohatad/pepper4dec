@@ -86,6 +86,9 @@ settings, gesture topics and actions, the end-of-speech timing) with comments.
 | `playback_method` | `stream` or `file` (pepper backends only) | `stream` |
 | `voice` | Kokoro-82M voice (`af_bella`, `af_heart`, …) | `af_bella` |
 | `elevenlabs_voice_id` | ElevenLabs voice; the API key comes from `ELEVENLABS_API_KEY` | `hpp4J3VqNfWAUOO0d1Us` (Bella, American) |
+| `kokoro_speed_child`, `kokoro_speed_older` | Kokoro's speaking rate for a goal's `age_group` `child` or `older` (`kokoro_speed` otherwise) | `0.95`, `0.85` |
+| `elevenlabs_{stability,style,speed}_child` | ElevenLabs settings for `age_group` `child`: a little livelier | `0.6`, `0.35`, `1.0` |
+| `elevenlabs_{stability,style,speed}_older` | ElevenLabs settings for `age_group` `older`: calmer, slower | `0.9`, `0.1`, `0.85` |
 | `stream_volume` | PCM amplitude multiplier in `stream` mode | `2.0` |
 | `loudness` | Pepper's loudness in percent of the configured volume: the `\vol=` tag for Pepper's own voice, a gain on streamed and local audio. `-1`: the culture knowledge base's `expression_loudness` (CSSR4Africa D1.2; 100 without it). `ros2 param set /text_to_speech loudness 60` changes it while running | `-1` (40) |
 | `loudness_ramp_s` | Seconds a loudness change takes; streamed audio ramps within the sentence, Pepper's own voice changes at the next sentence | `0.5` |
@@ -239,6 +242,9 @@ ros2 action send_goal /text_to_speech dec_interfaces/action/TTS "{text: 'Hello, 
 | Field | Type | Description |
 |-------|------|-------------|
 | `text` | string | Text to speak |
+| `volume_scale` | float32 | Volume relative to the configured one (0 = unset = 1; at most 1) |
+| `age_group` | string | `child` or `older`: that age's voice settings (above); `""` or `adult`: the configured ones |
+| `language` | string | `""` English, `rw` Kinyarwanda. Kokoro has no Kinyarwanda: `kokoro_local`/`kokoro_pepper` skip the goal (it succeeds, nothing is said) |
 
 ### Result
 

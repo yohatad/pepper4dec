@@ -214,7 +214,20 @@ TEST_F(BtRosTest, WithoutEstimatesPepperSpeaksNeutrally) {
   ASSERT_EQ(tts->goals().size(), 1u);
   EXPECT_EQ(tts->goals()[0].text, "Hello!");
   EXPECT_FLOAT_EQ(tts->goals()[0].volume_scale, 1.0f);
+  EXPECT_EQ(tts->goals()[0].age_group, "");
+  EXPECT_EQ(tts->goals()[0].language, "");
   EXPECT_EQ(tree.rootBlackboard()->get<std::string>("visitor_age_group"), "");
+}
+
+// A Kinyarwanda line is marked as such, for text_to_speech (Kokoro skips it).
+TEST_F(BtRosTest, KinyarwandaLineCarriesItsLanguage) {
+  auto tts = serveAction<TTS>(
+    "/text_to_speech", [](const TTS::Goal &) {return withMessage<TTS>(true, "spoken");});
+  auto tree = treeFromText(R"(<TTS text="Muraho!" language="rw"/>)");
+  ASSERT_EQ(tickUntilDone(tree), NodeStatus::SUCCESS);
+  ASSERT_EQ(tts->goals().size(), 1u);
+  EXPECT_EQ(tts->goals()[0].text, "Muraho!");
+  EXPECT_EQ(tts->goals()[0].language, "rw");
 }
 
 // The visitor is the face holding Pepper's gaze; an older woman, estimated
@@ -248,6 +261,7 @@ TEST_F(BtRosTest, EstimatedVisitorGetsTitleAndVolume) {
   ASSERT_EQ(tts->goals().size(), 1u);
   EXPECT_EQ(tts->goals()[0].text, "Hello madam!");
   EXPECT_FLOAT_EQ(tts->goals()[0].volume_scale, 0.8f);
+  EXPECT_EQ(tts->goals()[0].age_group, "older");   // the voice for an older visitor
   EXPECT_EQ(tree.rootBlackboard()->get<std::string>("visitor_age_group"), "older");
 }
 
@@ -270,6 +284,7 @@ TEST_F(BtRosTest, TitlesOffKeepsTheAddressNeutral) {
   ASSERT_EQ(tts->goals().size(), 1u);
   EXPECT_EQ(tts->goals()[0].text, "Goodbye");
   EXPECT_FLOAT_EQ(tts->goals()[0].volume_scale, 1.0f);
+  EXPECT_EQ(tts->goals()[0].age_group, "adult");
   EXPECT_EQ(tree.rootBlackboard()->get<std::string>("visitor_age_group"), "adult");
 }
 
@@ -1176,11 +1191,15 @@ TEST_F(BtRosTest, TourLoopNodesWalkTheExhibitQueueInOrder) {
          <IsListWithExhibit/>
          <SelectExhibit exhibit_speech="{first_speech}"
            exhibit_closing_speech="{first_closing}" exhibit_goal_x="{first_x}"
+           exhibit_second_speech="{first_second}" exhibit_second_image="{first_second_image}"
+           exhibit_bridge_speech="{first_bridge}" exhibit_point="{first_point}"
            exhibit_goal_y="{first_y}" exhibit_location_x="{first_target_x}"
            exhibit_location_y="{first_target_y}" exhibit_location_z="{first_target_z}"/>
          <PopExhibitFromList remaining_count="{after_first}"/>
          <IsListWithExhibit/>
          <SelectExhibit exhibit_closing_speech="{second_closing}"
+           exhibit_second_speech="{second_second}" exhibit_second_image="{second_second_image}"
+           exhibit_bridge_speech="{second_bridge}" exhibit_point="{second_point}"
            exhibit_goal_x="{second_x}" exhibit_goal_y="{second_y}"
            exhibit_location_x="{second_target_x}"/>
          <PopExhibitFromList remaining_count="{after_second}"/>
@@ -1192,6 +1211,14 @@ TEST_F(BtRosTest, TourLoopNodesWalkTheExhibitQueueInOrder) {
   EXPECT_EQ(bb->get<std::string>("first_speech"), "This is the test start.");
   EXPECT_EQ(bb->get<std::string>("first_closing"), "That was the test start.");
   EXPECT_EQ(bb->get<std::string>("second_closing"), "");
+  EXPECT_EQ(bb->get<std::string>("first_second"), "And here is a second project.");
+  EXPECT_EQ(bb->get<std::string>("first_second_image"), "images/second.png");
+  EXPECT_EQ(bb->get<std::string>("second_second"), "");
+  EXPECT_EQ(bb->get<std::string>("second_second_image"), "");
+  EXPECT_EQ(bb->get<std::string>("first_bridge"), "Let us go to the start.");
+  EXPECT_EQ(bb->get<std::string>("second_bridge"), "");
+  EXPECT_TRUE(bb->get<bool>("first_point"));
+  EXPECT_FALSE(bb->get<bool>("second_point"));
   EXPECT_DOUBLE_EQ(bb->get<double>("first_x"), 4.0);
   EXPECT_DOUBLE_EQ(bb->get<double>("first_y"), 0.5);
   EXPECT_DOUBLE_EQ(bb->get<double>("first_target_x"), 1.0);
@@ -1203,6 +1230,33 @@ TEST_F(BtRosTest, TourLoopNodesWalkTheExhibitQueueInOrder) {
   EXPECT_DOUBLE_EQ(bb->get<double>("second_target_x"), 6.0);
   EXPECT_EQ(bb->get<int>("after_second"), 0);
   EXPECT_TRUE(bb->get<std::vector<std::string>>("exhibit_queue").empty());
+}
+
+// A child hears the stop's messages for children; an older visitor, for
+// whom the stop has none, the usual ones.
+TEST_F(BtRosTest, SelectExhibitGivesTheMessagesForTheAgeGroup) {
+  ASSERT_NO_FATAL_FAILURE(loadFixtureKnowledgeBase());
+  auto tree = treeFromText(
+    R"(<Sequence>
+         <RetrieveListOfExhibits exhibit_list="{exhibit_queue}"/>
+         <SelectExhibit age_group="child" exhibit_speech="{child_speech}"
+           exhibit_closing_speech="{child_closing}" exhibit_second_speech="{child_second}"
+           exhibit_bridge_speech="{child_bridge}"/>
+         <SelectExhibit age_group="older" exhibit_speech="{older_speech}"
+           exhibit_closing_speech="{older_closing}" exhibit_second_speech="{older_second}"
+           exhibit_bridge_speech="{older_bridge}"/>
+       </Sequence>)");
+
+  ASSERT_EQ(tickUntilDone(tree), NodeStatus::SUCCESS);
+  auto bb = tree.rootBlackboard();
+  EXPECT_EQ(bb->get<std::string>("child_speech"), "This is where we start!");
+  EXPECT_EQ(bb->get<std::string>("child_closing"), "That was the start!");
+  EXPECT_EQ(bb->get<std::string>("older_speech"), "This is the test start.");
+  EXPECT_EQ(bb->get<std::string>("older_closing"), "That was the test start.");
+  EXPECT_EQ(bb->get<std::string>("child_second"), "And here is another one!");
+  EXPECT_EQ(bb->get<std::string>("older_second"), "And here is a second project.");
+  EXPECT_EQ(bb->get<std::string>("child_bridge"), "Off we go!");
+  EXPECT_EQ(bb->get<std::string>("older_bridge"), "Let us go to the start.");
 }
 
 // The knowledge base gives robot_location_pose.theta in degrees (the

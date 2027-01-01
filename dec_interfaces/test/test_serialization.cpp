@@ -275,6 +275,8 @@ TEST(Serialization, TTS)
   A::Goal goal;
   goal.text = kText;
   goal.volume_scale = 0.8f;
+  goal.age_group = "older";
+  goal.language = "rw";
   EXPECT_EQ(roundTrip(goal), goal);
 
   A::Result result;

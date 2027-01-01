@@ -1,0 +1,19 @@
+# Look for visitors around the direction Pepper faces, and turn its body to
+# face the first one found (overt_attention). The head sweeps window_deg to
+# each side in steps, pausing for face detection; a face within attention
+# distance ends the sweep, and the body turns until it faces that person.
+
+# How far to each side the head looks (deg); 0 = overt_attention's seek_window_deg
+float32 window_deg
+# Give up after this long (s); 0 = overt_attention's seek_timeout_s
+float32 timeout_s
+---
+# A visitor was found (and Pepper turned to them)
+bool found
+# How far the body turned (deg, left positive)
+float32 turned_deg
+string message
+---
+# Where the head looks now (deg, left positive), and whether a face is seen
+float32 head_yaw_deg
+bool face_seen

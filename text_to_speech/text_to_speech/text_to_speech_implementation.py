@@ -62,6 +62,24 @@ def volume_scale(requested: float) -> float:
     return min(float(requested), 1.0)
 
 
+AGE_GROUPS = ("child", "older")
+
+
+def age_setting(age_group: str, adult: float, by_age: dict) -> float:
+    """
+    Return the voice setting for a TTS goal's age_group.
+
+    *by_age* maps "child" and "older" to their values; any other age group
+    ("", "adult", or unknown) gets *adult*, the configured setting.
+    """
+    return float(by_age.get(age_group, adult)) if age_group in AGE_GROUPS else float(adult)
+
+
+def skips_language(engine: str, language: str) -> bool:
+    """True if *engine* cannot say text in *language*: Kokoro has no Kinyarwanda."""
+    return engine.startswith("kokoro") and (language or "").strip().lower() == "rw"
+
+
 def loudness_percent(value) -> float:
     """A loudness as a percentage of the configured volume, within 0-100."""
     return max(0.0, min(100.0, float(value)))
@@ -141,6 +159,38 @@ def volume_now(volume: Volume) -> float:
     return float(volume()) if callable(volume) else float(volume)
 
 
+def gain_from_db(db: float) -> float:
+    """A level change in dB as an amplitude factor (-6 dB: about half)."""
+    return 10.0 ** (float(db) / 20.0)
+
+
+# Where the soft limiter starts: -1 dBFS. Below it, samples pass unchanged.
+LIMIT_KNEE = 0.89
+
+
+def soft_limit(audio: np.ndarray, knee: float = LIMIT_KNEE) -> np.ndarray:
+    """
+    Keep *audio* (1.0 = full scale) within full scale without hard clipping.
+
+    Samples up to *knee* pass unchanged; louder ones are bent smoothly towards
+    full scale (tanh), so a loud syllable after a gain is rounded off instead
+    of cut flat, which is heard as distortion.
+    """
+    audio = np.asarray(audio, dtype=np.float32)
+    over = np.abs(audio) > knee
+    if not over.any():
+        return audio
+    out = audio.copy()
+    room = 1.0 - knee
+    out[over] = np.sign(audio[over]) * (knee + room * np.tanh((np.abs(audio[over]) - knee) / room))
+    return out
+
+
+def to_int16(audio: np.ndarray) -> np.ndarray:
+    """Float audio (1.0 = full scale), soft-limited, as int16 samples."""
+    return (soft_limit(audio) * 32767).astype(np.int16)
+
+
 def subtitle_message(sentence: str) -> str:
     """
     The tablet page's message (tablet_display) showing *sentence* as the
@@ -217,9 +267,11 @@ def getkokoro_pipeline():
     return kokoro_pipeline
 
 
-def synthesize_kokoro(text: str, voice: str, sample_rate: int) -> np.ndarray:
+def synthesize_kokoro(
+    text: str, voice: str, sample_rate: int, speed: float = 1.0
+) -> np.ndarray:
     """
-    Synthesise *text* with Kokoro-82M.
+    Synthesise *text* with Kokoro-82M at *speed* (1.0 normal, below 1 slower).
 
     Returns a float32 numpy array at *sample_rate* Hz.
     The model is loaded once and cached for the process lifetime.
@@ -227,7 +279,7 @@ def synthesize_kokoro(text: str, voice: str, sample_rate: int) -> np.ndarray:
     pipeline = getkokoro_pipeline()
 
     chunks = []
-    for _, _, audio_chunk in pipeline(text, voice=voice, speed=1.0):
+    for _, _, audio_chunk in pipeline(text, voice=voice, speed=speed):
         if audio_chunk is not None:
             chunks.append(np.asarray(audio_chunk, dtype=np.float32))
 
@@ -325,15 +377,14 @@ def prepare_stream_audio(
         _g = math.gcd(src_rate, ROBOT_RATE)
         audio = resample_poly(audio, ROBOT_RATE // _g, src_rate // _g).astype(np.float32)
 
-    stereo = np.column_stack([audio, audio]).flatten() * 32767
+    stereo = np.column_stack([audio, audio]).flatten()
 
     max_chunk = ROBOT_CHUNK_FRAMES * 2          # stereo int16 samples per send
     bytes_per_second = ROBOT_RATE * 2 * 2       # 48 kHz × 2 ch × 2 B
 
     offset = 0
     while offset < len(stereo):
-        chunk = (stereo[offset: offset + max_chunk] * volume_now(stream_volume)
-                 ).clip(-32768, 32767).astype(np.int16)
+        chunk = to_int16(stereo[offset: offset + max_chunk] * volume_now(stream_volume))
         wait_time = max(0.01, chunk.nbytes / bytes_per_second - 0.01)
         yield list(chunk.tobytes()), wait_time
         offset += max_chunk
@@ -362,10 +413,8 @@ def iter_robot_chunks(
     def _flush(src_buf: np.ndarray) -> Tuple[List[int], float]:
         """Resample one buffered chunk to the robot rate and return it."""
         resampled = resample_poly(src_buf, up, down).astype(np.float32)
-        stereo = (
-            np.column_stack([resampled, resampled]).flatten() * 32767
-            * volume_now(stream_volume)
-        ).clip(-32768, 32767).astype(np.int16)
+        stereo = to_int16(
+            np.column_stack([resampled, resampled]).flatten() * volume_now(stream_volume))
         duration = len(stereo) // 2 / ROBOT_RATE
         return list(stereo.tobytes()), max(0.01, duration - 0.01)
 

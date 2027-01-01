@@ -58,6 +58,7 @@ using ConversationManager = dec_interfaces::action::ConversationManager;
 using Gesture = dec_interfaces::action::Gesture;
 using NavigateToPose = nav2_msgs::action::NavigateToPose;
 using Spin = nav2_msgs::action::Spin;
+using SeekVisitors = dec_interfaces::action::SeekVisitors;
 using SpeechRecognition = dec_interfaces::action::SpeechRecognition;
 using SpeechWithFeedback = naoqi_bridge_msgs::action::SpeechWithFeedback;
 using TTS = dec_interfaces::action::TTS;
@@ -87,16 +88,17 @@ std::string tourLogDirectory()
   return ::testing::TempDir() + "behavior_controller_tours";
 }
 
-/// Points ConfigManager at the shipped culture KB and @p environment_kb, then
-/// loads both from the source tree's data/ directory.
-void loadKnowledgeBase(const std::string & environment_kb)
+/// Points ConfigManager at the shipped culture KB and @p environment_kb, plus
+/// any @p extra configuration lines, then loads both KBs from the source
+/// tree's data/ directory.
+void loadKnowledgeBase(const std::string & environment_kb, const std::string & extra = "")
 {
   const std::string config = ::testing::TempDir() + "behavior_controller_scenario_config.yaml";
   // The tour record goes to the test's temporary directory, not ~/.ros/tours.
   std::ofstream(config) <<
     "culture_knowledge_base: \"cultureKnowledgeBase.yaml\"\n"
     "environment_knowledge_base: \"" << environment_kb << "\"\n"
-    "tour_log_directory: \"" << tourLogDirectory() << "\"\n";
+    "tour_log_directory: \"" << tourLogDirectory() << "\"\n" << extra;
   ASSERT_TRUE(ConfigManager::instance().loadFromFile(config));
   ASSERT_TRUE(KnowledgeManager::instance().loadFromPackage(kPackageDir));
   std::filesystem::remove(tourLogDirectory() + "/tours.csv");
@@ -163,8 +165,9 @@ std::string describeSpin(double radians)
 }
 
 /// The turn the tours make to point at @p info's exhibit from its stop: until
-/// it is on the right, 10 to 70 degrees, for the right hand (0: none, or
-/// nothing to point at).
+/// it is within 70 degrees of the side, the right side with
+/// norm_right_hand_pointing, else the nearer one (0: none, or nothing to point
+/// at).
 double turnToPoint(const LocationInfo & info)
 {
   const auto & target = info.gestureTarget;
@@ -174,7 +177,7 @@ double turnToPoint(const LocationInfo & info)
   }
   return turnNeeded(
     pose.theta * M_PI / 180.0, std::atan2(target.y - pose.y, target.x - pose.x),
-    70.0 * M_PI / 180.0, true);
+    70.0 * M_PI / 180.0, ConfigManager::instance().getCulturalNorms().rightHandPointing);
 }
 
 /// The iconic gestures gesture_execution can play: the keys of its
@@ -221,6 +224,31 @@ std::string standby()
   return describeNavigation(pose.x, pose.y, pose.theta);
 }
 
+/// Where a tour starts: the greeting_pose, where Pepper comes to the front
+/// for a visitor, or the standby pose when the knowledge base has none.
+std::string tourStart()
+{
+  const auto greeting = KnowledgeManager::instance().getGreetingPose();
+  return greeting ? describeNavigation(greeting->x, greeting->y, greeting->theta) : standby();
+}
+
+/// The lab tour's knowledge base with Pepper waiting and greeting at its
+/// greeting place, the first stop (no separate dock): the flow most scenarios
+/// here are about. The dock and greeting place have their own test
+/// (GreetsAtTheFrontAndReturnsToTheDockSilently), and the shipped tours run
+/// the lab's knowledge base as it is.
+std::string labGreetingAtStandby()
+{
+  YAML::Node kb = YAML::LoadFile(dataPath("labEnvironmentKnowledgeBase.yaml"));
+  if (kb["greeting_pose"]) {
+    kb["standby_pose"] = YAML::Clone(kb["greeting_pose"]);
+    kb.remove("greeting_pose");
+  }
+  const std::string file = ::testing::TempDir() + "behavior_controller_lab_standby_kb.yaml";
+  std::ofstream(file) << kb;
+  return std::filesystem::relative(file, dataPath("")).string();
+}
+
 /// The phrases the tours read but nothing in them writes: the node provides
 /// them from the culture knowledge base (createRootBlackboard()).
 const char * const kTourPhraseKeys[] = {
@@ -229,17 +257,36 @@ const char * const kTourPhraseKeys[] = {
   "brief_goodbye_speech", "wait_for_visitor_speech", "wait_given_up_speech",
   "still_there_speech", "drive_speech", "recovery_speech", "blocked_speech", "arrival_speech",
   "after_exhibit_speech", "anything_else_speech", "ask_question_speech", "no_answer_speech",
-  "skip_speech", "tour_stopped_speech", "time_up_speech", "kinyarwanda_greeting_speech",
-  "kinyarwanda_thanks_speech", "you_are_welcome_speech"};
+  "skip_speech", "tour_stopped_speech", "time_up_speech", "greeting_speech", "thanks_speech",
+  "kinyarwanda_greeting_speech", "kinyarwanda_thanks_speech", "you_are_welcome_speech"};
 
 /// "say <phrase>" for the culture knowledge base phrase @p id, as said to one
-/// visitor without an age/gender estimate: the formal title (title_neutral,
-/// norm_formal_title), no age variant.
+/// visitor without an age/gender estimate: no title (norm_formal_title is off
+/// by default), no age variant.
 std::string say(const std::string & id)
 {
-  auto & knowledge = KnowledgeManager::instance();
   return "say " + behavior_controller::fillTitle(
-    knowledge.getUtilityPhrase(id), knowledge.getUtilityPhrase("title_neutral"));
+    behavior_controller::phraseVariants(KnowledgeManager::instance().getUtilityPhrase(id))[0],
+    "");
+}
+
+/// What Pepper said, as the tests compare it: a phrase's other wordings
+/// (nextVariant says them in turn) as its first, so say(id) matches any.
+std::string canonical(const std::string & text)
+{
+  for (const auto & entry : KnowledgeManager::instance().getUtilityPhrases()) {
+    const std::string & phrase = entry.second;
+    if (phrase.find(behavior_controller::kVariantSeparator) == std::string::npos) {
+      continue;
+    }
+    const auto variants = behavior_controller::phraseVariants(phrase);
+    for (const auto & wording : variants) {
+      if (text == behavior_controller::fillTitle(wording, "")) {
+        return behavior_controller::fillTitle(variants[0], "");
+      }
+    }
+  }
+  return text;
 }
 
 /// "say" the tour question: the environment knowledge base's query_tour_speech.
@@ -248,19 +295,19 @@ std::string tourQuestion()
   return say("query_tour_speech");
 }
 
-/// What Pepper says from the greeting on: "Muraho" (norm_kinyarwanda_phrases),
-/// its welcome, then @p rest.
+/// What Pepper says from the greeting on: "Hello" (language "en", the
+/// default), its welcome, then @p rest.
 Events greeted(const Events & rest)
 {
-  Events said{say("kinyarwanda_greeting_speech"), say("welcome_speech")};
+  Events said{say("greeting_speech"), say("welcome_speech")};
   said.insert(said.end(), rest.begin(), rest.end());
   return said;
 }
 
-/// Said with the farewell bow: "Murakoze" (norm_kinyarwanda_phrases).
+/// Said with the farewell bow: "Thank you" (language "en", the default).
 std::string farewell()
 {
-  return say("kinyarwanda_thanks_speech");
+  return say("thanks_speech");
 }
 
 /// The node's root blackboard with the pause between visitors set to
@@ -342,6 +389,15 @@ protected:
         log(request.data ? "attention on" : "attention off");
         response.success = true;
       });
+    // overt_attention finds the visitors wherever Pepper looks for them.
+    serveAction<SeekVisitors>(
+      "/overt_attention/seek_visitors", [this](const SeekVisitors::Goal &) {
+        log("seek visitors");
+        Reply<SeekVisitors> reply;
+        reply.result.found = true;
+        reply.result.message = "visitor found, facing them";
+        return reply;
+      });
     serveService<SetBool>(
       "/overt_attention/set_base_turn_enabled",
       [this](const SetBool::Request & request, SetBool::Response & response) {
@@ -412,14 +468,14 @@ protected:
     serveAction<SpeechWithFeedback>(
       "/naoqi_driver/speech_with_feedback",
       [this](const SpeechWithFeedback::Goal & goal) {
-        log("say " + goal.say);
+        log("say " + canonical(goal.say));
         Reply<SpeechWithFeedback> reply;
         reply.result.success = true;
         return reply;
       });
     serveAction<TTS>(
       "/text_to_speech", [this](const TTS::Goal & goal) {
-        log("say " + goal.text);
+        log("say " + canonical(goal.text));
         *pepper_spoke_ = true;
         Reply<TTS> reply;
         reply.result.success = true;
@@ -694,13 +750,16 @@ TEST_F(ScenarioTest, InitializeTreeBuildsTheConfiguredScenario) {
 // puts the culture knowledge base's utility_phrases on the blackboard.
 // Without them both tours fail at their first speech.
 TEST_F(ScenarioTest, InitializeTreeProvidesTheTourPhrases) {
-  ASSERT_NO_FATAL_FAILURE(loadKnowledgeBase("labEnvironmentKnowledgeBase.yaml"));
+  ASSERT_NO_FATAL_FAILURE(loadKnowledgeBase(labGreetingAtStandby()));
   startWorld("yes");
   auto tree = behavior_controller::initializeTree("lab_tour", client_);
 
   for (const char * key : kTourPhraseKeys) {
     std::string phrase;
-    EXPECT_TRUE(tree.rootBlackboard()->get(key, phrase) && !phrase.empty())
+    // arrival_speech may be empty: the tours then skip it (the lab's stops
+    // open with their own words).
+    const bool may_be_empty = std::string(key) == "arrival_speech";
+    EXPECT_TRUE(tree.rootBlackboard()->get(key, phrase) && (may_be_empty || !phrase.empty()))
       << "{" << key << "} is not set";
   }
   unsigned cooldown_msec = 0;
@@ -749,15 +808,18 @@ TEST_P(TourTest, VisitorWhoAcceptsIsShownEveryExhibitInOrder) {
   // description, if it has one, and its closing message; after an exhibit
   // (a stop with a target) ask for questions. Where the exhibit is out of the
   // arm's reach, turn to it and back. The last stop says goodbye, so the tour
-  // adds none of its own.
-  Events navigation{standby()};
+  // adds none of its own. A stop's own options: a bridge line on the way
+  // there, a second project after the closing message, and no turning and
+  // pointing where point_at_exhibit is false. With a greeting_pose the tour
+  // starts there (Pepper came to the front for the visitor), not at standby.
+  Events navigation{tourStart()};
   // A nod to the visitor's yes; a slight bow at a stop tagged
   // BowExtentRespect and at the farewell.
   Events gestures{"gesture welcome", "gesture nod"};
   Events speech = greeted({tourQuestion()});
   Events spins;
   auto & knowledge = KnowledgeManager::instance();
-  auto at = knowledge.getStandbyPose();
+  auto at = knowledge.getGreetingPose().value_or(knowledge.getStandbyPose());
   for (const auto & id : knowledge.getTourSpecification().locationIds) {
     const LocationInfo info = knowledge.getLocationInfo(id);
     navigation.push_back(
@@ -768,13 +830,18 @@ TEST_P(TourTest, VisitorWhoAcceptsIsShownEveryExhibitInOrder) {
     if (std::find(tags.begin(), tags.end(), "BowExtentRespect") != tags.end()) {
       gestures.push_back("gesture bow");
     }
-    if (exhibit) {
+    if (exhibit && info.pointAtExhibit) {
       gestures.push_back(describePoint(target.x, target.y, target.z));
     }
     const bool there = std::hypot(info.robotPose.x - at.x, info.robotPose.y - at.y) <= 0.5;
     if (!there) {
       speech.push_back(say("follow_me_speech"));
-      speech.push_back(say("arrival_speech"));
+      if (!info.bridgeMessage.empty()) {
+        speech.push_back("say " + info.bridgeMessage);
+      }
+      if (!KnowledgeManager::instance().getUtilityPhrase("arrival_speech").empty()) {
+        speech.push_back(say("arrival_speech"));
+      }
     }
     at = info.robotPose;
     if (!info.gestureMessage.empty()) {
@@ -783,16 +850,20 @@ TEST_P(TourTest, VisitorWhoAcceptsIsShownEveryExhibitInOrder) {
     if (!info.closingMessage.empty()) {
       speech.push_back("say " + info.closingMessage);
     }
+    if (!info.secondMessage.empty()) {
+      speech.push_back("say " + info.secondMessage);
+    }
     if (exhibit) {
       speech.push_back(say("after_exhibit_speech"));
     }
-    if (const double turn = turnToPoint(info); turn != 0.0) {
+    if (const double turn = info.pointAtExhibit ? turnToPoint(info) : 0.0; turn != 0.0) {
       spins.push_back(describeSpin(turn));
       spins.push_back(describeSpin(-turn));
     }
   }
   navigation.push_back(standby());
   gestures.push_back("gesture bow");
+  gestures.push_back("gesture wave");   // then a wave as Pepper parts
   speech.push_back(farewell());
 
   EXPECT_EQ(events("navigate"), navigation);
@@ -820,8 +891,11 @@ TEST_P(TourTest, VisitorWhoDeclinesGetsTheShortGoodbye) {
     << "Leaf nodes that failed:\n" << recorder.failedLeaves()
     << "What the robot did:\n" << eventLog();
 
-  EXPECT_EQ(events("navigate"), Events{standby()});
-  EXPECT_EQ(events("gesture"), (Events{"gesture welcome", "gesture bow"}));
+  // With a greeting_pose: to the front for the visitor, then back to the dock.
+  const Events drives = KnowledgeManager::instance().getGreetingPose() ?
+    Events{tourStart(), standby()} : Events{standby()};
+  EXPECT_EQ(events("navigate"), drives);
+  EXPECT_EQ(events("gesture"), (Events{"gesture welcome", "gesture bow", "gesture wave"}));
   EXPECT_EQ(
     events("say"),
     greeted(
@@ -863,10 +937,15 @@ TEST_P(AttentionTest, OffWhileMovingOnWhileSpeaking) {
   // An exhibit's description starts together with its pointing gesture, so
   // it may begin during the glance at the exhibit; attention must be back on
   // once Pepper faces the visitor again, for the closing message at the latest.
+  // A stop's bridge line is said on the way there, while Pepper drives.
   std::set<std::string> descriptions;
   auto & knowledge = KnowledgeManager::instance();
   for (const auto & id : knowledge.getTourSpecification().locationIds) {
-    descriptions.insert("say " + knowledge.getLocationInfo(id).gestureMessage);
+    const LocationInfo info = knowledge.getLocationInfo(id);
+    descriptions.insert("say " + info.gestureMessage);
+    if (!info.bridgeMessage.empty()) {
+      descriptions.insert("say " + info.bridgeMessage);
+    }
   }
 
   std::string attention = "unknown";
@@ -991,7 +1070,7 @@ TEST_P(TourTest, NoIdleAnimationWhilePepperTalks) {
 // is already in view): without the halt-crash fix on the pepper4dec branch of
 // yohatad/BehaviorTree.ROS2, that aborts the process.
 TEST_F(ScenarioTest, NextTourStartsAfreshAfterADecline) {
-  ASSERT_NO_FATAL_FAILURE(loadKnowledgeBase("labEnvironmentKnowledgeBase.yaml"));
+  ASSERT_NO_FATAL_FAILURE(loadKnowledgeBase(labGreetingAtStandby()));
   startWorld("no thank you");
   auto tree = treeFromFile(dataPath("lab_tour.xml"), tourBlackboard());
   {
@@ -1015,7 +1094,7 @@ TEST_F(ScenarioTest, NextTourStartsAfreshAfterADecline) {
 // Silence: speech recognition hears nothing and aborts. The microphone must not stay on; the
 // question is asked once more, and the visitor gets the declined goodbye.
 TEST_F(ScenarioTest, VisitorWhoStaysSilentLeavesTheMicOff) {
-  ASSERT_NO_FATAL_FAILURE(loadKnowledgeBase("labEnvironmentKnowledgeBase.yaml"));
+  ASSERT_NO_FATAL_FAILURE(loadKnowledgeBase(labGreetingAtStandby()));
   startWorld("yes", /*turns=*/ 0);  // never heard
   auto tree = treeFromFile(dataPath("lab_tour.xml"), tourBlackboard());
   StatusRecorder recorder(tree);
@@ -1038,7 +1117,7 @@ TEST_F(ScenarioTest, VisitorWhoStaysSilentLeavesTheMicOff) {
 // An answer that is neither yes nor no gets the question once more; a second
 // unclear answer declines.
 TEST_F(ScenarioTest, UnclearAnswerIsAskedOnceMoreThenDeclines) {
-  ASSERT_NO_FATAL_FAILURE(loadKnowledgeBase("labEnvironmentKnowledgeBase.yaml"));
+  ASSERT_NO_FATAL_FAILURE(loadKnowledgeBase(labGreetingAtStandby()));
   startWorld("hmm, perhaps");
   auto tree = treeFromFile(dataPath("lab_tour.xml"), tourBlackboard());
   StatusRecorder recorder(tree);
@@ -1057,7 +1136,7 @@ TEST_F(ScenarioTest, UnclearAnswerIsAskedOnceMoreThenDeclines) {
 }
 
 TEST_F(ScenarioTest, UnclearAnswerThenYesStartsTheTour) {
-  ASSERT_NO_FATAL_FAILURE(loadKnowledgeBase("labEnvironmentKnowledgeBase.yaml"));
+  ASSERT_NO_FATAL_FAILURE(loadKnowledgeBase(labGreetingAtStandby()));
   startWorld("hmm");
   auto tree = treeFromFile(dataPath("lab_tour.xml"), tourBlackboard());
   StatusRecorder recorder(tree);
@@ -1118,7 +1197,7 @@ TEST_F(ScenarioTest, FailedPointingStillDescribesTheExhibitWithoutApology) {
 // An exhibit behind Pepper: turn to it, point while describing it, turn back
 // to the visitors, and only then the closing message.
 TEST_F(ScenarioTest, ExhibitBehindPepperIsPointedAtAndClosedFacingTheVisitors) {
-  ASSERT_NO_FATAL_FAILURE(loadKnowledgeBase("labEnvironmentKnowledgeBase.yaml"));
+  ASSERT_NO_FATAL_FAILURE(loadKnowledgeBase(labGreetingAtStandby()));
   const LocationInfo stop = KnowledgeManager::instance().getLocationInfo("3");
   const double turn = turnToPoint(stop);
   // Pepper turns until the exhibit is 70 degrees to its side.
@@ -1148,7 +1227,7 @@ TEST_F(ScenarioTest, ExhibitBehindPepperIsPointedAtAndClosedFacingTheVisitors) {
 // Nav2 stops a turn when something is in the way. The stop still succeeds, and
 // the turn back undoes only what was turned.
 TEST_F(ScenarioTest, FailedTurnsDoNotFailTheStop) {
-  ASSERT_NO_FATAL_FAILURE(loadKnowledgeBase("labEnvironmentKnowledgeBase.yaml"));
+  ASSERT_NO_FATAL_FAILURE(loadKnowledgeBase(labGreetingAtStandby()));
   auto & knowledge = KnowledgeManager::instance();
   const double turn = turnToPoint(knowledge.getLocationInfo("3"));
   startWorld("yes please");
@@ -1165,7 +1244,7 @@ TEST_F(ScenarioTest, FailedTurnsDoNotFailTheStop) {
 }
 
 TEST_F(ScenarioTest, UnreachableExhibitIsSkippedWithAnApology) {
-  ASSERT_NO_FATAL_FAILURE(loadKnowledgeBase("labEnvironmentKnowledgeBase.yaml"));
+  ASSERT_NO_FATAL_FAILURE(loadKnowledgeBase(labGreetingAtStandby()));
   auto & knowledge = KnowledgeManager::instance();
   const auto & stops = knowledge.getTourSpecification().locationIds;
   ASSERT_GE(stops.size(), 3u);
@@ -1200,7 +1279,7 @@ TEST_F(ScenarioTest, UnreachableExhibitIsSkippedWithAnApology) {
 // When the tour cannot start (the start position is unreachable) Pepper
 // apologises and says the short goodbye; the visitor did not decline.
 TEST_F(ScenarioTest, TourThatCannotStartEndsWithAnApology) {
-  ASSERT_NO_FATAL_FAILURE(loadKnowledgeBase("labEnvironmentKnowledgeBase.yaml"));
+  ASSERT_NO_FATAL_FAILURE(loadKnowledgeBase(labGreetingAtStandby()));
   startWorld("yes please");
   makeUnreachable(standby());
   auto tree = treeFromFile(dataPath("lab_tour.xml"), tourBlackboard());
@@ -1222,7 +1301,7 @@ TEST_F(ScenarioTest, TourThatCannotStartEndsWithAnApology) {
 // After the goodbye the tree waits visitor_cooldown before it starts again, so
 // the visitor who just left is not greeted again at once.
 TEST_F(ScenarioTest, TourWaitsBeforeLookingForTheNextVisitor) {
-  ASSERT_NO_FATAL_FAILURE(loadKnowledgeBase("labEnvironmentKnowledgeBase.yaml"));
+  ASSERT_NO_FATAL_FAILURE(loadKnowledgeBase(labGreetingAtStandby()));
   startWorld("no thank you");
   auto tree = treeFromFile(dataPath("lab_tour.xml"), tourBlackboard(/*cooldown_msec=*/ 500));
   StatusRecorder recorder(tree);
@@ -1267,7 +1346,7 @@ size_t count(const Events & events, const std::string & event)
 // Pepper greets only someone who makes eye contact within greet_distance
 // (2 m): not the visitor looking from 3 m, the same visitor at 1.5 m.
 TEST_F(ScenarioTest, GreetsOnlyAVisitorWhoLooksFromCloseEnough) {
-  ASSERT_NO_FATAL_FAILURE(loadKnowledgeBase("labEnvironmentKnowledgeBase.yaml"));
+  ASSERT_NO_FATAL_FAILURE(loadKnowledgeBase(labGreetingAtStandby()));
   startWorld("no thank you");
   setVisitorDistance(3.0);
   auto tree = treeFromFile(dataPath("lab_tour.xml"), tourBlackboard());
@@ -1277,14 +1356,14 @@ TEST_F(ScenarioTest, GreetsOnlyAVisitorWhoLooksFromCloseEnough) {
   setVisitorDistance(1.5);
   ASSERT_EQ(tickUntilDone(tree, milliseconds(60000)), NodeStatus::SUCCESS) << eventLog();
   ASSERT_FALSE(events("say").empty());
-  EXPECT_EQ(events("say").front(), say("kinyarwanda_greeting_speech"));
+  EXPECT_EQ(events("say").front(), say("greeting_speech"));
 }
 
 // At a stop Pepper waits for the visitor to come within follow_distance
 // (1.5 m) before it speaks; when they do not, it asks whether to wait, and
 // goes on once they come.
 TEST_F(ScenarioTest, WaitsAtAStopForTheVisitorToCatchUp) {
-  ASSERT_NO_FATAL_FAILURE(loadKnowledgeBase("labEnvironmentKnowledgeBase.yaml"));
+  ASSERT_NO_FATAL_FAILURE(loadKnowledgeBase(labGreetingAtStandby()));
   startWorld("yes please", /*turns=*/ 1);
   auto blackboard = tourBlackboard();
   blackboard->set<double>("visitor_wait", 0.5);
@@ -1310,7 +1389,7 @@ TEST_F(ScenarioTest, WaitsAtAStopForTheVisitorToCatchUp) {
 // Nobody comes: Pepper says goodbye at the stop, ends the tour without a
 // wave and drives back.
 TEST_F(ScenarioTest, EndsTheTourWhenNobodyComesToAStop) {
-  ASSERT_NO_FATAL_FAILURE(loadKnowledgeBase("labEnvironmentKnowledgeBase.yaml"));
+  ASSERT_NO_FATAL_FAILURE(loadKnowledgeBase(labGreetingAtStandby()));
   startWorld("yes please", /*turns=*/ 1);
   auto blackboard = tourBlackboard();
   blackboard->set<double>("visitor_wait", 0.3);
@@ -1340,7 +1419,7 @@ TEST_F(ScenarioTest, EndsTheTourWhenNobodyComesToAStop) {
 // for them: waits, asks, turns round and looks behind; then ends the tour
 // without a word or a wave and drives back.
 TEST_F(ScenarioTest, LooksForAVisitorWhoLeftThenEndsTheTour) {
-  ASSERT_NO_FATAL_FAILURE(loadKnowledgeBase("labEnvironmentKnowledgeBase.yaml"));
+  ASSERT_NO_FATAL_FAILURE(loadKnowledgeBase(labGreetingAtStandby()));
   startWorld("yes please", /*turns=*/ 1);
   auto tree = treeFromFile(dataPath("lab_tour.xml"), tourBlackboard());
   StatusRecorder recorder(tree);
@@ -1368,7 +1447,7 @@ TEST_F(ScenarioTest, LooksForAVisitorWhoLeftThenEndsTheTour) {
 
 // "That's enough" after an exhibit ends the tour with its own goodbye.
 TEST_F(ScenarioTest, VisitorCanEndTheTourAfterAnExhibit) {
-  ASSERT_NO_FATAL_FAILURE(loadKnowledgeBase("labEnvironmentKnowledgeBase.yaml"));
+  ASSERT_NO_FATAL_FAILURE(loadKnowledgeBase(labGreetingAtStandby()));
   startWorld("yes please");
   auto tree = treeFromFile(dataPath("lab_tour.xml"), tourBlackboard());
   StatusRecorder recorder(tree);
@@ -1392,7 +1471,7 @@ TEST_F(ScenarioTest, VisitorCanEndTheTourAfterAnExhibit) {
 // "Skip the next one": Pepper skips the next stop and goes on with the one
 // after it.
 TEST_F(ScenarioTest, VisitorCanSkipTheNextStop) {
-  ASSERT_NO_FATAL_FAILURE(loadKnowledgeBase("labEnvironmentKnowledgeBase.yaml"));
+  ASSERT_NO_FATAL_FAILURE(loadKnowledgeBase(labGreetingAtStandby()));
   startWorld("yes please");
   auto tree = treeFromFile(dataPath("lab_tour.xml"), tourBlackboard());
   StatusRecorder recorder(tree);
@@ -1414,7 +1493,7 @@ TEST_F(ScenarioTest, VisitorCanSkipTheNextStop) {
 
 // "Say that again": the exhibit's description once more.
 TEST_F(ScenarioTest, VisitorCanHaveTheExhibitRepeated) {
-  ASSERT_NO_FATAL_FAILURE(loadKnowledgeBase("labEnvironmentKnowledgeBase.yaml"));
+  ASSERT_NO_FATAL_FAILURE(loadKnowledgeBase(labGreetingAtStandby()));
   startWorld("yes please");
   auto tree = treeFromFile(dataPath("lab_tour.xml"), tourBlackboard());
 
@@ -1430,7 +1509,7 @@ TEST_F(ScenarioTest, VisitorCanHaveTheExhibitRepeated) {
 // A question after an exhibit goes to conversation_manager and its answer is
 // said; Pepper asks whether there is anything else, and moves on at "no".
 TEST_F(ScenarioTest, QuestionsAfterAnExhibitAreAnswered) {
-  ASSERT_NO_FATAL_FAILURE(loadKnowledgeBase("labEnvironmentKnowledgeBase.yaml"));
+  ASSERT_NO_FATAL_FAILURE(loadKnowledgeBase(labGreetingAtStandby()));
   startWorld("yes please");
   auto tree = treeFromFile(dataPath("lab_tour.xml"), tourBlackboard());
 
@@ -1458,7 +1537,7 @@ TEST_F(ScenarioTest, QuestionsAfterAnExhibitAreAnswered) {
 // "Thank you" after an exhibit: "You are welcome" with a slight bow, and on
 // to the next stop.
 TEST_F(ScenarioTest, VisitorWhoSaysThankYouGetsABowAndTheTourGoesOn) {
-  ASSERT_NO_FATAL_FAILURE(loadKnowledgeBase("labEnvironmentKnowledgeBase.yaml"));
+  ASSERT_NO_FATAL_FAILURE(loadKnowledgeBase(labGreetingAtStandby()));
   startWorld("yes please");
   auto tree = treeFromFile(dataPath("lab_tour.xml"), tourBlackboard());
 
@@ -1479,7 +1558,7 @@ TEST_F(ScenarioTest, VisitorWhoSaysThankYouGetsABowAndTheTourGoesOn) {
 
 // Pepper lets the visitor greet first: it listens before its greeting.
 TEST_F(ScenarioTest, PepperListensBeforeItGreets) {
-  ASSERT_NO_FATAL_FAILURE(loadKnowledgeBase("labEnvironmentKnowledgeBase.yaml"));
+  ASSERT_NO_FATAL_FAILURE(loadKnowledgeBase(labGreetingAtStandby()));
   startWorld("no thank you");
   auto tree = treeFromFile(dataPath("lab_tour.xml"), tourBlackboard());
   ASSERT_EQ(tickUntilDone(tree, milliseconds(60000)), NodeStatus::SUCCESS) << eventLog();
@@ -1495,13 +1574,30 @@ TEST_F(ScenarioTest, PepperListensBeforeItGreets) {
   EXPECT_EQ(count(before, "mic on"), 1u) << eventLog();
   EXPECT_EQ(count(before, "recognize"), 1u) << eventLog();
   EXPECT_EQ(before.back(), "mic off") << eventLog();
-  EXPECT_TRUE(events("say").front() == say("kinyarwanda_greeting_speech")) << eventLog();
+  EXPECT_TRUE(events("say").front() == say("greeting_speech")) << eventLog();
+}
+
+// With language "rw", Pepper greets with "Muraho" and thanks with "Murakoze"
+// (Kinyarwanda) instead of "Hello" and "Thank you".
+TEST_F(ScenarioTest, KinyarwandaGreetingAndThanksWithLanguageRw) {
+  ASSERT_NO_FATAL_FAILURE(
+    loadKnowledgeBase(labGreetingAtStandby(), "language: \"rw\"\n"));
+  startWorld("no thank you");
+  auto tree = treeFromFile(dataPath("lab_tour.xml"), tourBlackboard());
+  ASSERT_EQ(tickUntilDone(tree, milliseconds(60000)), NodeStatus::SUCCESS) << eventLog();
+
+  const Events said = events("say");
+  ASSERT_FALSE(said.empty()) << eventLog();
+  EXPECT_EQ(said.front(), say("kinyarwanda_greeting_speech")) << eventLog();
+  EXPECT_EQ(said.back(), say("kinyarwanda_thanks_speech")) << eventLog();
+  EXPECT_EQ(count(said, say("greeting_speech")), 0u) << eventLog();
+  EXPECT_EQ(count(said, farewell()), 0u) << eventLog();
 }
 
 // The preamble before the tour question and the parting phrase (D1.2 2-22,
 // 2-25): "How are you?" gets the visitor's answer and "I am well, thank you".
 TEST_F(ScenarioTest, VisitorHearsAPreambleAndAPartingPhrase) {
-  ASSERT_NO_FATAL_FAILURE(loadKnowledgeBase("labEnvironmentKnowledgeBase.yaml"));
+  ASSERT_NO_FATAL_FAILURE(loadKnowledgeBase(labGreetingAtStandby()));
   startWorld("fine thank you", /*turns=*/ 1);
   auto blackboard = tourBlackboard();
   blackboard->set<bool>("norm_social_phrases", true);
@@ -1519,10 +1615,11 @@ TEST_F(ScenarioTest, VisitorHearsAPreambleAndAPartingPhrase) {
         say("brief_goodbye_speech"), parting, farewell()}));
 }
 
-// A group (two faces close by) is addressed as "honoured guests" and hears
-// the _group variants (norm_formal_title).
+// With norm_formal_title on, a group (two faces close by) is addressed as
+// "honoured guests" and hears the _group variants.
 TEST_F(ScenarioTest, GroupIsAddressedAsAGroup) {
-  ASSERT_NO_FATAL_FAILURE(loadKnowledgeBase("labEnvironmentKnowledgeBase.yaml"));
+  ASSERT_NO_FATAL_FAILURE(
+    loadKnowledgeBase(labGreetingAtStandby(), "norm_formal_title: true\n"));
   startWorld("no thank you");
   setVisitorCount(2);
   auto tree = treeFromFile(dataPath("lab_tour.xml"), tourBlackboard());
@@ -1539,7 +1636,7 @@ TEST_F(ScenarioTest, GroupIsAddressedAsAGroup) {
 // with their names, and a Yes button that answers the tour question for a
 // visitor who says nothing.
 TEST_F(ScenarioTest, TabletShowsTheTourAndItsYesButtonAnswers) {
-  ASSERT_NO_FATAL_FAILURE(loadKnowledgeBase("labEnvironmentKnowledgeBase.yaml"));
+  ASSERT_NO_FATAL_FAILURE(loadKnowledgeBase(labGreetingAtStandby()));
   startWorld("yes", /*turns=*/ 0);   // never heard: only the button answers
   auto shown = std::make_shared<std::vector<std::string>>();
   auto shown_mutex = std::make_shared<std::mutex>();
@@ -1593,7 +1690,7 @@ TEST_F(ScenarioTest, TabletShowsTheTourAndItsYesButtonAnswers) {
 // With the tablet, an unclear answer gets the question again and the offer
 // of the buttons (board 1.7).
 TEST_F(ScenarioTest, TabletButtonsAreOfferedWhenTheAnswerIsUnclear) {
-  ASSERT_NO_FATAL_FAILURE(loadKnowledgeBase("labEnvironmentKnowledgeBase.yaml"));
+  ASSERT_NO_FATAL_FAILURE(loadKnowledgeBase(labGreetingAtStandby()));
   startWorld("hmm, perhaps");
   auto blackboard = tourBlackboard();
   blackboard->set<bool>("tablet", true);
@@ -1606,14 +1703,108 @@ TEST_F(ScenarioTest, TabletButtonsAreOfferedWhenTheAnswerIsUnclear) {
         say("maybe_another_time_speech"), say("brief_goodbye_speech"), farewell()}));
 }
 
+// At the DEC Pepper waits at the dock (standby_pose) without a word. For a
+// visitor it first comes to the front (greeting_pose) and greets them there;
+// the goodbye is said at the last stop, and Pepper drives back to the dock
+// without a word (user, 2026-12-28).
+TEST_F(ScenarioTest, GreetsAtTheFrontAndReturnsToTheDockSilently) {
+  YAML::Node kb = YAML::LoadFile(dataPath("decEnvironmentKnowledgeBase_short.yaml"));
+  const std::string first = kb["tour_specification"][0].as<std::string>();
+  const YAML::Node front = kb["locations"][first]["robot_location_pose"];
+  kb["greeting_pose"] = YAML::Clone(front);
+  kb["standby_pose"]["x"] = front["x"].as<double>() + 3.0;
+  kb["standby_pose"]["y"] = front["y"].as<double>();
+  kb["standby_pose"]["theta"] = 90.0;
+  const std::string file = ::testing::TempDir() + "behavior_controller_dock_kb.yaml";
+  std::ofstream(file) << kb;
+  ASSERT_NO_FATAL_FAILURE(
+    loadKnowledgeBase(std::filesystem::relative(file, dataPath("")).string()));
+  ASSERT_TRUE(KnowledgeManager::instance().getGreetingPose().has_value());
+  startWorld("yes please");
+  auto tree = treeFromFile(dataPath("dec_Tour.xml"), tourBlackboard());
+  StatusRecorder recorder(tree);
+  ASSERT_EQ(tickUntilDone(tree, milliseconds(120000)), NodeStatus::SUCCESS) << eventLog();
+
+  const Events all = events();
+  const auto isSay = [](const std::string & e) {return e.rfind("say ", 0) == 0;};
+  const auto isDrive = [](const std::string & e) {return e.rfind("navigate ", 0) == 0;};
+  const std::string toFront = describeNavigation(
+    front["x"].as<double>(), front["y"].as<double>(), front["theta"].as<double>());
+  // The first drive is to the front, before a word is said
+  const auto firstDrive = std::find_if(all.begin(), all.end(), isDrive);
+  ASSERT_NE(firstDrive, all.end()) << eventLog();
+  EXPECT_EQ(*firstDrive, toFront) << eventLog();
+  EXPECT_EQ(std::find_if(all.begin(), firstDrive, isSay), firstDrive) << eventLog();
+  // Not back to the dock before the tour: the next drive is not to it
+  const Events drives = events("navigate");
+  ASSERT_GE(drives.size(), 2u);
+  EXPECT_NE(drives[1], standby()) << eventLog();
+  // The last drive is to the dock, and nothing is said after it
+  EXPECT_EQ(drives.back(), standby()) << eventLog();
+  const auto lastDrive = std::find_if(all.rbegin(), all.rend(), isDrive);
+  EXPECT_EQ(std::find_if(all.rbegin(), lastDrive, isSay), lastDrive) << eventLog();
+  EXPECT_TRUE(recorder.reached("CompletedTour", NodeStatus::SUCCESS)) << eventLog();
+}
+
+// A stop's bridge line is said on the way to it: after "follow me", before
+// the arrival line and the stop's own words.
+TEST_F(ScenarioTest, BridgeLineIsSaidOnTheWayToItsStop) {
+  YAML::Node kb = YAML::LoadFile(dataPath("decEnvironmentKnowledgeBase_short.yaml"));
+  const std::string second = kb["tour_specification"][1].as<std::string>();
+  kb["locations"][second]["bridge_message_english"] = "Next, something special.";
+  const std::string file = ::testing::TempDir() + "behavior_controller_bridge_kb.yaml";
+  std::ofstream(file) << kb;
+  ASSERT_NO_FATAL_FAILURE(
+    loadKnowledgeBase(std::filesystem::relative(file, dataPath("")).string()));
+  startWorld("yes please");
+  auto tree = treeFromFile(dataPath("dec_Tour.xml"), tourBlackboard());
+  ASSERT_EQ(tickUntilDone(tree, milliseconds(120000)), NodeStatus::SUCCESS) << eventLog();
+
+  const LocationInfo stop = KnowledgeManager::instance().getLocationInfo(second);
+  const Events said = events("say");
+  const auto bridge = std::find(said.begin(), said.end(), "say Next, something special.");
+  ASSERT_NE(bridge, said.end()) << eventLog();
+  EXPECT_EQ(std::count(said.begin(), said.end(), "say Next, something special."), 1);
+  ASSERT_NE(bridge, said.begin());
+  EXPECT_EQ(*(bridge - 1), say("follow_me_speech")) << eventLog();
+  const auto words = std::find(bridge, said.end(), "say " + stop.gestureMessage);
+  EXPECT_NE(words, said.end()) << eventLog();
+}
+
+// A stop with point_at_exhibit false (a booth right beside it): no turn to it
+// and no pointing, but the same words and the question after it.
+TEST_F(ScenarioTest, StopWithoutPointingIsDescribedFacingTheVisitors) {
+  YAML::Node kb = YAML::LoadFile(dataPath("decEnvironmentKnowledgeBase_short.yaml"));
+  const std::string second = kb["tour_specification"][1].as<std::string>();
+  kb["locations"][second]["point_at_exhibit"] = false;
+  const std::string file = ::testing::TempDir() + "behavior_controller_no_point_kb.yaml";
+  std::ofstream(file) << kb;
+  ASSERT_NO_FATAL_FAILURE(
+    loadKnowledgeBase(std::filesystem::relative(file, dataPath("")).string()));
+  startWorld("yes please");
+  auto tree = treeFromFile(dataPath("dec_Tour.xml"), tourBlackboard());
+  StatusRecorder recorder(tree);
+  ASSERT_EQ(tickUntilDone(tree, milliseconds(120000)), NodeStatus::SUCCESS) << eventLog();
+
+  const LocationInfo stop = KnowledgeManager::instance().getLocationInfo(second);
+  ASSERT_FALSE(stop.pointAtExhibit);
+  const auto & target = stop.gestureTarget;
+  EXPECT_TRUE(events(describePoint(target.x, target.y, target.z)).empty()) << eventLog();
+  if (const double turn = turnToPoint(stop); turn != 0.0) {
+    EXPECT_TRUE(events(describeSpin(turn)).empty()) << eventLog();
+  }
+  EXPECT_EQ(events("say " + stop.gestureMessage).size(), 1u) << eventLog();
+  EXPECT_TRUE(recorder.reached("CompletedTour", NodeStatus::SUCCESS)) << eventLog();
+}
+
 // Each norm can be switched off (norm_*), for a study's comparison: then
-// Pepper waves, speaks English only, does not nod and greets at once.
+// Pepper waves, does not nod and greets at once.
 TEST_F(ScenarioTest, TourWithoutTheCulturalNorms) {
-  ASSERT_NO_FATAL_FAILURE(loadKnowledgeBase("labEnvironmentKnowledgeBase.yaml"));
+  ASSERT_NO_FATAL_FAILURE(loadKnowledgeBase(labGreetingAtStandby()));
   startWorld("yes please", /*turns=*/ 1);
   auto blackboard = tourBlackboard();
   for (const char * norm : {"norm_greeting_bow", "norm_gratitude_bow", "norm_respect_bow",
-      "norm_nod", "norm_kinyarwanda_phrases", "norm_visitor_greets_first",
+      "norm_nod", "norm_visitor_greets_first",
       "norm_right_hand_pointing", "norm_social_phrases", "norm_formal_title",
       "norm_answer_pause"})
   {
@@ -1630,7 +1821,6 @@ TEST_F(ScenarioTest, TourWithoutTheCulturalNorms) {
   EXPECT_TRUE(events("gesture bow").empty()) << eventLog();
   EXPECT_TRUE(events("gesture nod").empty()) << eventLog();
   EXPECT_TRUE(events(say("kinyarwanda_greeting_speech")).empty()) << eventLog();
-  EXPECT_TRUE(events(farewell()).empty()) << eventLog();
   const Events all = events();
   const auto wave = std::find(all.begin(), all.end(), "gesture wave");
   EXPECT_EQ(count(Events(all.begin(), wave), "mic on"), 0u) << eventLog();
@@ -1639,7 +1829,7 @@ TEST_F(ScenarioTest, TourWithoutTheCulturalNorms) {
 // Two drives in a row that fail end the tour with the "cannot continue"
 // apology, not with "tour completed".
 TEST_F(ScenarioTest, TwoFailedDrivesInARowEndTheTour) {
-  ASSERT_NO_FATAL_FAILURE(loadKnowledgeBase("labEnvironmentKnowledgeBase.yaml"));
+  ASSERT_NO_FATAL_FAILURE(loadKnowledgeBase(labGreetingAtStandby()));
   startWorld("yes please", /*turns=*/ 1);
   ASSERT_GE(KnowledgeManager::instance().getTourSpecification().locationIds.size(), 4u);
   makeUnreachable(driveTo(1));
@@ -1664,7 +1854,7 @@ TEST_F(ScenarioTest, TwoFailedDrivesInARowEndTheTour) {
 // A tour over its tour_time_limit starts no new stop and ends with its own
 // goodbye.
 TEST_F(ScenarioTest, TourThatRunsOutOfTimeEnds) {
-  ASSERT_NO_FATAL_FAILURE(loadKnowledgeBase("labEnvironmentKnowledgeBase.yaml"));
+  ASSERT_NO_FATAL_FAILURE(loadKnowledgeBase(labGreetingAtStandby()));
   startWorld("yes please", /*turns=*/ 1);
   auto blackboard = tourBlackboard();
   blackboard->set<double>("tour_time_limit", 0.001);
@@ -1807,7 +1997,7 @@ TEST_F(ScenarioTest, ListenPipelineMutesTheMicWhileTheRobotSpeaks) {
 }
 
 TEST_F(ScenarioTest, DeicticTestDrivesToAndPointsAtEveryExhibit) {
-  ASSERT_NO_FATAL_FAILURE(loadKnowledgeBase("labEnvironmentKnowledgeBase.yaml"));
+  ASSERT_NO_FATAL_FAILURE(loadKnowledgeBase(labGreetingAtStandby()));
   startWorld("yes");
   auto tree = treeFromFile(dataPath("dec_DeicticTest.xml"));
   StatusRecorder recorder(tree);
@@ -1859,4 +2049,52 @@ int main(int argc, char ** argv)
   const int result = RUN_ALL_TESTS();
   rclcpp::shutdown();
   return result;
+}
+
+// At every stop Pepper looks for its visitors around the stop's heading and
+// turns to them (SeekVisitors): where it points, once it has turned back from
+// the exhibit, before the closing message; elsewhere as soon as it arrives,
+// before it says anything there.
+TEST_F(ScenarioTest, LooksForTheVisitorsAtEveryStop) {
+  ASSERT_NO_FATAL_FAILURE(loadKnowledgeBase(labGreetingAtStandby()));
+  startWorld("yes please", /*turns=*/ 1);
+  auto tree = treeFromFile(dataPath("lab_tour.xml"), tourBlackboard());
+  ASSERT_EQ(tickUntilDone(tree, milliseconds(120000)), NodeStatus::SUCCESS) << eventLog();
+
+  auto & knowledge = KnowledgeManager::instance();
+  const auto & stops = knowledge.getTourSpecification().locationIds;
+  EXPECT_EQ(events("seek visitors").size(), stops.size()) << eventLog();
+
+  const Events all = events();
+  for (const auto & id : stops) {
+    const LocationInfo info = knowledge.getLocationInfo(id);
+    const auto & target = info.gestureTarget;
+    const bool points = info.pointAtExhibit &&
+      (target.x != 0.0 || target.y != 0.0 || target.z != 0.0);
+    const auto said = std::find(all.begin(), all.end(), "say " + info.gestureMessage);
+    ASSERT_NE(said, all.end()) << info.gestureMessage << eventLog();
+    if (points) {
+      // pointing, turning back, then seeking, before the closing message.
+      // Pointing and the description start together: either may come first.
+      const auto arrived = std::find(
+        all.begin(), said, describeNavigation(
+          info.robotPose.x, info.robotPose.y, info.robotPose.theta));
+      const auto pointed = std::find(
+        arrived, all.end(), describePoint(target.x, target.y, target.z));
+      ASSERT_NE(pointed, all.end()) << "stop " << id << eventLog();
+      const auto sought = std::find(pointed, all.end(), "seek visitors");
+      const auto closing = std::find(said, all.end(), "say " + info.closingMessage);
+      EXPECT_LT(pointed, sought) << "stop " << id << eventLog();
+      EXPECT_LT(sought, closing) << "stop " << id << eventLog();
+    } else {
+      // the seek comes right before the stop's first words
+      const auto before = std::make_reverse_iterator(said);
+      const auto sought = std::find(before, all.rend(), "seek visitors");
+      const auto other = std::find_if(
+        before, all.rend(), [](const std::string & e) {
+          return e.rfind("say ", 0) == 0;
+        });
+      EXPECT_LT(sought, other) << "stop " << id << eventLog();
+    }
+  }
 }

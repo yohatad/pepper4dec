@@ -143,6 +143,9 @@ class ConversationManagerConfig:
 
     # Data settings
     data_default_path: str = DEFAULT_DATA_PATH
+    # The system prompt; "" = data/system_prompt.txt. Relative paths are
+    # relative to the package share.
+    system_prompt_path: str = ""
 
     # Debug settings
     verbose: bool = DEFAULT_VERBOSE
@@ -706,6 +709,14 @@ def culture_knowledge_base_path(config: 'ConversationManagerConfig') -> str:
     return str(Path(share) / 'data' / 'cultureKnowledgeBase.yaml')
 
 
+def system_prompt_file(config: ConversationManagerConfig) -> str:
+    """The system prompt's file: system_prompt_path, or data/system_prompt.txt."""
+    if not config.system_prompt_path:
+        return DEFAULT_SYSTEM_PROMPT_PATH
+    path = Path(config.system_prompt_path)
+    return str(path if path.is_absolute() else PACKAGE_PATH / path)
+
+
 def load_system_prompt() -> str:
     """
     data/system_prompt.txt with the sentence limit and the cultural section
@@ -714,15 +725,16 @@ def load_system_prompt() -> str:
     global system_prompt_cache
     if system_prompt_cache is not None:
         return system_prompt_cache
+    config = get_config()
+    path = system_prompt_file(config)
     try:
-        with open(DEFAULT_SYSTEM_PROMPT_PATH, 'r', encoding='utf-8') as f:
+        with open(path, 'r', encoding='utf-8') as f:
             base = f.read()
-        logger.debug(f"Loaded system prompt from: {DEFAULT_SYSTEM_PROMPT_PATH}")
+        logger.debug(f"Loaded system prompt from: {path}")
     except FileNotFoundError:
-        logger.error(f"System prompt file not found: {DEFAULT_SYSTEM_PROMPT_PATH}")
+        logger.error(f"System prompt file not found: {path}")
         system_prompt_cache = ""
         return system_prompt_cache
-    config = get_config()
     culture = None
     if config.cultural_prompt:
         path = culture_knowledge_base_path(config)

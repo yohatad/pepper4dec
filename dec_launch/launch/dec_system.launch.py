@@ -59,6 +59,10 @@ Launch arguments:
     scenario, environment_knowledge_base (default: "", the configuration's)
         Passed to behavior_controller: which tree, and which environment
         knowledge base.
+    conversation_knowledge (default: "upanzi")
+        What Pepper answers questions about: "upanzi" (the DEC) or
+        "robotics_lab" (the lab tour's robots); conversation_manager's
+        knowledge argument.
     record_audio (default: "false")
         Passed to speech_event.launch.py: also record the raw microphones to
         WAV (about 1.4 GB an hour, under ~/.ros/speech_event/).
@@ -257,6 +261,11 @@ def generate_launch_description():
                         '(empty = its configuration)'
         ),
         DeclareLaunchArgument(
+            'conversation_knowledge', default_value='upanzi',
+            description="conversation_manager's knowledge: upanzi (the DEC) or "
+                        "robotics_lab (the lab tour's robots)"
+        ),
+        DeclareLaunchArgument(
             'scenario', default_value='',
             description='Behaviour tree for behavior_controller (empty = its configuration)'
         ),
@@ -274,7 +283,13 @@ def generate_launch_description():
                      # Social navigation needs the ages of passers-by too
                      'age_require_mutual_gaze': PythonExpression([
                          "'false' if '", LaunchConfiguration('nav_profile'),
-                         "' == 'social' else ''"])}.items()),
+                         "' == 'social' else ''"]),
+                     # Body turns go through the collision monitor (/cmd_vel_raw);
+                     # the odometry profile has none, nor has no navigation at all
+                     'base_turn_cmd_vel_topic': PythonExpression([
+                         "'/cmd_vel' if '", LaunchConfiguration('nav_profile'),
+                         "' == 'odom' or '", LaunchConfiguration('enable_navigation'),
+                         "' == 'false' else '/cmd_vel_raw'"])}.items()),
 
         # Localization, only when no nav profile is nesting it already.
         # Owns map -> odom and publishes /localization/pose.
@@ -298,7 +313,9 @@ def generate_launch_description():
                      'record_audio': LaunchConfiguration('record_audio')}.items()),
         _include('text_to_speech', 'text_to_speech.launch.py',
                  launch_arguments={'tts_engine': LaunchConfiguration('tts_engine')}.items()),
-        _include('conversation_manager', 'conversation_manager.launch.py'),
+        _include('conversation_manager', 'conversation_manager.launch.py',
+                 launch_arguments={
+                     'knowledge': LaunchConfiguration('conversation_knowledge')}.items()),
 
         # Navigation stack (own internal lifecycle manager)
         OpaqueFunction(function=_nav_stack),

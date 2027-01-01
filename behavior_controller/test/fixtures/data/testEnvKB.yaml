@@ -4,6 +4,12 @@
 # key-coercion path in the loader and validator.
 tour_specification: [1, booth]
 
+# Where Pepper comes to greet a visitor seen from the standby pose
+greeting_pose:
+  x: 3.5
+  y: 1.0
+  theta: 180.0
+
 locations:
   1:
     robot_location_description: "Test starting location"
@@ -17,6 +23,13 @@ locations:
       z: 0.75
     gesture_message_english: "This is the test start."
     closing_message_english: "That was the test start."
+    gesture_message_english_child: "This is where we start!"
+    closing_message_english_child: "That was the start!"
+    second_message_english: "And here is a second project."
+    second_message_english_child: "And here is another one!"
+    second_image: "images/second.png"
+    bridge_message_english: "Let us go to the start."
+    bridge_message_english_child: "Off we go!"
     cultural_knowledge: ["TestNorm"]
 
   booth:
@@ -30,4 +43,5 @@ locations:
       y: 8.0
       z: 0.0
     gesture_message_english: ""
+    point_at_exhibit: false
     cultural_knowledge: ["TestNorm", "OtherNorm"]

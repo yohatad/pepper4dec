@@ -20,6 +20,7 @@ find_package(geometry_msgs REQUIRED)
 find_package(nav_msgs REQUIRED)
 find_package(action_msgs REQUIRED)
 find_package(rclcpp_lifecycle REQUIRED)
+find_package(rclcpp_action REQUIRED)
 find_package(dec_interfaces REQUIRED)
 find_package(naoqi_bridge_msgs REQUIRED)
 find_package(cv_bridge REQUIRED)
@@ -41,6 +42,7 @@ target_include_directories(${PROJECT_NAME}_lib PUBLIC
 ament_target_dependencies(${PROJECT_NAME}_lib
   rclcpp
   rclcpp_lifecycle
+  rclcpp_action
   sensor_msgs
   std_msgs
   std_srvs

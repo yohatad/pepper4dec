@@ -48,6 +48,7 @@ ros2 interface show dec_interfaces/action/TTS
 | `ConversationManager` | `/conversation_manager` (`conversation_manager`) | `prompt` | `success`, `response`, `intent`, `confidence` |
 | `Gesture` | `/gesture_execution` (`gesture_execution`) | `gesture_type`, `gesture_name`, `gesture_duration`, `bow_nod_angle`, `location_x/y/z` | `success`, `message`, `actual_duration_seconds` |
 | `SpeechRecognition` | `/speech_recognition` (`speech_event`) | `wait` | `transcription` |
+| `SeekVisitors` | `/overt_attention/seek_visitors` (`overt_attention`) | `window_deg`, `timeout_s` | `found`, `turned_deg` |
 | `TTS` | `/text_to_speech` (`text_to_speech`) | `text` | `success`, `message` |
 
 Each package README describes its action's feedback and field meanings in full.
@@ -74,6 +75,7 @@ dec_interfaces/
 │   ├── ConversationManager.action
 │   ├── Gesture.action
 │   ├── SpeechRecognition.action
+│   ├── SeekVisitors.action
 │   └── TTS.action
 ├── msg/
 │   ├── FaceDetection.msg

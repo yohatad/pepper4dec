@@ -1,0 +1,53 @@
+[
+  {
+    "doc_id": "roomba",
+    "title": "Roomba",
+    "category": "robot",
+    "keywords": [
+      "Roomba",
+      "Rumba",
+      "robot vacuum",
+      "vacuum cleaner",
+      "iRobot",
+      "mobile robot",
+      "mobile robotics",
+      "bumper",
+      "cliff sensors"
+    ],
+    "text": "The Roomba is a small robot vacuum cleaner made by iRobot, the kind some people have at home. In the lab it is used for teaching mobile robotics, because it is small and simple, which makes it good for learning. It has a bumper at the front, so it knows when it hits something, and sensors underneath, so it does not fall down the stairs. Students write programs that use these sensors to guide it around a room and find its way."
+  },
+  {
+    "doc_id": "lynxmotion_arm",
+    "title": "Lynxmotion robot arm",
+    "category": "robot",
+    "keywords": [
+      "Lynxmotion",
+      "Linux motion",
+      "lynx motion",
+      "robot arm",
+      "arm",
+      "manipulator",
+      "manipulation",
+      "gripper",
+      "joints",
+      "servo motors"
+    ],
+    "text": "The Lynxmotion robot is a small desktop robot arm. In the lab it is used for teaching robot manipulation, which means picking things up and moving them. Each joint is turned by a small motor, a bit like a shoulder, an elbow and a wrist, and it has a gripper that works like a hand. Students work out how far to turn each motor so that the gripper lands exactly where they want it. That takes quite a lot of maths, called kinematics."
+  },
+  {
+    "doc_id": "pepper_robot",
+    "title": "Pepper humanoid robot",
+    "category": "robot",
+    "keywords": [
+      "Pepper",
+      "humanoid",
+      "humanoid robot",
+      "social robot",
+      "SoftBank",
+      "tablet",
+      "the other Pepper",
+      "you"
+    ],
+    "text": "Pepper is a humanoid robot, about 1.2 metres tall, with a tablet on its chest, cameras, microphones, and wheels instead of legs. The tour guide is a Pepper robot too, the same model as the one in the lab. In the lab, Pepper is used for research in social robotics and human-robot interaction: studying how robots should behave around people, such as how close to stand, when to speak, and how to greet someone politely."
+  }
+]

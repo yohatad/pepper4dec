@@ -40,6 +40,8 @@
 
 // ROS includes
 #include <rclcpp/rclcpp.hpp>
+#include <rclcpp_action/rclcpp_action.hpp>
+#include <dec_interfaces/action/seek_visitors.hpp>
 #include <rclcpp_lifecycle/lifecycle_node.hpp>
 #include <rclcpp_lifecycle/lifecycle_publisher.hpp>
 #include <ament_index_cpp/get_package_share_directory.hpp>
@@ -349,6 +351,11 @@ private:
 
   // Turning the body towards a visitor far to the side (base_turn.h).
   void configureBaseTurn();
+  // Looking for visitors around where Pepper faces (/overt_attention/seek_visitors)
+  void configureSeek();
+  void seekTick(double now);
+  void seekFound(double bearing, double now);
+  void finishSeek(bool found, const std::string & message);
   void baseTurnTick();
   void stopBase();
   void publishHeadCommand(double yaw, double pitch);
@@ -428,6 +435,22 @@ private:
   double other_driver_time_ = -1e9;   // last /cmd_vel that cannot be ours
   int stop_commands_ = 0;             // zero velocities still to send
   std::unordered_map<std::string, bool> cancel_actions_, wait_actions_;   // topic -> active
+
+  // Looking for visitors (SeekVisitors): the head sweeps in steps until a
+  // face is seen, then the body turns to it.
+  using SeekVisitors = dec_interfaces::action::SeekVisitors;
+  rclcpp_action::Server<SeekVisitors>::SharedPtr seek_server_;
+  std::shared_ptr<rclcpp_action::ServerGoalHandle<SeekVisitors>> seek_goal_;
+  bool seek_turning_ = false;          // found; the body is turning to them
+  std::vector<double> seek_steps_;     // head yaws to look from, rad
+  size_t seek_step_ = 0;
+  double seek_step_since_ = 0.0;       // when the head was sent to this step
+  std::optional<double> seek_reached_;  // when the head got there
+  double seek_deadline_ = 0.0;
+  double seek_start_yaw_ = 0.0;        // the body's odometry yaw at the start
+  double seek_window_ = 60.0 * M_PI / 180.0;
+  double seek_timeout_ = 10.0;
+  double seek_dwell_ = 1.0;
 
   // Camera intrinsics
   std::optional<double> fx_, fy_, cx_, cy_;

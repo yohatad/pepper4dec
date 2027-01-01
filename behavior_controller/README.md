@@ -60,11 +60,13 @@ Managed via `config/behavior_controller_configuration.yaml`:
 | `child_max_age`, `older_min_age` | Age groups in years: child below, older from | `13.0`, `60.0` |
 | `older_volume_scale` | Speech volume for an older visitor, relative to the configured one (at most 1.0) | `1.0` |
 | `greet_distance` | Greet only someone making eye contact within this distance (m) | `2.0` |
+| `notice_distance` | With a `greeting_pose`: from the standby pose (the dock), notice someone making eye contact within this distance (m) and come to the front for them | `6.0` |
 | `follow_distance`, `visitor_wait` | At each stop, wait up to `visitor_wait` s (twice) for someone within `follow_distance` m before speaking | `1.5`, `10.0` |
 | `tour_time_limit`, `stop_time_limit` | Seconds for a tour (no new stop after it) and for a stop's questions; 0: no limit | `1200.0`, `300.0` |
 | `min_battery_percent` | Engage no visitor below this battery charge (naoqi_driver's `/diagnostics`); 0: no check | `20` |
 | `tour_log_directory` | `tours.csv` goes here, one line per tour; `""`: no record | `~/.ros/tours` |
-| `norm_greeting_bow`, `norm_gratitude_bow`, `norm_respect_bow`, `norm_nod`, `norm_kinyarwanda_phrases`, `norm_visitor_greets_first`, `norm_right_hand_pointing`, `norm_social_phrases`, `norm_formal_title`, `norm_answer_pause` | One switch per cultural norm (below); `false` gives the behaviour without it, for studies | `true` |
+| `norm_greeting_bow`, `norm_gratitude_bow`, `norm_respect_bow`, `norm_nod`, `norm_visitor_greets_first`, `norm_right_hand_pointing`, `norm_social_phrases`, `norm_formal_title`, `norm_answer_pause` | One switch per cultural norm (below); `false` gives the behaviour without it, for studies | `true`; `norm_formal_title`, `norm_right_hand_pointing` `false` |
+| `language` | `rw`: "Muraho!" with the greeting and "Murakoze!" with the goodbye bow (Kinyarwanda); `en`: "Hello!" and "Thank you!". The rest of the tour is English either way | `en` |
 | `tablet` | The tours use the page on Pepper's tablet (below); `false` when it is not installed | `true` |
 
 ### The tours and the visitor
@@ -119,14 +121,48 @@ whose values are on the tree's blackboard under their own keys (`{bow_extent_gre
 |---|---|---|
 | `norm_visitor_greets_first` | After eye contact it listens `pause_duration` s before greeting, so the visitor can greet first | Greets at once |
 | `norm_greeting_bow` | Greets every visitor with both hands raised and a slight bow, `bow_extent_greeting` (2-9, 2-10, 2-16, 2-17) | A wave |
-| `norm_kinyarwanda_phrases` | "Muraho!" with the greeting, "Murakoze!" with the goodbye bow | English only |
 | `norm_nod` | Nods when the visitor agrees to the tour (3-22) and while preparing the answer to a question (3-26) | No nods |
-| `norm_gratitude_bow` | A slight bow, `bow_extent_gratitude`, at the goodbye and when the visitor says thank you (3-21; no waving, 2-11) | A wave at the goodbye |
+| `norm_gratitude_bow` | A slight bow, `bow_extent_gratitude`, at the goodbye, followed by a wave, and when the visitor says thank you (3-21) | A wave at the goodbye |
 | `norm_respect_bow` | A slight bow, `bow_extent_respect`, at a stop whose `cultural_knowledge` has `BowExtentRespect` (3-23) | No bow |
 | `norm_right_hand_pointing` | Turns until the exhibit is on its right and points with the right hand (2-8), palm up (2-6, `deictic_shape`) | The nearer hand |
 | `norm_social_phrases` | The preamble after the welcome (2-22) and `phrase_social_english` before the goodbye (2-25) | Neither |
 | `norm_formal_title` | Where a phrase has `{title}` and no gendered title is said: "honoured guest", for a group "honoured guests" (`title_neutral`, `title_neutral_group`; 2-21); none for a child | No title |
 | `norm_answer_pause` | An answer starts no sooner than `pause_duration` s after the question (3-10) | At once |
+
+### Where Pepper waits and greets
+
+Pepper waits at the environment knowledge base's `standby_pose` (the dock, at the DEC) and
+says nothing there. With a `greeting_pose`, it drives there for a visitor who made eye contact
+and greets them only once they look at it there (nobody within 30 s: back to the standby pose);
+the tour starts from there. Without one it greets at the standby pose. The goodbye is said where
+the tour ends, and Pepper then drives back to the standby pose without a word.
+
+```yaml
+standby_pose:  {x: 12.3, y: 2.3, theta: 90.0}   # the dock
+greeting_pose: {x: 11.7, y: 5.6, theta: 90.0}   # the front, optional
+```
+
+### Varied wordings
+
+A utility phrase may be a list of wordings instead of one string; each use says the next one in
+turn, so the phrases said at every stop ("Please follow me", "Here we are.", "Do you have a
+question about this, or shall we move on?") differ from one stop to the next. Age and group
+variants (`_child`, `_older`, `_group`) may be lists too. The turn carries on from one tour to the
+next; it starts from the first wording when the knowledge base is loaded.
+
+```yaml
+    follow_me_speech:
+      - "Please follow me"
+      - "This way, please."
+```
+
+### Per-stop options
+
+Besides its words (`gesture_message_english`, `closing_message_english`), a stop in the
+environment knowledge base may have a second project (`second_message_english`, `second_image`),
+a line said on the way there (`bridge_message_english`, instead of `drive_speech`), and
+`point_at_exhibit: false`: no turn to the booth and no pointing, for a booth right beside the stop;
+Pepper says its words facing the visitors.
 
 ### Tablet
 
@@ -134,7 +170,8 @@ With `tablet: true` the tours show views on the page on Pepper's tablet (`tablet
 must be installed on the robot; naoqi_driver shows it): an idle view while Pepper waits, the
 welcome, the tour question with Yes and No buttons, the tour, each exhibit's name and picture
 (`image` of the stop in the environment knowledge base, a path in the page's folder), and the
-goodbye. A button answers the tour question as speech does, whichever comes first. The titles
+goodbye. A stop with a second part (`second_message_english`, said after the closing message)
+shows its `second_image` as Pepper starts on it, so the picture follows what Pepper says. A button answers the tour question as speech does, whichever comes first. The titles
 are the `tablet_*` phrases of the culture knowledge base; text_to_speech shows what Pepper says
 as subtitles.
 
@@ -147,14 +184,16 @@ before the tour question, waits up to 2 s for the visitor's estimate and then se
 
 - the **age group** (`child`, `adult`, `older`; empty without an estimate): every utility phrase
   `P` that has a variant `P_child` or `P_older` in the knowledge base is said in that variant
-  (the welcome and the tour question have them);
+  (the welcome and the tour question have them), and every `TTS` sends it to text_to_speech,
+  which speaks with that age's voice settings (slower and calmer for an older visitor, livelier
+  for a child);
 - the **volume**: `older_volume_scale` for an older visitor (1.0 by default, so unchanged), the
   configured volume otherwise;
 - the **title**: where a phrase has `{title}`, the culture knowledge base's `title_male` or
   `title_female` ("sir", "madam"), only with `gendered_address: true`, for an adult or older
   visitor estimated at least `title_min_estimates` times at a mean probability of at least
-  `title_min_confidence`. Otherwise "honoured guest" (`norm_formal_title`), or nothing for a child
-  or with the norm off ("Hello {title}!" is then said "Hello!").
+  `title_min_confidence`. Otherwise nothing ("Hello {title}!" is said "Hello!"), or with
+  `norm_formal_title: true` "honoured guest" (never to a child).
 
 The estimates have not been checked against what visitors report (face_detection logs them to
 `~/.ros/age_gender/` for that). Without them (`age_gender:=false`, the default) Pepper's speech is
@@ -234,7 +273,7 @@ All nodes registered in the factory:
 
 | BT Node | ROS2 Interface | Key Ports |
 |---------|---------------|-----------|
-| `TTS` | `dec_interfaces::action::TTS` (`/text_to_speech`) | `text` in; `status`, `message` out |
+| `TTS` | `dec_interfaces::action::TTS` (`/text_to_speech`) | `text`, `language` (`rw` for Kinyarwanda, which Kokoro skips) in; `status`, `message` out |
 | `ConversationManager` | `dec_interfaces::action::ConversationManager` (`/conversation_manager`) | `prompt`, `visitor_count` in; `response`, `intent`, `confidence`, `status` out |
 | `SpeechRecognition` | `dec_interfaces::action::SpeechRecognition` | `wait` in; `transcription`, `status` out |
 | `SpeechWithFeedback` | `naoqi_bridge_msgs::action::SpeechWithFeedback` | `say` in; `started`, `bookmark`, `current_word` out |
@@ -258,7 +297,7 @@ All nodes registered in the factory:
 | `SetBlackboardValue` | — (pure blackboard) | `key`, `value` in |
 | `RetrieveListOfExhibits` | — (knowledge base) | `exhibit_list` out: the tour's location IDs in visit order |
 | `IsListWithExhibit` | — (pure blackboard) | `exhibit_list`, `min_count` in; SUCCESS while it holds at least `min_count` (1) |
-| `SelectExhibit` | — (knowledge base) | `exhibit_list` in; `exhibit_speech`, `exhibit_closing_speech`, `exhibit_goal_x/y/theta`, `exhibit_location_x/y/z`, `exhibit_bow_respect`, `exhibit_name`, `exhibit_image` out |
+| `SelectExhibit` | — (knowledge base) | `exhibit_list` in; `exhibit_speech`, `exhibit_closing_speech`, `exhibit_goal_x/y/theta`, `exhibit_location_x/y/z`, `exhibit_bow_respect`, `exhibit_name`, `exhibit_image`, `exhibit_second_speech`, `exhibit_second_image`, `exhibit_bridge_speech`, `exhibit_point` out |
 | `PopExhibitFromList` | — (pure blackboard) | `exhibit_list` in; `remaining_count` out |
 | `LogEvent` | — | `message`, `level` in |
 | `ClassifyTourRequest` | — | `utterance` in; `request` out: `stop`, `skip`, `repeat`, `continue`, `thanks`, `yes` or `question` |

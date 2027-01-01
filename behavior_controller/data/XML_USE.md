@@ -395,11 +395,18 @@ from the `visitor_cooldown` parameter.
 | `maybe_another_time_speech` | string | `cultureKnowledgeBase.yaml` `utility_phrases` | `SpeechWithFeedback` |
 | `follow_me_speech` | string | `cultureKnowledgeBase.yaml` `utility_phrases` | `SpeechWithFeedback` |
 | `brief_goodbye_speech` | string | `cultureKnowledgeBase.yaml` `utility_phrases` | `SpeechWithFeedback` |
+| `standby_x`, `standby_y`, `standby_theta` | double | the environment knowledge base's `standby_pose` (theta in radians) | `Navigate` in `DriveToStandby` |
+| `greeting_pose` | bool | whether the environment knowledge base has a `greeting_pose` | `_skipIf` of `ComeToTheFront`, and of the drive to standby before the tour |
+| `greeting_x`, `greeting_y`, `greeting_theta` | double | the environment knowledge base's `greeting_pose` (theta in radians; the standby pose without one) | `Navigate` in `DriveToGreeting` |
 | `exhibit_goal_x` | double | `SelectExhibit` | `Navigate` |
 | `exhibit_goal_y` | double | `SelectExhibit` | `Navigate` |
 | `exhibit_goal_theta` | double | `SelectExhibit` (radians; the KB gives degrees) | `Navigate`, `TurnTo` |
 | `exhibit_speech` | string | `SelectExhibit` (`gesture_message_english`) | `TTS`, while pointing |
 | `exhibit_closing_speech` | string | `SelectExhibit` (`closing_message_english`, optional) | `TTS`, after pointing |
+| `exhibit_second_speech` | string | `SelectExhibit` (`second_message_english`, optional) | `TTS`, after the closing message |
+| `exhibit_second_image` | string | `SelectExhibit` (`second_image`, optional) | `TabletDisplay`, as the second part starts |
+| `exhibit_bridge_speech` | string | `SelectExhibit` (`bridge_message_english`, optional) | `TTS`, while driving to the stop |
+| `exhibit_point` | bool | `SelectExhibit` (`point_at_exhibit`, optional, true when absent) | `_skipIf` of the turn to the exhibit and the pointing |
 | `exhibit_location_x` | double | `SelectExhibit` | `TurnTo`, `Gesture` |
 | `exhibit_location_y` | double | `SelectExhibit` | `TurnTo`, `Gesture` |
 | `exhibit_location_z` | double | `SelectExhibit` | `Gesture` |

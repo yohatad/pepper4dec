@@ -72,6 +72,7 @@
 #include "naoqi_bridge_msgs/action/speech_with_feedback.hpp"
 // Actions
 #include "dec_interfaces/action/tts.hpp"
+#include "dec_interfaces/action/seek_visitors.hpp"
 #include "dec_interfaces/action/gesture.hpp"
 #include "dec_interfaces/action/animate_behavior.hpp"
 #include "dec_interfaces/action/speech_recognition.hpp"
@@ -116,11 +117,31 @@ struct LocationInfo
   Position3D gestureTarget;
   std::string gestureMessage;
   std::string closingMessage;
+  /// gesture_message_english_child / _older, closing_message_english_child /
+  /// _older (optional): the messages for that age group, by "child", "older".
+  std::map<std::string, std::string> gestureMessageByAge;
+  std::map<std::string, std::string> closingMessageByAge;
   /// cultural_knowledge: the culture knowledge base keys the stop uses.
   std::vector<std::string> culturalKnowledge;
   /// image (optional): the exhibit's picture for the tablet, a path in the
   /// tablet page's folder (tablet_display/html), e.g. "images/roomba.jpg".
   std::string image;
+  /// second_message_english (optional; _child / _older by age): said after
+  /// the closing message, about the stop's second project; "" when absent.
+  std::string secondMessage;
+  std::map<std::string, std::string> secondMessageByAge;
+  /// second_image (optional): the tablet's picture from the start of
+  /// secondMessage, so the picture changes as Pepper turns to that project.
+  std::string secondImage;
+  /// bridge_message_english (optional; _child / _older by age): said while
+  /// Pepper drives to the stop, after "follow me", leading on to it; "" when
+  /// absent (then drive_speech, as on any drive).
+  std::string bridgeMessage;
+  std::map<std::string, std::string> bridgeMessageByAge;
+  /// point_at_exhibit (optional, true when absent): false describes the
+  /// exhibit without turning to it and pointing (a booth right beside the
+  /// stop: user, 2026-12-29).
+  bool pointAtExhibit = true;
 };
 
 /** @brief The ordered list of exhibit location IDs making up one tour. */
@@ -167,6 +188,11 @@ struct TourFlow
 {
   /// Greet only a visitor who makes eye contact within this distance (m).
   double greetDistance = 2.0;
+  /// With a greeting_pose: notice, from the standby pose (the dock), a
+  /// visitor who makes eye contact within this distance (m), and come to the
+  /// front for them (user, 2026-12-28: from the dock, visitors are seen at
+  /// the entrance). Without one, greetDistance is used.
+  double noticeDistance = 6.0;
   /// At each stop, speak once someone is within this distance (m).
   double followDistance = 1.5;
   /// Seconds to wait at a stop for the visitor, before asking and again after.
@@ -200,20 +226,19 @@ struct CulturalNorms
   /// Nod when the visitor agrees to the tour (3-22) and while preparing the
   /// answer to their question (3-26).
   bool nod = true;
-  /// Say "Muraho" when greeting and "Murakoze" when thanking.
-  bool kinyarwandaPhrases = true;
   /// After eye contact, listen for pause_duration before greeting, so the
   /// visitor can greet first (turn_taking_initiation_order WAIT).
   bool visitorGreetsFirst = true;
   /// Point with the right hand only (2-8): turn until the exhibit is on the
-  /// right; off: either hand, the nearer one.
-  bool rightHandPointing = true;
+  /// right; off (the default, user 2026-12-28): either hand, the nearer one.
+  bool rightHandPointing = false;
   /// A preamble before the tour question ("It is nice to meet you. How are
   /// you?", 2-22) and a social phrase at the goodbye (2-25).
   bool socialPhrases = true;
   /// A formal title (2-21): "honoured guest" (title_neutral), "honoured
   /// guests" for a group, when no gendered title is said; not to a child.
-  bool formalTitle = true;
+  /// Off by default: Pepper then says no title.
+  bool formalTitle = false;
   /// At least pause_duration seconds between the visitor's last word and
   /// the answer (3-10), counting the time already spent on it.
   bool answerPause = true;
@@ -252,6 +277,9 @@ public:
   const TourFlow & getTourFlow() const {return tourFlow;}
   /// The switches of the cultural norms.
   const CulturalNorms & getCulturalNorms() const {return culturalNorms;}
+  /// "rw": greet with "Muraho" and thank with "Murakoze" (Kinyarwanda);
+  /// "en" (anything else): "Hello" and "Thank you". The rest is English.
+  const std::string & getLanguage() const {return language;}
 
 private:
   ConfigManager() = default;
@@ -264,6 +292,7 @@ private:
   VisitorAdaptation visitorAdaptation;
   TourFlow tourFlow;
   CulturalNorms culturalNorms;
+  std::string language = "en";
 
   // Non-copyable
   ConfigManager(const ConfigManager &) = delete;
@@ -290,6 +319,11 @@ public:
   /// knowledge base's standby_pose, or (4.0, 6.8, 90 deg), the DEC's, when it
   /// has none. theta in degrees, as in the knowledge base.
   RobotPose getStandbyPose() const {return standbyPose;}
+  /// Where Pepper comes to greet a visitor it has seen from the standby pose
+  /// (the dock, at the DEC): the environment knowledge base's greeting_pose,
+  /// theta in degrees. None when it has none: Pepper greets at the standby
+  /// pose and starts the tour from there.
+  std::optional<RobotPose> getGreetingPose() const {return greetingPose;}
   /// The environment knowledge base's idle_animation (default true): false
   /// skips the tours' AnimateBehavior/StopAnimateBehavior (blackboard
   /// {idle_animation}).
@@ -310,6 +344,7 @@ private:
   std::unordered_map<std::string, LocationInfo> locations;
   std::optional<TourSpec> tourSpec;
   RobotPose standbyPose{4.0, 6.8, 90.0};
+  std::optional<RobotPose> greetingPose;
   bool idleAnimation = true;
   bool loaded = false;
 
@@ -412,6 +447,28 @@ public:
   static BT::PortsList providedPorts();
   bool setGoal(Goal & goal) override;
   BT::NodeStatus onFeedback(const std::shared_ptr<const Feedback> feedback) override;
+  BT::NodeStatus onResultReceived(const WrappedResult & result) override;
+  BT::NodeStatus onFailure(BT::ActionNodeErrorCode error) override;
+};
+
+/**
+ * @class SeekVisitors
+ * @brief Wraps dec_interfaces::action::SeekVisitors (overt_attention): look
+ *        for visitors around where Pepper faces and turn the body to them.
+ *        SUCCESS when someone was found, FAILURE when nobody was.
+ */
+class SeekVisitorsNode
+  : public BT::RosActionNode<dec_interfaces::action::SeekVisitors>
+{
+public:
+  SeekVisitorsNode(
+    const std::string & name,
+    const BT::NodeConfig & config,
+    const BT::RosNodeParams & params)
+  : BT::RosActionNode<dec_interfaces::action::SeekVisitors>(name, config, params) {}
+
+  static BT::PortsList providedPorts();
+  bool setGoal(Goal & goal) override;
   BT::NodeStatus onResultReceived(const WrappedResult & result) override;
   BT::NodeStatus onFailure(BT::ActionNodeErrorCode error) override;
 };
@@ -1038,10 +1095,14 @@ public:
  * @class SelectExhibit
  * @brief Selects the exhibit at the front of exhibit_queue.
  *
- * Looks up the corresponding LocationInfo in KnowledgeManager and writes 8
+ * Looks up the corresponding LocationInfo in KnowledgeManager and writes these
  * blackboard keys consumed by NavigateToLocation and PresentExhibit:
  *   {exhibit_speech}         ← LocationInfo.gestureMessage
  *   {exhibit_closing_speech} ← LocationInfo.closingMessage
+ *   {exhibit_second_speech}  ← LocationInfo.secondMessage
+ *   {exhibit_second_image}   ← LocationInfo.secondImage
+ *   {exhibit_bridge_speech}  ← LocationInfo.bridgeMessage
+ *   {exhibit_point}          ← LocationInfo.pointAtExhibit
  *   {exhibit_goal_x/y/theta} ← LocationInfo.robotPose
  *   {exhibit_location_x/y/z} ← LocationInfo.gestureTarget
  * Does NOT pop the queue — that is deferred to PopExhibitFromList.
@@ -1169,6 +1230,27 @@ VisitorProfile visitorProfile(
  * becomes "Hello!", "Thank you, {title}." becomes "Thank you."
  */
 std::string fillTitle(const std::string & text, const std::string & title);
+
+/// Separates a phrase's wordings: a phrase given as a list in the knowledge
+/// base is kept as its wordings joined by this.
+constexpr const char * kVariantSeparator = "||";
+
+/**
+ * @brief The wordings of @p text: its parts between kVariantSeparator,
+ * trimmed; @p text itself when it has only one.
+ */
+std::vector<std::string> phraseVariants(const std::string & text);
+
+/**
+ * @brief The wording of @p text to say now: each use of the same phrase says
+ * the next of its wordings in turn (user, 2026-12-29: the same words at
+ * every booth sounded repetitive). A phrase with one wording is returned as
+ * it is.
+ */
+std::string nextVariant(const std::string & text);
+
+/// Every phrase starts again from its first wording (when a knowledge base is loaded).
+void resetVariants();
 
 /**
  * @brief How many faces in @p faces are within @p maxDistance (m): the
@@ -1524,6 +1606,10 @@ BT::Blackboard::Ptr createRootBlackboard();
  *   - gesture_target              (map: x, y, z numeric; z in [0, 3] m)
  *   - gesture_message_english     (string, may be empty)
  *   - closing_message_english     (string, optional)
+ *   - second_message_english      (string, optional)
+ *   - second_image                (string, optional)
+ *   - bridge_message_english      (string, optional)
+ *   - point_at_exhibit            (bool, optional)
  *   - cultural_knowledge          (non-empty sequence of non-empty strings)
  *
  * Errors are logged via RCLCPP_ERROR and the function returns false on the

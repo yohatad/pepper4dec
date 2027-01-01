@@ -17,6 +17,13 @@ string text
 # Volume relative to the configured one: 0 (unset) or 1 is the configured
 # volume, 0.5 half of it. Values are capped at 1.
 float32 volume_scale
+# The visitor's age group (GetVisitorProfile): "child" or "older" select
+# text_to_speech's voice settings for that age (*_child, *_older); "" or
+# "adult" the configured ones.
+string age_group
+# The text's language: "" for English, "rw" for Kinyarwanda. Kokoro has no
+# Kinyarwanda, so its engines skip such a goal: it succeeds, nothing is said.
+string language
 
 ---
 

@@ -9,7 +9,10 @@ Nodes started:
         base.
 
 Launch arguments:
-    (none)
+    knowledge (default: "upanzi")
+        What Pepper answers questions about: "upanzi" (the Upanzi Network,
+        the DEC) or "robotics_lab" (the Robotics and AI Lab's robots,
+        config/conversation_manager_robotics_lab.yaml on top).
 
 Configuration:
     config/conversation_manager_configuration.yaml — collection name, LLM and
@@ -23,6 +26,7 @@ Prerequisites:
 
 Usage:
     ros2 launch conversation_manager conversation_manager.launch.py
+    ros2 launch conversation_manager conversation_manager.launch.py knowledge:=robotics_lab
 
 The node's ROS interface is documented in conversation_manager_application.py.
 
@@ -38,24 +42,37 @@ within the DEC project.
 """
 
 import os
-from launch import LaunchDescription
-from launch_ros.actions import Node
+
 from ament_index_python.packages import get_package_share_directory
+from launch import LaunchDescription
+from launch.actions import DeclareLaunchArgument, OpaqueFunction
+from launch.substitutions import LaunchConfiguration
+from launch_ros.actions import Node
+
+KNOWLEDGE = {'upanzi': [], 'robotics_lab': ['conversation_manager_robotics_lab.yaml']}
+
+
+def _node(context):
+    """The node, with the configuration of the chosen knowledge on top."""
+    knowledge = LaunchConfiguration('knowledge').perform(context)
+    if knowledge not in KNOWLEDGE:
+        raise RuntimeError(f"knowledge:={knowledge}: one of {', '.join(KNOWLEDGE)}")
+    config_dir = os.path.join(get_package_share_directory('conversation_manager'), 'config')
+    configs = [os.path.join(config_dir, f) for f in
+               ['conversation_manager_configuration.yaml'] + KNOWLEDGE[knowledge]]
+    return [Node(
+        package='conversation_manager',
+        executable='conversation_manager',
+        name='conversation_manager',
+        parameters=configs,
+        output='screen',
+    )]
 
 
 def generate_launch_description():
-    config = os.path.join(
-        get_package_share_directory('conversation_manager'),
-        'config',
-        'conversation_manager_configuration.yaml'
-    )
-
     return LaunchDescription([
-        Node(
-            package='conversation_manager',
-            executable='conversation_manager',
-            name='conversation_manager',
-            parameters=[config],
-            output='screen',
-        ),
+        DeclareLaunchArgument(
+            'knowledge', default_value='upanzi', choices=sorted(KNOWLEDGE),
+            description='What Pepper answers questions about'),
+        OpaqueFunction(function=_node),
     ])

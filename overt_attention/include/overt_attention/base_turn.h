@@ -126,6 +126,24 @@ public:
     return speed_;
   }
 
+  /// Turn at once to a visitor `bearing` rad left of straight ahead, without
+  /// waiting for them to stay to the side (a seek found them). False, and no
+  /// turn, without odometry or when they are already within `stop`.
+  bool turnTo(double bearing, double now)
+  {
+    if (!odom_yaw_ || std::abs(bearing) <= config_.stop) {
+      return false;
+    }
+    target_ = wrap(*odom_yaw_ + bearing);
+    turning_ = true;
+    waiting_ = false;
+    speed_ = 0.0;
+    last_seen_ = now;
+    last_step_ = now;
+    deadline_ = now + 3.0 + 2.0 * std::abs(bearing) / config_.max_speed;
+    return true;
+  }
+
   /// Give up the turn and the wait for one.
   void abort(double now)
   {
@@ -136,6 +154,9 @@ public:
   }
 
   bool turning() const {return turning_;}
+
+  /// The body's yaw in the odometry frame, if known.
+  std::optional<double> yaw() const {return odom_yaw_;}
 
   /// Where the visitor is now, rad left of straight ahead: the head's yaw.
   double gaze() const {return remaining();}

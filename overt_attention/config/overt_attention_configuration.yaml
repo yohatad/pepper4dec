@@ -115,9 +115,17 @@ overt_attention:
     base_turn_head_limit_deg: 60.0   # the head goes no farther to a face while this is on
     # /cmd_vel_raw is the start of Nav2's safety chain (collision monitor,
     # sensor_guard). Without navigation running nothing listens there: set
-    # /cmd_vel, where only the driver's own bumper stop protects a rotation.
+    # /cmd_vel, where only the driver's own bumper stop protects a rotation
+    # (dec_system does for nav_profile odom and without navigation).
     base_turn_cmd_vel_topic: "/cmd_vel_raw"
     base_turn_odom_topic: "/pepper_odom"
+    # Looking for visitors (/overt_attention/seek_visitors, the tours at each
+    # stop): the head looks straight ahead, then halfway and all the way to
+    # each side, holding each step for face detection; at the first face the
+    # body turns to it at once.
+    seek_window_deg: 60.0            # how far to each side (a goal may set its own)
+    seek_step_dwell_s: 1.0           # held at each step
+    seek_timeout_s: 10.0             # nobody found by then: head straight ahead again
 
 attention_visualization:
   ros__parameters:
