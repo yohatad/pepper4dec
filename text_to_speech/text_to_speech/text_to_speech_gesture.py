@@ -25,8 +25,17 @@ co-speech gesture is cancelled at once (the animation stops within about
 owns them. If Pepper is still talking when it ends, co-speech gestures
 resume. They also stop while the base moves, and can be switched off.
 
+Generated gestures (gesture_mode "generated"): instead of picking animations,
+the arms follow a motion made for the sentence's own audio by a pretrained
+co-speech gesture model (the gesture_generator service, GenerateGesture),
+from when its audio starts. The same rules hold: deliberate gestures and a
+moving base stop it, and it can be switched off. A sentence whose motion
+cannot be had in time (no service, the ElevenLabs and NAOqi voices, whose
+audio is not known before it plays) gets the keyword gestures instead.
+
 CoSpeechGesturer holds the decisions and has no ROS dependency (tested with
-a fake player). RosGestureIo connects it to naoqi_driver: the
+a fake player), as has GeneratedMotion. RosGestureIo connects them to
+naoqi_driver: the
 /naoqi_driver/run_animation action, /gesture_execution for head gestures, the
 /joint_angles topic for the home pose, the watched actions' status topics,
 and /cmd_vel.
@@ -42,6 +51,7 @@ This software is provided 'as-is' for research and educational purposes
 within the DEC project.
 """
 
+from array import array
 from collections import deque
 import random
 import re
@@ -49,6 +59,7 @@ import threading
 import time
 import uuid
 
+import numpy as np
 import yaml
 
 # GoalStatus values of a goal that has not finished (action_msgs/GoalStatus).
@@ -260,6 +271,39 @@ class CoSpeechGesturer:
             self.logger(msg)
 
 
+class GeneratedMotion:
+    """A generated arm motion for one sentence, played from start (monotonic seconds).
+
+    angles are frame-major, as GenerateGesture returns them: frame 0's
+    joints in names' order, then frame 1's, fps frames a second.
+    """
+
+    def __init__(self, names, fps, angles, start):
+        self.names = list(names)
+        self.fps = float(fps)
+        n = len(self.names)
+        self.frames = [list(angles[i:i + n]) for i in range(0, len(angles) - n + 1, n)] \
+            if n else []
+        self.start = start
+
+    @property
+    def duration(self):
+        """Seconds the motion lasts."""
+        return len(self.frames) / self.fps if self.fps > 0 else 0.0
+
+    def pose(self, now):
+        """The joint angles for time now; None before the start and after the end."""
+        t = now - self.start
+        if t < 0 or self.fps <= 0:
+            return None
+        i = int(t * self.fps)
+        return self.frames[i] if i < len(self.frames) else None
+
+    def finished(self, now):
+        """True once the motion has played to its end."""
+        return now - self.start >= self.duration
+
+
 class RosGestureIo:
     """Connects a CoSpeechGesturer to naoqi_driver and the watched actions.
 
@@ -272,8 +316,16 @@ class RosGestureIo:
     def __init__(self, node, config, run_animation_action, joint_angles_topic, cmd_vel_topic,
                  yield_to_actions, home_speed, callback_group, logger,
                  head_gesture_action='/gesture_execution',
-                 head_gestures=None):
-        """Create the action clients, publisher, subscriptions and the 20 Hz timer."""
+                 head_gestures=None, mode=lambda: 'keywords', generator_service='',
+                 generated_speed=0.6, generator_timeout_s=1.5):
+        """Create the action clients, publisher, subscriptions and the 20 Hz timer.
+
+        mode: returns "keywords" or "generated" (read for each sentence).
+        generator_service: the GenerateGesture service ("" = none).
+        generated_speed: fraction of the joints' top speed the arms follow a
+        generated motion with. generator_timeout_s: how long a sentence waits
+        for its motion before it gets keyword gestures instead.
+        """
         from action_msgs.msg import GoalStatusArray
         from dec_interfaces.action import Gesture
         from geometry_msgs.msg import Twist
@@ -317,6 +369,20 @@ class RosGestureIo:
         self.cmd_vel_sub = node.create_subscription(
             Twist, cmd_vel_topic, self._on_cmd_vel, 10, callback_group=callback_group)
 
+        self.mode = mode
+        self.generated_speed = float(generated_speed)
+        self.generator_timeout_s = float(generator_timeout_s)
+        self.generator = None
+        if generator_service:
+            from dec_interfaces.srv import GenerateGesture
+            self.GenerateGesture = GenerateGesture
+            self.generator = node.create_client(GenerateGesture, generator_service,
+                                                callback_group=callback_group)
+        self.generator_service = generator_service
+        self.warned_generator = False
+        self.next_motion = None       # (names, fps, angles) for the sentence about to play
+        self.motion = None            # the GeneratedMotion playing
+
         self.gesturer = CoSpeechGesturer(
             self, self.send_home, config, head_gesture=self.head_gesture, logger=logger)
         self.timer = node.create_timer(0.05, self._tick, callback_group=callback_group)
@@ -324,6 +390,9 @@ class RosGestureIo:
     def destroy(self):
         """Stop the gesture and release the ROS interfaces."""
         self.cancel()
+        self.motion = None
+        if self.generator is not None:
+            self.node.destroy_client(self.generator)
         self.node.destroy_timer(self.timer)
         for sub in self.status_subs + [self.cmd_vel_sub]:
             self.node.destroy_subscription(sub)
@@ -424,6 +493,90 @@ class RosGestureIo:
         if abs(msg.linear.x) + abs(msg.linear.y) + abs(msg.angular.z) > 1e-3:
             self.last_motion = time.monotonic()
 
+    # ── generated gestures ──────────────────────────────────────────────────
+
+    def prepare(self, audio, rate):
+        """
+        Ask for the motion of a sentence whose audio is about to play; True if had.
+
+        Called from the playback thread (it waits for the answer, at most
+        generator_timeout_s). Does nothing in the "keywords" mode.
+        """
+        self.next_motion = None
+        if self.mode() != 'generated' or self.generator is None:
+            return False
+        if not self.generator.service_is_ready():
+            if not self.warned_generator:
+                self.node.get_logger().warning(
+                    'generated gestures: %s is not running; keyword gestures instead'
+                    % self.generator_service)
+                self.warned_generator = True
+            return False
+        self.warned_generator = False
+        request = self.GenerateGesture.Request()
+        request.audio = array('f', np.asarray(audio, dtype=np.float32).tobytes())
+        request.sample_rate = int(rate)
+        done = threading.Event()
+        future = self.generator.call_async(request)
+        future.add_done_callback(lambda _f: done.set())
+        asked = time.monotonic()
+        if not done.wait(self.generator_timeout_s):
+            self.logger('generated gesture: no answer in %.1f s, keyword gestures instead'
+                        % self.generator_timeout_s)
+            return False
+        result = future.result()
+        if result is None or not result.success:
+            self.logger('generated gesture failed (%s), keyword gestures instead'
+                        % (result.message if result is not None else 'no answer'))
+            return False
+        self.next_motion = (list(result.joint_names), result.fps, list(result.angles))
+        self.logger('generated gesture: %.1f s of motion in %.2f s'
+                    % (len(result.angles) / max(len(result.joint_names), 1) / result.fps,
+                       time.monotonic() - asked))
+        return True
+
+    def sentence_started(self, sentence, lead_s=0.0):
+        """A sentence's audio starts now, heard lead_s later: its generated motion, or keywords."""
+        prepared, self.next_motion = self.next_motion, None
+        if prepared is None:
+            with self.lock:
+                self.motion = None
+            self.gesturer.sentence_started(sentence)
+            return
+        self.cancel()              # a keyword gesture of an earlier sentence
+        with self.lock:
+            self.motion = GeneratedMotion(*prepared, start=time.monotonic() + lead_s)
+
+    def _tick_generated(self):
+        """Play the generated motion; False when there is none (the gesturer's turn)."""
+        with self.lock:
+            motion = self.motion
+        if motion is None:
+            return False
+        g = self.gesturer
+        now = time.monotonic()
+        if not g.enabled or g.yielding or g.base_moving:
+            with self.lock:
+                self.motion = None
+            if not g.yielding:
+                self.send_home()   # a deliberate gesture takes the arms where they are
+            self.logger('generated gesture stopped')
+            return True
+        if motion.finished(now):
+            with self.lock:
+                self.motion = None   # it ends at the home pose
+            return True
+        pose = motion.pose(now)
+        if pose is not None:
+            msg = self.JointAnglesWithSpeed()
+            msg.joint_names = motion.names
+            msg.joint_angles = [float(v) for v in pose]
+            msg.speed = self.generated_speed
+            msg.relative = 0
+            self.joint_pub.publish(msg)
+        return True
+
     def _tick(self):
         self.gesturer.set_base_moving(time.monotonic() - self.last_motion < 1.0)
-        self.gesturer.step()
+        if not self._tick_generated():
+            self.gesturer.step()

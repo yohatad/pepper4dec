@@ -374,3 +374,25 @@ def test_a_bad_config_is_refused(tmp_path):
     p.write_text('prefix: "animations/Stand/"\nbody_talk: []\n')
     with pytest.raises(ValueError):
         load_gesture_config(str(p))
+
+
+# ── generated gestures ───────────────────────────────────────────────────────
+
+def test_generated_motion_plays_its_frames_from_the_start():
+    from text_to_speech.text_to_speech_gesture import GeneratedMotion
+    # Two joints, three frames at 10 fps, frame-major as GenerateGesture sends them
+    motion = GeneratedMotion(['A', 'B'], 10.0, [0.0, 1.0, 0.1, 1.1, 0.2, 1.2], start=5.0)
+    assert motion.duration == pytest.approx(0.3)
+    assert motion.pose(4.9) is None                        # before its audio is heard
+    assert motion.pose(5.0) == pytest.approx([0.0, 1.0])
+    assert motion.pose(5.15) == pytest.approx([0.1, 1.1])
+    assert motion.pose(5.29) == pytest.approx([0.2, 1.2])
+    assert motion.pose(5.31) is None and motion.finished(5.31)
+    assert not motion.finished(5.29)
+
+
+def test_generated_motion_drops_an_incomplete_frame():
+    from text_to_speech.text_to_speech_gesture import GeneratedMotion
+    motion = GeneratedMotion(['A', 'B'], 30.0, [0.0, 1.0, 0.5], start=0.0)
+    assert len(motion.frames) == 1 and motion.pose(0.0) == pytest.approx([0.0, 1.0])
+    assert GeneratedMotion([], 30.0, [], start=0.0).pose(0.0) is None

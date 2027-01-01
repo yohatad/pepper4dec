@@ -74,6 +74,12 @@ text_to_speech:
     gesture_shake_angle_deg: 20
     gesture_shake_duration_ms: 2200
     gesture_start_delay_s: 0.4           # streamed audio is heard ~0.6 s late
+    # "keywords": library animations picked by the words; "generated": a motion
+    # made for each sentence's audio by gesture_generator (Kokoro voices only)
+    gesture_mode: "keywords"
+    gesture_generator_service: "/gesture_generator/generate"
+    gesture_generated_speed: 0.6         # fraction of top joint speed
+    gesture_generator_timeout_s: 1.5
 
     # End of speech: the microphones stay muted until then
     speaker_lag_s: 0.6                   # streamed audio still playing

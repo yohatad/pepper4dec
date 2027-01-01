@@ -139,6 +139,46 @@ action:
 `naoqi_ros` speaks through `naoqi_driver`'s speech action with NAOqi's own body
 language off, so it is gestured the same way.
 
+### Generated gestures (`gesture_mode: generated`)
+
+Instead of library animations, the arms follow a motion made for each
+sentence's own audio by a pretrained co-speech gesture model:
+
+- After a sentence is synthesised, `text_to_speech` sends its audio to
+  `/gesture_generator/generate` (`dec_interfaces/srv/GenerateGesture`). The
+  `gesture_generator` node runs EMAGE (pretrained, audio only) and puts the
+  speaking person's arms on Pepper's shoulder and elbow joints
+  (`gesture_retarget.py`), within their limits, from and back to the home pose.
+- The motion plays from when the sentence's audio starts, streamed to
+  `/joint_angles` (20 Hz) at `gesture_generated_speed` of the joints' top
+  speed. The head is left to `overt_attention`; no nods.
+- The same rules as above: deliberate gestures and a moving base stop it, and
+  `set_gestures_enabled` switches it off.
+- Kokoro voices only (their audio is known before it plays). ElevenLabs,
+  `naoqi_ros`, a sentence whose motion takes longer than
+  `gesture_generator_timeout_s`, or no `gesture_generator` running: keyword
+  gestures for that sentence.
+- `gesture_mode` is read for each sentence:
+  `ros2 param set /text_to_speech gesture_mode generated`.
+
+The generator runs in its own virtual environment (PyTorch; `VENV_GESTURE_GENERATOR`
+in `venv_map.sh`) and needs about 1.2 GB of GPU memory (it runs on the CPU too,
+slower). Set it up once; the weights (`haiyangliu0/emage_audio`) download on
+the first start:
+
+```bash
+python3.10 -m venv ~/ros2_ws/.venvs/gesture_generator
+cd ~/ros2_ws/.venvs/gesture_generator
+git clone https://github.com/PantoMatrix/PantoMatrix.git   # tested at c46b17d
+bin/pip install "setuptools<70" "numpy<1.24" torch==2.5.1 torchaudio==2.5.1 torchvision==0.20.1 \
+    --index-url https://download.pytorch.org/whl/cu121 --extra-index-url https://pypi.org/simple
+bin/pip install "numpy<1.24" "setuptools<70" torch==2.5.1 librosa==0.9.2 soundfile scipy \
+    scikit-learn tqdm pyyaml transformers==4.46.3 huggingface_hub "accelerate<1.3" einops timm \
+    omegaconf smplx==0.1.28
+
+ros2 run text_to_speech gesture_generator      # ~15 s to load, then the service is up
+```
+
 ## 🔇 Not Hearing Itself
 
 While Pepper speaks, speech recognition is muted through
@@ -214,6 +254,7 @@ ros2 action send_goal /text_to_speech dec_interfaces/action/TTS "{text: 'Hello, 
 | Service | Type | Description |
 |---------|------|-------------|
 | `/text_to_speech/set_gestures_enabled` | `std_srvs/SetBool` | Switch co-speech gestures on or off |
+| `/gesture_generator/generate` | `dec_interfaces/srv/GenerateGesture` | (`gesture_generator` node) a sentence's audio in, Pepper's arm motion out |
 
 ### Service Clients
 
@@ -223,6 +264,7 @@ ros2 action send_goal /text_to_speech dec_interfaces/action/TTS "{text: 'Hello, 
 | `/naoqi_driver/load_audio_file` | `naoqi_bridge_msgs/srv/LoadAudioFile` | `file` playback mode |
 | `/naoqi_driver/unload_audio_file` | `naoqi_bridge_msgs/srv/UnloadAudioFile` | `file` playback mode |
 | `/naoqi_driver/send_audio_buffer` | `naoqi_bridge_msgs/srv/SendAudioBuffer` | `stream` playback mode |
+| `/gesture_generator/generate` | `dec_interfaces/srv/GenerateGesture` | `gesture_mode: generated` |
 
 ### Action Clients
 
@@ -347,7 +389,9 @@ For issues or questions:
 - Contact: <a href="mailto:yohatad123@gmail.com">yohatad123@gmail.com</a>
 
 ## 🧠 Pretrained Models
-Kokoro-82M is Apache-2.0 upstream; ElevenLabs is a cloud API (no weights
+Kokoro-82M is Apache-2.0 upstream; EMAGE (the gesture generator; PantoMatrix
+code, Apache-2.0, weights `haiyangliu0/emage_audio`) is used as released, not
+retrained; ElevenLabs is a cloud API (no weights
 shipped or run locally) governed by its own terms of service — see
 [MODELS.md](../MODELS.md) at the repo root for full attribution and
 licensing details on every model used across pepper4dec.
