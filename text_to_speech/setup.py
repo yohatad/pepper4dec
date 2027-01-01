@@ -18,7 +18,8 @@ setup(
     maintainer_email="yohatad123@gmail.com",
     description="Text to Speech node",
     license="",
-    scripts=["scripts/text_to_speech", "scripts/calibrate_voice_levels"],
+    scripts=["scripts/text_to_speech", "scripts/calibrate_voice_levels",
+             "scripts/gesture_generator"],
     data_files=[
         ("share/ament_index/resource_index/packages", [f"resource/{pkg}"]),
         (f"share/{pkg}", ["package.xml"]),
