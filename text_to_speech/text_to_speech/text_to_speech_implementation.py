@@ -268,20 +268,34 @@ def getkokoro_pipeline():
 
 
 def synthesize_kokoro(
-    text: str, voice: str, sample_rate: int, speed: float = 1.0
+    text: str, voice: str, sample_rate: int, speed: float = 1.0,
+    words: Optional[list] = None,
 ) -> np.ndarray:
     """
     Synthesise *text* with Kokoro-82M at *speed* (1.0 normal, below 1 slower).
 
     Returns a float32 numpy array at *sample_rate* Hz.
     The model is loaded once and cached for the process lifetime.
+    *words*, if given, gets each word's (text, start_s, end_s) in the audio:
+    Kokoro times its tokens from its own duration prediction, at no extra
+    cost (co-speech gestures place a word's gesture with them).
     """
     pipeline = getkokoro_pipeline()
 
     chunks = []
-    for _, _, audio_chunk in pipeline(text, voice=voice, speed=speed):
-        if audio_chunk is not None:
-            chunks.append(np.asarray(audio_chunk, dtype=np.float32))
+    offset_s = 0.0
+    for result in pipeline(text, voice=voice, speed=speed):
+        _, _, audio_chunk = result
+        if audio_chunk is None:
+            continue
+        audio_chunk = np.asarray(audio_chunk, dtype=np.float32)
+        if words is not None:
+            for token in getattr(result, "tokens", None) or []:
+                start, end = getattr(token, "start_ts", None), getattr(token, "end_ts", None)
+                if start is not None and end is not None:
+                    words.append((token.text, offset_s + start, offset_s + end))
+        chunks.append(audio_chunk)
+        offset_s += len(audio_chunk) / 24_000     # Kokoro's own rate
 
     if not chunks:
         return np.zeros(0, dtype=np.float32)

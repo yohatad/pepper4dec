@@ -119,6 +119,10 @@ action:
   arms go on with body-talk. Skipped if gesture_execution is not running. No
   animation in the list moves the head, so `overt_attention` keeps it on the
   visitor.
+- A sentence mentioning a bow ("bow", "bowed" ...; the `bow` group) asks
+  `/gesture_execution` for its bow (`gesture_bow_angle_deg`, 10 deg as in the
+  tours). The running gesture stops and the arms go home for it; gestures
+  resume when it ends.
 - With `elevenlabs_pepper` streamed (the default), the whole text is one
   request and each sentence's start comes from ElevenLabs' character
   timestamps. Pepper's speaker plays streamed audio ~0.6 s after it is sent, so
@@ -148,7 +152,7 @@ sentence's own audio by a pretrained co-speech gesture model:
   `/gesture_generator/generate` (`dec_interfaces/srv/GenerateGesture`). The
   `gesture_generator` node runs EMAGE (pretrained, audio only) and puts the
   speaking person's arms on Pepper's shoulder and elbow joints
-  (`gesture_retarget.py`), within their limits, from and back to the home pose.
+  within their limits, from and back to the home pose.
 - The motion plays from when the sentence's audio starts, streamed to
   `/joint_angles` (20 Hz) at `gesture_generated_speed` of the joints' top
   speed. The head is left to `overt_attention`; no nods.
@@ -161,23 +165,34 @@ sentence's own audio by a pretrained co-speech gesture model:
 - `gesture_mode` is read for each sentence:
   `ros2 param set /text_to_speech gesture_mode generated`.
 
-The generator runs in its own virtual environment (PyTorch; `VENV_GESTURE_GENERATOR`
-in `venv_map.sh`) and needs about 1.2 GB of GPU memory (it runs on the CPU too,
-slower). Set it up once; the weights (`haiyangliu0/emage_audio`) download on
-the first start:
+### Hybrid gestures (`gesture_mode: hybrid`)
 
-```bash
-python3.10 -m venv ~/ros2_ws/.venvs/gesture_generator
-cd ~/ros2_ws/.venvs/gesture_generator
-git clone https://github.com/PantoMatrix/PantoMatrix.git   # tested at c46b17d
-bin/pip install "setuptools<70" "numpy<1.24" torch==2.5.1 torchaudio==2.5.1 torchvision==0.20.1 \
-    --index-url https://download.pytorch.org/whl/cu121 --extra-index-url https://pypi.org/simple
-bin/pip install "numpy<1.24" "setuptools<70" torch==2.5.1 librosa==0.9.2 soundfile scipy \
-    scikit-learn tqdm pyyaml transformers==4.46.3 huggingface_hub "accelerate<1.3" einops timm \
-    omegaconf smplx==0.1.28
+The generated motion gives the rhythm; the sentence's keyword gesture (the
+groups above, at most one a sentence) gives the meaning, played when its word
+is heard rather than at the sentence's start: Pepper points at itself on
+"me", at the listener on "you", bows on "bow".
 
-ros2 run text_to_speech gesture_generator      # ~15 s to load, then the service is up
-```
+- The word is the first group's first listed word in the sentence (so "me"
+  before "I"). Its time comes from Kokoro's word timestamps (they come with
+  the synthesis, no extra cost), or else from its character position over the
+  voiced part of the audio.
+- A library animation starts `gesture_keyword_lead_s` (1.2 s) before its word,
+  as the Me and You ones make their point (hand at the chest, arm towards the
+  listener) 1.1-1.7 s after they start; the bow a third of its duration
+  before (gesture_execution holds still for that third); a nod 0.2 s before.
+- The stream pauses while the animation or the bow runs (they take the joints
+  from where they are), then goes on at the current time; for
+  `gesture_resume_s` (1.5 s) the arms follow it at `gesture_home_speed`, so they
+  catch up gently from where the gesture left them. A nod or head shake
+  leaves the stream running.
+- The bow is our own `/gesture_execution` goal: it pauses the stream (the arms
+  home) instead of stopping it as another node's deliberate gesture does.
+  Deliberate gestures, a moving base and `set_gestures_enabled` stop
+  everything as above.
+
+The generator is its own package, `gesture_generator` (see its README for the
+setup, its virtual environment and running it). Without it running, every
+sentence gets keyword gestures.
 
 ## 🔇 Not Hearing Itself
 
@@ -264,7 +279,7 @@ ros2 action send_goal /text_to_speech dec_interfaces/action/TTS "{text: 'Hello, 
 | `/naoqi_driver/load_audio_file` | `naoqi_bridge_msgs/srv/LoadAudioFile` | `file` playback mode |
 | `/naoqi_driver/unload_audio_file` | `naoqi_bridge_msgs/srv/UnloadAudioFile` | `file` playback mode |
 | `/naoqi_driver/send_audio_buffer` | `naoqi_bridge_msgs/srv/SendAudioBuffer` | `stream` playback mode |
-| `/gesture_generator/generate` | `dec_interfaces/srv/GenerateGesture` | `gesture_mode: generated` |
+| `/gesture_generator/generate` | `dec_interfaces/srv/GenerateGesture` | `gesture_mode: generated` or `hybrid` |
 
 ### Action Clients
 
@@ -273,7 +288,7 @@ ros2 action send_goal /text_to_speech dec_interfaces/action/TTS "{text: 'Hello, 
 | `/naoqi_driver/speech_with_feedback` | `naoqi_bridge_msgs/action/SpeechWithFeedback` | `naoqi_ros` engine |
 | `/naoqi_driver/play_audio` | `naoqi_bridge_msgs/action/PlayAudio` | `file` playback mode |
 | `/naoqi_driver/run_animation` | `naoqi_bridge_msgs/action/RunBehavior` | Co-speech gestures |
-| `/gesture_execution` | `dec_interfaces/action/Gesture` | Nod / head shake for "yes" / "no" |
+| `/gesture_execution` | `dec_interfaces/action/Gesture` | Nod / head shake for "yes" / "no", bow when a bow is mentioned |
 
 ## 🔌 Action Interface
 
@@ -312,12 +327,14 @@ text_to_speech/
 ├── launch/
 │   └── text_to_speech.launch.py
 ├── scripts/
-│   └── text_to_speech                        # venv launcher for `ros2 run`
+│   ├── text_to_speech                        # venv launcher for `ros2 run`
+│   └── calibrate_voice_levels
 ├── resource/
 │   └── text_to_speech
 ├── test/
 │   ├── test_audio_helpers.py                 # sentence splitting, durations, resampling
 │   ├── test_gesture.py                       # co-speech gesture decisions
+│   ├── test_hybrid_gesture.py                # hybrid gestures: word times, cues, streaming
 │   ├── test_flake8.py                        # ament_flake8 lint stub (colcon test)
 │   └── test_pep257.py                        # ament_pep257 lint stub (colcon test)
 ├── manual_tests/

@@ -8,19 +8,26 @@
 # Each sentence gets at most one keyword gesture: the first group, in the
 # order below, with a word or phrase in the sentence. The rest of the
 # sentence, and sentences without a keyword, get body_talk gestures. Matching
-# is on whole words, case-insensitive.
+# is on whole words, case-insensitive. In gesture_mode "hybrid" the gesture
+# plays when its word is heard: the group's first listed word the sentence
+# has (so "me" before "i").
 #
 # No animation here moves the head: overt_attention keeps it on the visitor,
 # and NAOqi's head animations (Yes_*, No_*, Great_*, Enthusiastic_* ...) go to
 # fixed angles, i.e. look away from them. A group with head_gesture (nod or
 # head_shake) instead asks gesture_execution for one around the gaze, while
-# the arms go on with body_talk.
+# the arms go on with body_talk. head_gesture: bow asks it for its bow (the
+# hips; the size the tours use), the arms at the sides meanwhile.
 
 prefix: "animations/Stand/"
 
 # No group for greetings ("hello", "goodbye"): the tours greet and wave with
 # gesture_execution, and a co-speech wave on top of it was a second one.
 keyword_groups:
+  # First: mentioning the bow (e.g. "like the bow when I greeted you") shows it.
+  - name: bow
+    words: ["bow", "bows", "bowed", "bowing"]
+    head_gesture: bow
   - name: dont_know
     words: ["don't know", "do not know", "not sure", "no idea"]
     # IDontKnow_1/_2 turn the head ~15 deg and tilt it ~26 deg; _3 leaves it to
@@ -32,15 +39,19 @@ keyword_groups:
   - name: "no"
     words: ["no", "never"]
     head_gesture: head_shake
+  # Before please and you: Pepper speaking of itself ("... looks a lot like me",
+  # "thank you for spending time with me") points at itself. Me_7 brings the
+  # hand to the middle of the chest, Me_1/_2 to its left side; Me_4 stopped
+  # 27 cm off it, low (gesture_catalogue keyframes, 2027-01-01).
+  - name: me
+    words: ["me", "myself", "my", "i'm", "i"]
+    animations: ["Gestures/Me_7", "Gestures/Me_1", "Gestures/Me_2"]
   - name: please
     words: ["please", "thank you", "thanks"]
     animations: ["Gestures/Please_1", "Gestures/Please_2", "Gestures/Please_3"]
   - name: you
     words: ["you", "your", "yours"]
     animations: ["Gestures/You_1", "Gestures/You_4", "Gestures/You_5"]
-  - name: me
-    words: ["i", "me", "my", "myself", "i'm"]
-    animations: ["Gestures/Me_1", "Gestures/Me_2", "Gestures/Me_4"]
   - name: this
     words: ["this", "here", "these"]
     animations: ["Gestures/This_1", "Gestures/This_2", "Gestures/This_3", "Gestures/This_4"]

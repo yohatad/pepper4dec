@@ -352,6 +352,7 @@ def test_our_own_head_gesture_is_not_yielded_to_but_another_goal_is():
     yielding = []
     io.lock, io.active_goals = threading.Lock(), {}
     io.own_goals = [bytes(range(16))]
+    io.bow_until = 0.0
     io.gesturer = SimpleNamespace(set_yielding=yielding.append)
     ours, other = _status(range(16), 2), _status([7] * 16, 2)
     io._on_status('/gesture_execution', SimpleNamespace(status_list=[ours]))

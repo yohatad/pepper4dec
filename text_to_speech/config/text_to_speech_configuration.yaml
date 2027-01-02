@@ -73,13 +73,20 @@ text_to_speech:
     gesture_nod_duration_ms: 2600
     gesture_shake_angle_deg: 20
     gesture_shake_duration_ms: 2200
+    # A bow when a sentence mentions one ("bow" group): the tours' size (the
+    # culture knowledge base's bow_extent_*); 5-45 deg
+    gesture_bow_angle_deg: 10
+    gesture_bow_duration_ms: 2000
     gesture_start_delay_s: 0.4           # streamed audio is heard ~0.6 s late
     # "keywords": library animations picked by the words; "generated": a motion
-    # made for each sentence's audio by gesture_generator (Kokoro voices only)
+    # made for each sentence's audio by gesture_generator (Kokoro voices only);
+    # "hybrid": that motion, paused for the keyword gesture when its word is heard
     gesture_mode: "keywords"
     gesture_generator_service: "/gesture_generator/generate"
     gesture_generated_speed: 0.6         # fraction of top joint speed
     gesture_generator_timeout_s: 1.5
+    gesture_keyword_lead_s: 1.2          # hybrid: an animation starts this before its word
+    gesture_resume_s: 1.5                # hybrid: then catch up with the motion at home speed
 
     # End of speech: the microphones stay muted until then
     speaker_lag_s: 0.6                   # streamed audio still playing

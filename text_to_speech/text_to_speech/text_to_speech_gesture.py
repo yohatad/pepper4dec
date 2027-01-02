@@ -33,6 +33,17 @@ moving base stop it, and it can be switched off. A sentence whose motion
 cannot be had in time (no service, the ElevenLabs and NAOqi voices, whose
 audio is not known before it plays) gets the keyword gestures instead.
 
+Hybrid gestures (gesture_mode "hybrid"): the generated motion gives the
+rhythm, and the sentence's keyword gesture (the same groups, plus "bow")
+plays at the time its word is heard, not at the sentence's start: the
+stream pauses while the library animation or gesture_execution's bow runs
+(those take the joints from where they are), and then goes on at the
+current time, slowly at first so the arms blend back into it. The word's
+time comes from Kokoro's word timestamps, or else from its character
+position in the sentence. A bow we ask for is our own goal: not a deliberate
+gesture to stop for, but a pause in the stream (with the arms home) until it
+ends, so the two never command the hips at once.
+
 CoSpeechGesturer holds the decisions and has no ROS dependency (tested with
 a fake player), as has GeneratedMotion. RosGestureIo connects them to
 naoqi_driver: the
@@ -52,7 +63,7 @@ within the DEC project.
 """
 
 from array import array
-from collections import deque
+from collections import deque, namedtuple
 import random
 import re
 import threading
@@ -65,8 +76,17 @@ import yaml
 # GoalStatus values of a goal that has not finished (action_msgs/GoalStatus).
 ACTIVE_GOAL_STATUSES = (1, 2, 3)   # ACCEPTED, EXECUTING, CANCELING
 
-# gesture_execution gesture types a keyword group may ask for.
-HEAD_GESTURES = ('nod', 'head_shake')
+# gesture_execution gesture types a keyword group may ask for (head_gesture;
+# the bow moves the hips, not the head, but is asked for the same way).
+HEAD_GESTURES = ('nod', 'head_shake', 'bow')
+
+# A nod or shake starts moving about this long after its goal: gesture_execution
+# first waits for the head to settle (150 ms at least).
+HEAD_GESTURE_LEAD_S = 0.2
+
+# After a bow's expected end, how long it still counts as running if its
+# result never arrives (gesture_execution stopped meanwhile).
+BOW_MARGIN_S = 2.0
 
 
 def load_gesture_config(path):
@@ -75,7 +95,7 @@ def load_gesture_config(path):
     Returns:
         dict: keyword_groups [(name, [compiled regex], [animation])],
         head_gestures {group name: 'nod' or 'head_shake'},
-        body_talk [animation], home_pose {joint: angle}.
+        body_talk [animation], home_pose {joint: angle}, prefix (of the animations).
     """
     with open(path) as f:
         raw = yaml.safe_load(f)
@@ -101,16 +121,101 @@ def load_gesture_config(path):
         raise ValueError('%s: body_talk is empty' % path)
     home = {str(k): float(v) for k, v in raw.get('home_pose', {}).items()}
     return {'keyword_groups': groups, 'head_gestures': head_gestures,
-            'body_talk': body_talk, 'home_pose': home}
+            'body_talk': body_talk, 'home_pose': home, 'prefix': prefix}
+
+
+def keyword_match(sentence, groups):
+    """
+    Find the sentence's keyword: (group name, animations, word, character index), or None.
+
+    Groups are tried in their order; within one, its words in their order, so
+    the first listed word the sentence has wins (e.g. "me" before "i"), at
+    its first occurrence. The index is into sentence itself.
+    """
+    text = sentence.lower().replace('’', "'")    # same length: indices hold
+    for name, patterns, animations in groups:
+        for p in patterns:
+            m = p.search(text)
+            if m:
+                return name, animations, sentence[m.start():m.end()], m.start()
+    return None
 
 
 def keyword_group(sentence, groups):
     """Return (group name, animations) of the first group with a word in sentence, or None."""
-    text = sentence.lower().replace('’', "'")
-    for name, patterns, animations in groups:
-        if any(p.search(text) for p in patterns):
-            return name, animations
-    return None
+    match = keyword_match(sentence, groups)
+    return match[:2] if match else None
+
+
+def voiced_span(audio, rate, threshold=0.05):
+    """
+    (start, end) seconds of the part of audio above silence.
+
+    Kokoro leaves silence before and after a sentence; words spread over the
+    voiced part only. threshold is a fraction of the audio's peak.
+    """
+    a = np.abs(np.asarray(audio, dtype=np.float32))
+    if rate <= 0 or a.size == 0:
+        return 0.0, 0.0
+    loud = np.nonzero(a > threshold * a.max())[0] if a.max() > 0 else []
+    if len(loud) == 0:
+        return 0.0, a.size / rate
+    return loud[0] / rate, (loud[-1] + 1) / rate
+
+
+def word_time(sentence, index, duration_s, words=None, voiced=None):
+    """
+    Seconds into the sentence's audio at which the word at character index is heard.
+
+    words: the voice's word timestamps [(text, start_s, end_s)] in order, as
+    Kokoro gives them; the one at index is found by locating each word in
+    the sentence. Without them, or when that fails: the index's share of the
+    sentence's characters, spread over voiced = (start_s, end_s), the voiced
+    part of the audio (default: all of duration_s).
+    """
+    if words:
+        cursor, best = 0, None
+        text = sentence.lower()
+        for w, start, _end in words:
+            w = str(w).lower().strip()
+            at = text.find(w, cursor) if w else -1
+            if at < 0:
+                continue          # not in the text as written (normalised): skip it
+            if at > index:
+                break
+            best, cursor = start, at + len(w)
+        if best is not None:
+            return float(best)
+    start, end = voiced if voiced is not None else (0.0, duration_s)
+    share = index / max(len(sentence), 1)
+    return start + share * max(end - start, 0.0)
+
+
+# A keyword gesture placed in a generated motion (hybrid mode): offset_s after
+# the motion's start (when its audio is heard) it starts; kind is "animation"
+# (options: library animations) or a gesture_execution gesture ("nod",
+# "head_shake", "bow").
+Cue = namedtuple('Cue', 'offset_s group word kind options')
+
+
+def plan_cue(sentence, groups, head_gestures, duration_s, leads, words=None, voiced=None):
+    """
+    The sentence's meaningful gesture, placed to lead its word; None without one.
+
+    head_gestures: {group name: gesture_execution type}. leads: {kind: seconds
+    the gesture starts before its word}, e.g. a library animation makes its
+    point (the hand at the chest for "me") 1.1-1.7 s after it starts, and
+    gesture_execution's bow holds still for its first third.
+    """
+    match = keyword_match(sentence, groups)
+    if match is None:
+        return None
+    name, animations, word, index = match
+    kind = head_gestures.get(name, 'animation')
+    if kind == 'animation' and not animations:
+        return None
+    t = word_time(sentence, index, duration_s, words, voiced)
+    return Cue(max(0.0, t - leads.get(kind, 0.0)), name, word, kind, list(animations))
 
 
 class CoSpeechGesturer:
@@ -304,27 +409,181 @@ class GeneratedMotion:
         return now - self.start >= self.duration
 
 
+class MotionStreamer:
+    """
+    Plays generated motions, pausing one for its keyword gesture (modes generated, hybrid).
+
+    step() is called about 20 times a second. A sentence's motion plays from
+    its start; its cue (plan_cue), if any, fires once when due: a library
+    animation or gesture_execution's bow holds the stream (nothing is
+    streamed, so the two never command a joint at once) until it ends, and
+    the stream then goes on at the current time, for resume_s at only
+    resume_speed: the gesture ends up to ~1.2 rad from the motion's pose,
+    and at the full speed the arms would jump there (~4 rad/s); at ~1.1 rad/s
+    they are back with it in 1.5 s.
+    A nod or head shake only moves the head: the stream goes on.
+
+    Args:
+        io: publish(names, pose, speed); start(name), busy(), cancel() (the
+            animation player); bow(), bowing(); head_gesture(kind);
+            send_home(); hips_upright(names).
+        speed: fraction of the joints' top speed the motion is streamed at.
+        late_s: a cue that cannot fire within this of its time is dropped.
+        rng: random.Random choosing among a cue's animations.
+    """
+
+    HIPS = ('HipPitch', 'HipRoll')
+
+    def __init__(self, io, speed, resume_s=1.5, resume_speed=0.15, late_s=1.0, rng=None,
+                 logger=None):
+        """Start with nothing to play."""
+        self.io = io
+        self.speed = float(speed)
+        self.resume_s = float(resume_s)
+        self.resume_speed = float(resume_speed)
+        self.late_s = float(late_s)
+        self.rng = rng or random.Random()
+        self.logger = logger
+        self.lock = threading.Lock()
+        self.motion = None        # the GeneratedMotion playing
+        self.cue = None           # its Cue, until it fires
+        self.holding = None       # 'animation' or 'bow' while that owns the joints
+        self.resumed_at = None    # when the stream last came back from a hold
+
+    def play(self, motion, cue=None):
+        """Play motion from its start (replacing the last one), with its keyword gesture."""
+        with self.lock:
+            self.motion, self.cue = motion, cue
+
+    def clear(self):
+        """Forget the motion and its cue (a running keyword gesture goes on)."""
+        with self.lock:
+            self.motion, self.cue = None, None
+
+    def holding_animation(self):
+        """True while a keyword animation of ours holds the stream."""
+        with self.lock:
+            return self.holding == 'animation'
+
+    def step(self, now, allowed, yielding):
+        """
+        Advance one tick; False when there is nothing to play (the keyword gesturer's turn).
+
+        allowed: gestures are on, no deliberate gesture of another node runs
+        (yielding) and the base stands still.
+        """
+        with self.lock:
+            motion, cue, holding = self.motion, self.cue, self.holding
+        if motion is None and holding is None:
+            return False
+        io = self.io
+        names = motion.names if motion is not None else list(self.HIPS)
+        if not allowed:
+            with self.lock:
+                self.motion = self.cue = self.holding = None
+            if holding == 'animation':
+                io.cancel()
+            if not yielding:     # a deliberate gesture takes the body where it is
+                io.send_home()
+                io.hips_upright(names)
+            self._log('generated gesture stopped')
+            return True
+
+        due = cue is not None and motion is not None and now >= motion.start + cue.offset_s
+        if holding is not None:
+            if io.busy() if holding == 'animation' else io.bowing():
+                if due and holding == 'animation':
+                    io.cancel()      # an earlier sentence's gesture makes way for this one
+                if due and now - (motion.start + cue.offset_s) > self.late_s:
+                    with self.lock:
+                        self.cue = None
+                return True
+            with self.lock:
+                self.holding = None
+                self.resumed_at = now
+            if motion is None or motion.finished(now):
+                # Nothing to blend back into: the arms go home from the gesture's end pose.
+                with self.lock:
+                    self.motion = self.cue = None
+                io.send_home()
+                io.hips_upright(names)
+                return True
+            if holding == 'animation':
+                # The animation also moved joints the stream does not command (hands,
+                # wrists, knee): home for them; the stream's own joints follow it below.
+                io.send_home()
+                io.hips_upright(['KneePitch'])
+
+        if due:
+            with self.lock:
+                self.cue = None
+            if now - (motion.start + cue.offset_s) <= self.late_s and self._fire(cue):
+                return True
+
+        if motion.finished(now):
+            with self.lock:
+                self.motion = self.cue = None   # it ends at the home pose
+            return True
+        pose = motion.pose(now)
+        if pose is not None:
+            speed = self.speed
+            if self.resumed_at is not None and now - self.resumed_at < self.resume_s:
+                speed = self.resume_speed        # catching up with the motion, gently
+            io.publish(motion.names, pose, speed)
+        return True
+
+    def _fire(self, cue):
+        """Start the cue's gesture; True if it now holds the stream."""
+        if cue.kind == 'animation':
+            name = self.rng.choice(cue.options)
+            self._log('hybrid: "%s" -> %s' % (cue.word, name))
+            self.io.start(name)
+            hold = 'animation'
+        elif cue.kind == 'bow':
+            self._log('hybrid: "%s" -> bow' % cue.word)
+            self.io.bow()
+            hold = 'bow'
+        else:
+            self._log('hybrid: "%s" -> %s' % (cue.word, cue.kind))
+            self.io.head_gesture(cue.kind)
+            return False
+        with self.lock:
+            self.holding = hold
+        return True
+
+    def _log(self, msg):
+        if self.logger is not None:
+            self.logger(msg)
+
+
 class RosGestureIo:
     """Connects a CoSpeechGesturer to naoqi_driver and the watched actions.
 
     Implements the player interface (start/busy/cancel) on the
-    /naoqi_driver/run_animation action, head gestures on gesture_execution's
-    action, sends the home pose on /joint_angles, and runs the gesturer's
-    step() on a timer.
+    /naoqi_driver/run_animation action, head gestures and the bow on
+    gesture_execution's action, sends the home pose and generated motions on
+    /joint_angles, and runs the streamer's or else the gesturer's step() on a
+    timer.
     """
 
     def __init__(self, node, config, run_animation_action, joint_angles_topic, cmd_vel_topic,
                  yield_to_actions, home_speed, callback_group, logger,
                  head_gesture_action='/gesture_execution',
                  head_gestures=None, mode=lambda: 'keywords', generator_service='',
-                 generated_speed=0.6, generator_timeout_s=1.5):
+                 generated_speed=0.6, generator_timeout_s=1.5, keyword_lead_s=1.2,
+                 resume_s=1.5):
         """Create the action clients, publisher, subscriptions and the 20 Hz timer.
 
-        mode: returns "keywords" or "generated" (read for each sentence).
+        mode: returns "keywords", "generated" or "hybrid" (read for each sentence).
+        head_gestures: {kind: (angle in degrees, duration in ms)} for 'nod',
+        'head_shake' and 'bow'.
         generator_service: the GenerateGesture service ("" = none).
         generated_speed: fraction of the joints' top speed the arms follow a
         generated motion with. generator_timeout_s: how long a sentence waits
         for its motion before it gets keyword gestures instead.
+        keyword_lead_s: (hybrid) how long before its word a library animation
+        starts. resume_s: (hybrid) how long after a keyword gesture the stream
+        goes at home_speed, so the arms catch up with it gently.
         """
         from action_msgs.msg import GoalStatusArray
         from dec_interfaces.action import Gesture
@@ -348,9 +607,12 @@ class RosGestureIo:
         self.head_client = ActionClient(node, Gesture, head_gesture_action,
                                         callback_group=callback_group)
         # kind -> (angle in degrees, duration in ms)
-        self.head_gestures = head_gestures or {'nod': (23, 2600), 'head_shake': (20, 2200)}
-        # Our head gestures' goal ids: not deliberate gestures to yield to.
+        self.head_gestures = {'nod': (23, 2600), 'head_shake': (20, 2200), 'bow': (10, 2000)}
+        self.head_gestures.update(head_gestures or {})
+        # Our head gestures' and bows' goal ids: not deliberate gestures to yield to.
         self.own_goals = deque(maxlen=16)
+        self.bow_until = 0.0          # our bow runs until then (monotonic), or its result
+        self.foreign_active = False   # another node's deliberate gesture runs
         self.joint_pub = node.create_publisher(JointAnglesWithSpeed, joint_angles_topic, 10)
         self.lock = threading.Lock()
         self.goal_handle = None
@@ -381,16 +643,24 @@ class RosGestureIo:
         self.generator_service = generator_service
         self.warned_generator = False
         self.next_motion = None       # (names, fps, angles) for the sentence about to play
-        self.motion = None            # the GeneratedMotion playing
+        self.next_timing = None       # (duration_s, words, voiced span) of its audio
+        self.config = config
+        # A library animation starts keyword_lead_s before its word; gesture_execution's bow
+        # holds still for its first third, a nod or shake waits for the head to settle.
+        self.leads = {'animation': float(keyword_lead_s),
+                      'bow': self.head_gestures['bow'][1] / 3000.0,
+                      'nod': HEAD_GESTURE_LEAD_S, 'head_shake': HEAD_GESTURE_LEAD_S}
 
         self.gesturer = CoSpeechGesturer(
             self, self.send_home, config, head_gesture=self.head_gesture, logger=logger)
+        self.streamer = MotionStreamer(self, generated_speed, resume_s=resume_s,
+                                       resume_speed=self.home_speed, logger=logger)
         self.timer = node.create_timer(0.05, self._tick, callback_group=callback_group)
 
     def destroy(self):
         """Stop the gesture and release the ROS interfaces."""
         self.cancel()
-        self.motion = None
+        self.streamer.clear()
         if self.generator is not None:
             self.node.destroy_client(self.generator)
         self.node.destroy_timer(self.timer)
@@ -457,10 +727,16 @@ class RosGestureIo:
             self.goal_handle = None
 
     def head_gesture(self, kind):
-        """Ask gesture_execution for a 'nod' or 'head_shake' (does not wait)."""
+        """Ask gesture_execution for a 'nod', 'head_shake' or 'bow' (does not wait)."""
         if not self.head_client.server_is_ready():
             self.logger('head gesture %s skipped: gesture_execution is not running' % kind)
             return
+        if kind == 'bow':
+            # The bow moves the hips: a library animation or generated motion would fight
+            # it. Stop the one running and bring the arms to the sides; bowing() then
+            # holds both off (the keyword gesturer yields, the streamer pauses).
+            self.cancel()
+            self.send_home()
         goal = self.Gesture.Goal()
         goal.gesture_type = kind
         angle, duration = self.head_gestures[kind]
@@ -468,7 +744,34 @@ class RosGestureIo:
         goal_id = uuid.uuid4().bytes
         with self.lock:
             self.own_goals.append(goal_id)   # before sending: its status may come first
-        self.head_client.send_goal_async(goal, goal_uuid=self.UUID(uuid=list(goal_id)))
+            if kind == 'bow':
+                self.bow_until = time.monotonic() + duration / 1000.0 + BOW_MARGIN_S
+        future = self.head_client.send_goal_async(goal, goal_uuid=self.UUID(uuid=list(goal_id)))
+        if kind == 'bow':
+            future.add_done_callback(self._on_bow_response)
+
+    def bow(self):
+        """Ask gesture_execution to bow, without waiting for it."""
+        self.head_gesture('bow')
+
+    def bowing(self):
+        """True while our bow runs."""
+        with self.lock:
+            return time.monotonic() < self.bow_until
+
+    def _on_bow_response(self, future):
+        try:
+            handle = future.result()
+        except Exception:     # transport failure
+            handle = None
+        if handle is None or not handle.accepted:
+            self._bow_ended(None)
+            return
+        handle.get_result_async().add_done_callback(self._bow_ended)
+
+    def _bow_ended(self, _future):
+        with self.lock:
+            self.bow_until = 0.0
 
     # ── other inputs ────────────────────────────────────────────────────────
 
@@ -486,8 +789,9 @@ class RosGestureIo:
             active = sum(1 for s in msg.status_list if s.status in ACTIVE_GOAL_STATUSES
                          and bytes(s.goal_info.goal_id.uuid) not in self.own_goals)
             self.active_goals[action] = active
-            yielding = any(self.active_goals.values())
-        self.gesturer.set_yielding(yielding)
+            self.foreign_active = any(self.active_goals.values())
+        # Our own bow also keeps the keyword gestures off the joints while it runs.
+        self.gesturer.set_yielding(self.foreign_active or self.bowing())
 
     def _on_cmd_vel(self, msg):
         if abs(msg.linear.x) + abs(msg.linear.y) + abs(msg.angular.z) > 1e-3:
@@ -495,15 +799,18 @@ class RosGestureIo:
 
     # ── generated gestures ──────────────────────────────────────────────────
 
-    def prepare(self, audio, rate):
+    def prepare(self, audio, rate, words=None):
         """
         Ask for the motion of a sentence whose audio is about to play; True if had.
 
         Called from the playback thread (it waits for the answer, at most
-        generator_timeout_s). Does nothing in the "keywords" mode.
+        generator_timeout_s). Does nothing in the "keywords" mode. words:
+        the voice's word timestamps [(text, start_s, end_s)], if it gives
+        them (Kokoro), to place the hybrid mode's keyword gesture.
         """
         self.next_motion = None
-        if self.mode() != 'generated' or self.generator is None:
+        self.next_timing = None
+        if self.mode() not in ('generated', 'hybrid') or self.generator is None:
             return False
         if not self.generator.service_is_ready():
             if not self.warned_generator:
@@ -530,53 +837,62 @@ class RosGestureIo:
                         % (result.message if result is not None else 'no answer'))
             return False
         self.next_motion = (list(result.joint_names), result.fps, list(result.angles))
+        self.next_timing = (len(audio) / float(rate), list(words or []),
+                            voiced_span(audio, rate))
         self.logger('generated gesture: %.1f s of motion in %.2f s'
                     % (len(result.angles) / max(len(result.joint_names), 1) / result.fps,
                        time.monotonic() - asked))
         return True
 
     def sentence_started(self, sentence, lead_s=0.0):
-        """A sentence's audio starts now, heard lead_s later: its generated motion, or keywords."""
+        """A sentence's audio starts now, heard lead_s later: its generated motion, or keywords.
+
+        In the hybrid mode the motion carries the sentence's keyword gesture,
+        placed at its word.
+        """
         prepared, self.next_motion = self.next_motion, None
+        timing, self.next_timing = self.next_timing, None
         if prepared is None:
-            with self.lock:
-                self.motion = None
+            self.streamer.clear()
             self.gesturer.sentence_started(sentence)
             return
-        self.cancel()              # a keyword gesture of an earlier sentence
-        with self.lock:
-            self.motion = GeneratedMotion(*prepared, start=time.monotonic() + lead_s)
+        if not self.streamer.holding_animation():
+            self.cancel()          # body talk of an earlier sentence without a motion
+        cue = None
+        if self.mode() == 'hybrid' and timing is not None:
+            duration, words, voiced = timing
+            cue = plan_cue(sentence, self.config['keyword_groups'],
+                           self.config['head_gestures'], duration, self.leads, words, voiced)
+            if cue is not None:
+                self.logger('hybrid: "%s" (%s) at %.2f s into "%s"'
+                            % (cue.word, cue.group, cue.offset_s, sentence[:60]))
+        self.streamer.play(GeneratedMotion(*prepared, start=time.monotonic() + lead_s), cue)
 
-    def _tick_generated(self):
-        """Play the generated motion; False when there is none (the gesturer's turn)."""
-        with self.lock:
-            motion = self.motion
-        if motion is None:
-            return False
-        g = self.gesturer
-        now = time.monotonic()
-        if not g.enabled or g.yielding or g.base_moving:
-            with self.lock:
-                self.motion = None
-            if not g.yielding:
-                self.send_home()   # a deliberate gesture takes the arms where they are
-            self.logger('generated gesture stopped')
-            return True
-        if motion.finished(now):
-            with self.lock:
-                self.motion = None   # it ends at the home pose
-            return True
-        pose = motion.pose(now)
-        if pose is not None:
+    def publish(self, names, pose, speed):
+        """Stream one pose of a generated motion on /joint_angles."""
+        msg = self.JointAnglesWithSpeed()
+        msg.joint_names = list(names)
+        msg.joint_angles = [float(v) for v in pose]
+        msg.speed = float(speed)
+        msg.relative = 0
+        self.joint_pub.publish(msg)
+
+    def hips_upright(self, names):
+        """Bring the hips (and knee) among names back upright (before driving)."""
+        hips = [n for n in names if n in MotionStreamer.HIPS + ('KneePitch',)]
+        if hips:
             msg = self.JointAnglesWithSpeed()
-            msg.joint_names = motion.names
-            msg.joint_angles = [float(v) for v in pose]
-            msg.speed = self.generated_speed
+            msg.joint_names = hips
+            msg.joint_angles = [0.0] * len(hips)
+            msg.speed = self.home_speed
             msg.relative = 0
             self.joint_pub.publish(msg)
-        return True
 
     def _tick(self):
-        self.gesturer.set_base_moving(time.monotonic() - self.last_motion < 1.0)
-        if not self._tick_generated():
-            self.gesturer.step()
+        now = time.monotonic()
+        g = self.gesturer
+        g.set_base_moving(now - self.last_motion < 1.0)
+        g.set_yielding(self.foreign_active or self.bowing())
+        allowed = g.enabled and not self.foreign_active and not g.base_moving
+        if not self.streamer.step(now, allowed, self.foreign_active):
+            g.step()

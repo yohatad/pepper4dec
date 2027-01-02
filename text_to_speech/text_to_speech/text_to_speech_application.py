@@ -56,7 +56,8 @@ Actions:
     /gesture_execution, /animate_behavior (status topics)
         Watched: while either has an active goal, co-speech gestures stop
         and wait (deliberate gestures take priority). /gesture_execution
-        is also a client: the nod and head_shake for "yes" and "no".
+        is also a client: the nod and head_shake for "yes" and "no", and a
+        bow when a sentence mentions one (our own goals: not waited for).
     /naoqi_driver/play_audio (naoqi_bridge_msgs/action/PlayAudio)
         Client used to play an uploaded audio file on Pepper's speakers.
     /text_to_speech (dec_interfaces/action/TTS)
@@ -121,12 +122,25 @@ text_to_speech_configuration.yaml at launch or `ros2 param set` at runtime):
     gesture_shake_angle_deg (int, default: 20)
     gesture_shake_duration_ms (int, default: 2200)
         The nod ("yes") and head shake ("no") asked of gesture_execution.
+    gesture_bow_angle_deg (int, default: 10)
+    gesture_bow_duration_ms (int, default: 2000)
+        The bow asked of gesture_execution when a sentence mentions one.
     gesture_mode (str, default: "keywords")
         "keywords": animations of Pepper's library picked by the sentence's
         words (gesture_config). "generated": the arms follow a motion made for
         each sentence's audio by the gesture_generator service (a pretrained
         co-speech gesture model); Kokoro voices only, other voices and a
-        sentence whose motion is late get keyword gestures. Read per sentence.
+        sentence whose motion is late get keyword gestures. "hybrid": the
+        generated motion, paused for the sentence's keyword gesture at the
+        time its word is heard. Read per sentence.
+    gesture_keyword_lead_s (float, default: 1.2)
+        Hybrid: a library animation starts this long before its word (the
+        Me and You ones reach the hand at the chest, the arm towards the
+        listener, 1.1-1.7 s after they start).
+    gesture_resume_s (float, default: 1.5)
+        Hybrid: after a keyword gesture the arms catch up with the generated
+        motion at gesture_home_speed for this long, then follow it at
+        gesture_generated_speed.
     gesture_generator_service (str, default: "/gesture_generator/generate")
     gesture_generated_speed (float, default: 0.6)
         Fraction of the joints' top speed the arms follow a generated motion with.
@@ -319,11 +333,15 @@ class TextToSpeechNode(LifecycleNode):
         self.declare_parameter("gesture_nod_duration_ms", 2600)
         self.declare_parameter("gesture_shake_angle_deg", 20)
         self.declare_parameter("gesture_shake_duration_ms", 2200)
+        self.declare_parameter("gesture_bow_angle_deg", 10)
+        self.declare_parameter("gesture_bow_duration_ms", 2000)
         self.declare_parameter("gesture_start_delay_s", 0.4)
         self.declare_parameter("gesture_mode", "keywords")
         self.declare_parameter("gesture_generator_service", "/gesture_generator/generate")
         self.declare_parameter("gesture_generated_speed", 0.6)
         self.declare_parameter("gesture_generator_timeout_s", 1.5)
+        self.declare_parameter("gesture_keyword_lead_s", 1.2)
+        self.declare_parameter("gesture_resume_s", 1.5)
         # When Pepper has really finished speaking (mic unmute, action result)
         self.declare_parameter("speaker_lag_s", 0.6)
         self.declare_parameter("echo_tail_s", 0.3)
@@ -598,13 +616,15 @@ class TextToSpeechNode(LifecycleNode):
             head_gestures={
                 kind: (p(f"gesture_{name}_angle_deg").value,
                        p(f"gesture_{name}_duration_ms").value)
-                for kind, name in (("nod", "nod"), ("head_shake", "shake"))},
+                for kind, name in (("nod", "nod"), ("head_shake", "shake"), ("bow", "bow"))},
             callback_group=self._gesture_cb_group,
             logger=self._vlog,
             mode=lambda: str(self.get_parameter("gesture_mode").value),
             generator_service=p("gesture_generator_service").value,
             generated_speed=float(p("gesture_generated_speed").value),
-            generator_timeout_s=float(p("gesture_generator_timeout_s").value))
+            generator_timeout_s=float(p("gesture_generator_timeout_s").value),
+            keyword_lead_s=float(p("gesture_keyword_lead_s").value),
+            resume_s=float(p("gesture_resume_s").value))
         self.gestures.gesturer.set_enabled(enabled)
         self.get_logger().info(
             f"{self.node_name}: co-speech gestures {'on' if enabled else 'off'} "
@@ -634,10 +654,13 @@ class TextToSpeechNode(LifecycleNode):
             return self.gesture_start_delay_s
         return 0.0
 
-    def prepare_gestures(self, audio):
-        """The sentence's audio is known before it plays: its generated gesture, if asked for."""
+    def prepare_gestures(self, audio, words=None):
+        """The sentence's audio is known before it plays: its generated gesture, if asked for.
+
+        words: Kokoro's word timestamps, to place the hybrid mode's keyword gesture.
+        """
         if self.gestures is not None:
-            self.gestures.prepare(audio, self.sample_rate)
+            self.gestures.prepare(audio, self.sample_rate, words)
 
     def show_subtitle(self, sentence: str):
         """The sentence heard now as the tablet's subtitle ("" clears it)."""
@@ -927,15 +950,16 @@ class TextToSpeechNode(LifecycleNode):
         self._vlog(
             f"{self.node_name}: [kokoro_local] synthesising: '{sentence}'"
         )
+        words = []
         try:
             audio = synthesize_kokoro(
                 sentence, self.voice, self.sample_rate,
-                speed=self.voice_setting("kokoro_speed"),
+                speed=self.voice_setting("kokoro_speed"), words=words,
             )
         except RuntimeError as e:
             self.get_logger().error(str(e))
             return
-        self.prepare_gestures(audio)
+        self.prepare_gestures(audio, words)
 
         self.set_mic_enabled(False)
         try:
@@ -972,15 +996,16 @@ class TextToSpeechNode(LifecycleNode):
         )
 
         # 1. Synthesise
+        words = []
         try:
             audio = synthesize_kokoro(
                 sentence, self.voice, self.sample_rate,
-                speed=self.voice_setting("kokoro_speed"),
+                speed=self.voice_setting("kokoro_speed"), words=words,
             )
         except RuntimeError as e:
             self.get_logger().error(str(e))
             return
-        self.prepare_gestures(audio)
+        self.prepare_gestures(audio, words)
 
         # 2. Encode to WAV bytes in memory
         wav_bytes = audio_to_wav_bytes(audio, self.sample_rate)
