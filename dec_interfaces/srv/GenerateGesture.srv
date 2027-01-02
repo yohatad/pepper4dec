@@ -3,9 +3,10 @@
 # Service: /gesture_generator/generate  (gesture_generator)
 #
 # Speech audio in, Pepper's arm motion for it out: a pretrained co-speech
-# gesture model (EMAGE) moves a speaking person's body to the audio, and the
-# arms are retargeted onto Pepper's shoulder and elbow joints, within their
-# limits, starting and ending at the co-speech home pose. text_to_speech's
+# gesture model (EMAGE) moves a speaking person's body to the audio; the arms
+# are retargeted onto Pepper's shoulder and elbow joints and the torso's sway
+# onto its hips (HipPitch, HipRoll), within their limits, starting and ending
+# at the co-speech home pose. text_to_speech's
 # gesture_mode "generated" asks for each sentence and plays the motion from
 # when its audio starts.
 

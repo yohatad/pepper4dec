@@ -1,12 +1,17 @@
-"""gesture_retarget.py
+"""gesture_generator_utilities.py
 
-A speaking person's arm motion (SMPL-X, as the EMAGE model writes it) on
-Pepper's arms, for the gesture_generator.
+Retargeting for the gesture_generator: a speaking person's motion on Pepper.
+
+The person's motion comes as SMPL-X poses, as the EMAGE model writes them.
 
 For each arm, the directions of the upper arm and the forearm in the chest's
 frame give Pepper's ShoulderPitch and ShoulderRoll (upper arm) and ElbowYaw
 and ElbowRoll (forearm), as Pepper's arms have these four joints in that
 order. Only the directions are used, so the person's size does not matter.
+The torso's sway (the chest's lean on the pelvis, about the sentence's own
+median, as the model's skeleton leans forward throughout) drives Pepper's
+HipPitch and HipRoll, kept small: the base balances Pepper. It has no waist
+twist.
 The angles are kept in Pepper's joint limits, smoothed, no joint turns faster
 than max_speed, and the arms come from and go back to the co-speech home
 pose. The head is left alone (overt_attention keeps it on the visitor).
@@ -15,16 +20,21 @@ Frames: SMPL-X's chest has x to the person's left, y up, z forward; Pepper's
 torso x forward, y to its left, z up. Checked against Pepper's kinematics
 (pepper_simulation's URDF): 2000 random arm poses come back within 0.001 deg.
 
-Author: Yohannes Tadesse Haile
+Author:      Yohannes Tadesse Haile
 Affiliation: Carnegie Mellon University Africa
-Email: yohatad123@gmail.com
-Date: January 1, 2027
-Version: v1.0
+Email:       dec-pepper-tour@andrew.cmu.edu
+Date:        January 1, 2027
+Version:     v1.0
 
 Copyright (C) 2027 Carnegie Mellon University Africa
-This software is provided 'as-is' for research and educational purposes
-within the DEC project.
+This software is provided 'as-is' for research and
+educational purposes within the DEC project.
 """
+
+# Standard library
+from typing import Dict, List, Optional, Tuple, Union
+
+# Third-party
 import numpy as np
 
 FPS = 30
@@ -40,6 +50,10 @@ LIMITS = {
     'RShoulderPitch': (-2.086, 2.086), 'RShoulderRoll': (-1.562, -0.009),
     'RElbowYaw': (-2.086, 2.086), 'RElbowRoll': (0.009, 1.562)}
 ARM_JOINTS = ['ShoulderPitch', 'ShoulderRoll', 'ElbowYaw', 'ElbowRoll']
+# Pepper's hips for the torso's sway, rad: a small range (HipPitch positive
+# leans back, HipRoll positive to Pepper's left), upright at rest
+HIP_LIMITS = {'HipPitch': (-0.15, 0.15), 'HipRoll': (-0.10, 0.10)}
+HIP_REST = {'HipPitch': 0.0, 'HipRoll': 0.0}
 # Pepper's elbow joints sit on the upper arm turned 9 deg about its pitch axis
 # (the ElbowYaw joint's origin in pepper_harmonic.urdf)
 ELBOW_MOUNT = np.radians(-9.0)
@@ -47,7 +61,7 @@ _cm, _sm = np.cos(ELBOW_MOUNT), np.sin(ELBOW_MOUNT)
 ELBOW_FRAME = np.array([[_cm, 0, _sm], [0, 1, 0], [-_sm, 0, _cm]])
 
 
-def axis_angle_to_matrix(v):
+def axis_angle_to_matrix(v: np.ndarray) -> np.ndarray:
     """Rotation matrices (..., 3, 3) of axis-angle vectors (..., 3)."""
     angle = np.linalg.norm(v, axis=-1, keepdims=True)
     axis = v / np.maximum(angle, 1e-9)
@@ -60,12 +74,12 @@ def axis_angle_to_matrix(v):
         np.stack([z * x * C - y * s, z * y * C + x * s, c + z * z * C], -1)], -2)
 
 
-def smplx_to_pepper(v):
+def smplx_to_pepper(v: np.ndarray) -> np.ndarray:
     """A direction in SMPL-X's chest frame, in Pepper's torso frame."""
     return np.stack([v[..., 2], v[..., 0], v[..., 1]], -1)
 
 
-def arm_directions(poses):
+def arm_directions(poses: np.ndarray) -> Dict[str, Tuple[np.ndarray, np.ndarray]]:
     """(T, 3) upper arm and forearm unit directions per side, in Pepper's torso frame.
 
     poses: (T, 165) SMPL-X axis-angle. In the rest pose (T pose) the left
@@ -81,7 +95,21 @@ def arm_directions(poses):
     return out
 
 
-def arm_angles(u, f, side, yaw_hint=0.0):
+def torso_lean(poses: np.ndarray) -> Tuple[np.ndarray, np.ndarray]:
+    """
+    The chest's forward and leftward lean on the pelvis, rad, per frame.
+
+    From the spine's three joints (the pelvis's own turn and lean, the
+    person's stance, left out), in Pepper's frame.
+    """
+    R = axis_angle_to_matrix(poses[:, :66].reshape(-1, 22, 3))
+    chest = R[:, SPINE1] @ R[:, SPINE2] @ R[:, SPINE3]
+    up = smplx_to_pepper(chest @ np.array([0.0, 1.0, 0.0]))
+    return np.arctan2(up[:, 0], up[:, 2]), np.arctan2(up[:, 1], up[:, 2])
+
+
+def arm_angles(u: np.ndarray, f: np.ndarray, side: str,
+               yaw_hint: float = 0.0) -> Tuple[float, float, float, float]:
     """Pepper's shoulder pitch, shoulder roll, elbow yaw, elbow roll for one frame.
 
     u, f: the upper arm's and the forearm's unit directions in the torso frame.
@@ -108,7 +136,8 @@ def arm_angles(u, f, side, yaw_hint=0.0):
     return pitch, roll, yaw, elbow
 
 
-def arm_forward(pitch, roll, yaw, elbow):
+def arm_forward(pitch: float, roll: float, yaw: float,
+                elbow: float) -> Tuple[np.ndarray, np.ndarray]:
     """
     The upper arm's and the forearm's unit directions for Pepper's arm angles.
 
@@ -116,7 +145,7 @@ def arm_forward(pitch, roll, yaw, elbow):
     pitch about y, roll about z, the elbow's mount, elbow yaw about x, elbow
     roll about z), in the torso frame.
     """
-    def rot(axis, a):
+    def rot(axis: str, a: float) -> np.ndarray:
         c, s = np.cos(a), np.sin(a)
         if axis == 'x':
             return np.array([[1, 0, 0], [0, c, -s], [0, s, c]])
@@ -129,7 +158,7 @@ def arm_forward(pitch, roll, yaw, elbow):
     return shoulder @ x, shoulder @ ELBOW_FRAME @ rot('x', yaw) @ rot('z', elbow) @ x
 
 
-def smooth(values, window):
+def smooth(values: np.ndarray, window: int) -> np.ndarray:
     """A centred moving average over window frames (edges held)."""
     if window <= 1:
         return values
@@ -141,8 +170,9 @@ def smooth(values, window):
                      for j in range(values.shape[1])], 1)
 
 
-def limit_speed(values, max_speed, fps=FPS):
-    """No joint faster than max_speed rad/s."""
+def limit_speed(values: np.ndarray, max_speed: Union[float, np.ndarray],
+                fps: int = FPS) -> np.ndarray:
+    """No joint faster than max_speed rad/s (one value, or one per column)."""
     out = values.copy()
     step = max_speed / fps
     for t in range(1, len(out)):
@@ -150,7 +180,10 @@ def limit_speed(values, max_speed, fps=FPS):
     return out
 
 
-def retarget(poses, fps=FPS, amplitude=1.0, window=5, max_speed=2.0, home=None, blend_s=0.6):
+def retarget(poses: np.ndarray, fps: int = FPS, amplitude: float = 0.4, window: int = 9,
+             max_speed: float = 1.2, home: Optional[Dict[str, float]] = None,
+             blend_s: float = 0.5, hip_gain: float = 0.7, hip_window: int = 31,
+             hip_max_speed: float = 0.25) -> Tuple[List[str], np.ndarray]:
     """
     Pepper's arm joint angles for an SMPL-X motion: (names, (T, n) angles in rad).
 
@@ -158,7 +191,14 @@ def retarget(poses, fps=FPS, amplitude=1.0, window=5, max_speed=2.0, home=None, 
     person moved). home: Pepper's resting angles for joints not retargeted
     and the centre amplitude scales about (the co-speech home pose). The
     arms come from home over the first blend_s seconds and go back to it
-    over the last: the generated motion starts and ends anywhere.
+    over the last: the generated motion starts and ends anywhere. hip_gain
+    scales the torso's sway onto the hips (0: the hips stay upright).
+
+    The defaults keep the arms near Pepper's own gestures (checked against
+    the 34 library animations text_to_speech plays: similar speeds, a smaller
+    range than a person's, never at a joint limit), and make the hips a slow
+    sway: smoothed over about a second, at most 0.25 rad/s, as the hip carries
+    the whole upper body.
     """
     home = dict(home or {})
     directions = arm_directions(poses)
@@ -179,20 +219,32 @@ def retarget(poses, fps=FPS, amplitude=1.0, window=5, max_speed=2.0, home=None, 
                 values = home[name] + amplitude * (values - home[name])
             names.append(name)
             columns.append(np.clip(values, *LIMITS[name]))
+    if hip_gain > 0.0:
+        forward, left = torso_lean(poses)
+        for name, sway in (('HipPitch', -(forward - np.median(forward))),
+                           ('HipRoll', left - np.median(left))):
+            names.append(name)
+            columns.append(np.clip(HIP_REST[name] + hip_gain * sway, *HIP_LIMITS[name]))
     angles = np.stack(columns, 1)
-    angles = smooth(angles, window)
-    rest = np.array([home.get(name, angles[0, i]) for i, name in enumerate(names)])
+    hips = [i for i, name in enumerate(names) if name in HIP_LIMITS]
+    arms = [i for i in range(len(names)) if i not in hips]
+    angles[:, arms] = smooth(angles[:, arms], window)
+    if hips:
+        angles[:, hips] = smooth(angles[:, hips], hip_window)
+    rest = np.array([home.get(name, HIP_REST.get(name, angles[0, i]))
+                     for i, name in enumerate(names)])
     n = min(int(blend_s * fps), len(angles) // 2)
     if n > 0:
         ramp = np.linspace(0.0, 1.0, n)
         ramp = ramp * ramp * (3 - 2 * ramp)          # smoothstep: no jerk at either end
         angles[:n] = rest + ramp[:, None] * (angles[:n] - rest)
         angles[-n:] = rest + ramp[::-1, None] * (angles[-n:] - rest)
-    angles = limit_speed(angles, max_speed, fps)
+    speeds = np.array([hip_max_speed if i in hips else max_speed for i in range(len(names))])
+    angles = limit_speed(angles, speeds, fps)
     # The speed limit can leave the arms short of home at the end: they
     # finish the way at that speed (a few frames more), so the next sentence
     # starts from home
-    step = max_speed / fps
+    step = speeds / fps
     last, extra = angles[-1].copy(), []
     while np.abs(rest - last).max() > 1e-9 and len(extra) < 3 * fps:
         last = last + np.clip(rest - last, -step, step)
@@ -200,5 +252,5 @@ def retarget(poses, fps=FPS, amplitude=1.0, window=5, max_speed=2.0, home=None, 
     if extra:
         angles = np.vstack([angles, extra])
     for i, name in enumerate(names):
-        angles[:, i] = np.clip(angles[:, i], *LIMITS[name])
+        angles[:, i] = np.clip(angles[:, i], *{**LIMITS, **HIP_LIMITS}[name])
     return names, angles

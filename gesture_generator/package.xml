@@ -1,0 +1,34 @@
+<?xml version="1.0"?>
+<?xml-model href="http://download.ros.org/schema/package_format3.xsd" schematypens="http://www.w3.org/2001/XMLSchema"?>
+<package format="3">
+  <name>gesture_generator</name>
+  <version>0.1.0</version>
+  <description>Co-speech gestures made from the speech audio by a pretrained model (EMAGE),
+    retargeted onto Pepper's arms and hips, for text_to_speech's generated and hybrid
+    gesture modes.</description>
+  <maintainer email="dec-pepper-tour@andrew.cmu.edu">DEC Project</maintainer>
+  <license>BSD-3-Clause</license>
+
+  <buildtool_depend>python3-setuptools</buildtool_depend>
+
+  <depend>rclpy</depend>
+  <depend>lifecycle_msgs</depend>
+  <depend>dec_interfaces</depend>
+  <depend>ament_index_python</depend>
+  <depend>python3-numpy</depend>
+  <depend>python3-scipy</depend>
+  <depend>python3-yaml</depend>
+
+  <!-- The co-speech home pose is read from text_to_speech's data/co_speech_gestures.yaml. -->
+  <exec_depend>text_to_speech</exec_depend>
+  <exec_depend>launch</exec_depend>
+  <exec_depend>launch_ros</exec_depend>
+
+  <test_depend>ament_flake8</test_depend>
+  <test_depend>ament_pep257</test_depend>
+  <test_depend>python3-pytest</test_depend>
+
+  <export>
+    <build_type>ament_python</build_type>
+  </export>
+</package>

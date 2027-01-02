@@ -1,3 +1,0 @@
-#!/bin/bash
-source "$HOME/ros2_ws/.venvs/venv_map.sh"
-exec "$VENV_GESTURE_GENERATOR" -m text_to_speech.gesture_generator "$@"

@@ -1,0 +1,22 @@
+# gesture_generator_configuration.yaml
+#
+# Settings of the gesture_generator node (co-speech gestures from the speech
+# audio, for text_to_speech's gesture_mode "generated" and "hybrid"). Every
+# parameter is documented in gesture_generator_application.py.
+
+gesture_generator:
+  ros__parameters:
+    # EMAGE: its code (PantoMatrix, in the node's venv folder) and released weights
+    pantomatrix_dir: "~/ros2_ws/.venvs/gesture_generator/PantoMatrix"
+    weights: "haiyangliu0/emage_audio"
+    device: "cuda"                       # the CPU when there is no GPU
+    gesture_config: "data/co_speech_gestures.yaml"   # its home_pose
+
+    # Arms: near Pepper's own gestures (speed and range of its library animations)
+    amplitude: 0.4                       # of a person's motion, about the home pose
+    smoothing_frames: 9                  # at 30 fps
+    max_speed: 1.2                       # rad/s
+    # Hips: a slow sway, as the hip carries the whole upper body
+    hip_smoothing_frames: 31
+    hip_max_speed: 0.25                  # rad/s
+    blend_s: 0.5                         # from and back to the home pose, s
