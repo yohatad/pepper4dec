@@ -63,7 +63,10 @@ SESSIONS = {
 
 def load_tool():
     """Import evaluate_voice_activity.py, or skip when its runtimes are missing."""
-    pytest.importorskip('onnxruntime', reason='onnxruntime is in the sound venv')
+    ort = pytest.importorskip('onnxruntime', reason='onnxruntime is in the sound venv')
+    if not hasattr(ort, 'SessionOptions'):
+        # other tests of this session put a stand-in onnxruntime in sys.modules
+        pytest.skip('onnxruntime is a stand-in here; run in the sound venv')
     pytest.importorskip('rosbag2_py', reason='source ROS 2')
     spec = importlib.util.spec_from_file_location('evaluate_voice_activity', TOOL)
     tool = importlib.util.module_from_spec(spec)
