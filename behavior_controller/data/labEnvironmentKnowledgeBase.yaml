@@ -8,7 +8,7 @@
 # Gesture targets are the exhibits' own places, picked on the map. To move
 # any of these poses, drag them on the map with ~/ros2_ws/utils/map_point_picker.py
 # (Open knowledge base..., Save to knowledge base).
-tour_specification: [1, 2, 3, 4, 5]
+tour_specification: [1, 2, 3, 4]
 
 # Where Pepper waits between visitors, saying nothing: the dock. For now the
 # map's origin, behind the start, until the dock's place in the lab is set.
@@ -101,7 +101,8 @@ locations:
     cultural_knowledge: ["DeicticShape"]
 
   4:
-    # The other Pepper is on Pepper's left.
+    # The other Pepper is on Pepper's left. The last stop: the goodbye is
+    # said here; then Pepper goes silently to the dock (standby_pose).
     robot_location_description: "The (other) Pepper robot"
     robot_location_pose:
       x: 1.71
@@ -115,27 +116,9 @@ locations:
     bridge_message_english: "For the last one, a robot I know very well."
     bridge_message_english_child: "Now, the robot I like best. You'll soon see why."
     bridge_message_english_older: "Finally, a robot I know very well."
-    closing_message_english: "We use it for research in social robotics and human-robot interaction. That means studying how robots should behave around people: how close to stand, when to speak, and how to greet someone politely. Some of what I am doing with you right now, like the bow when I greeted you, comes from that research."
+    closing_message_english: "We use it for research in social robotics and human-robot interaction. That means studying how robots should behave around people: how close to stand, when to speak, and how to greet someone politely. Some of what I am doing with you right now, like the bow when I greeted you, comes from that research. That is the end of our tour: I hope you enjoyed meeting our robots, and thank you for spending time with me!"
     gesture_message_english_child: "Look who's here: another Pepper robot, just like me. We could be twins."
-    closing_message_english_child: "Scientists here use it to learn how robots should behave with people, like how to say hello nicely and how close to stand. When I bowed to you at the start, that was something they taught me."
+    closing_message_english_child: "Scientists here use it to learn how robots should behave with people, like how to say hello nicely and how close to stand. When I bowed to you at the start, that was something they taught me. That's the end of our tour. I hope you had fun meeting my robot friends!"
     gesture_message_english_older: "And this is Pepper, a humanoid robot like me."
-    closing_message_english_older: "We use it to study how people and robots get along: how close a robot should stand, when it should speak, and how to greet someone with respect. The bow I gave you when we met comes from that work."
+    closing_message_english_older: "We use it to study how people and robots get along: how close a robot should stand, when it should speak, and how to greet someone with respect. The bow I gave you when we met comes from that work. That is the end of our tour. Thank you for your time and your company."
     cultural_knowledge: ["DeicticShape"]
-
-  5:
-    robot_location_description: "Pepper's starting location"
-    robot_location_pose:
-      x: 0.62
-      y: 0.02
-      theta: 0.5
-    gesture_target:
-      x: 0.0
-      y: 0.0
-      z: 0.0
-    gesture_message_english: "And we are back where we started. That is the end of the tour."
-    closing_message_english: "I hope you enjoyed meeting our robots. Thank you for spending time with me, and I hope to see you again soon!"
-    gesture_message_english_child: "And we are back where we started. That's the end of our tour."
-    closing_message_english_child: "I hope you had fun meeting my robot friends. Come back and visit me again soon."
-    gesture_message_english_older: "We are back where we started. This is the end of the tour."
-    closing_message_english_older: "Thank you for your time and your company. I hope to see you again soon."
-    cultural_knowledge: ["IconicShape"]
