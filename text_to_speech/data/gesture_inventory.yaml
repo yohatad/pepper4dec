@@ -1,0 +1,86 @@
+# gesture_inventory.yaml
+#
+# The meaningful gestures Pepper can make while it talks, by intent: what the
+# offline planner (plan_co_speech_gestures) may choose for a sentence. Each
+# intent has the meaning the planner is told, and either animations of Pepper's
+# library (one is picked at random, under co_speech_gestures.yaml's prefix) or
+# a head_gesture made by gesture_execution.
+#
+# Only animations that leave the head alone (overt_attention keeps it on the
+# visitor; checked with the gesture catalogue's keyframes). Counting, pointing
+# at the tablet, "next" and "follow me" animations all turn the head, so they
+# are not here.
+
+intents:
+  self:
+    meaning: "Pepper points to itself: it speaks about itself (I, me, my, a robot like me)."
+    animations: ["Gestures/Me_7", "Gestures/Me_1", "Gestures/Me_2"]
+  listener:
+    meaning: "Pepper gestures towards the visitor it addresses (you, your), offering or inviting."
+    animations: ["Gestures/You_1", "Gestures/You_4", "Gestures/You_5"]
+  this_here:
+    meaning: "Pepper presents something present or just introduced (this, here, these, this robot)."
+    animations: ["Gestures/This_1", "Gestures/This_2", "Gestures/This_3", "Gestures/This_4"]
+  everything:
+    meaning: "A wide, inclusive sweep: everyone, everything, all of them, the whole lab."
+    animations: ["Gestures/Everything_1", "Gestures/Everything_2", "Gestures/Everything_3"]
+  far:
+    meaning: "Something distant or away: far, over there, in another country."
+    animations: ["Gestures/Far_1", "Gestures/Far_2"]
+  explain:
+    meaning: "Pepper explains how something works or why: the key idea of an explanation."
+    animations: ["Gestures/Explain_1", "Gestures/Explain_2", "Gestures/Explain_3"]
+  up_big:
+    meaning: "Up, high, large or important: reaching upward, something big or lofty."
+    animations: ["Gestures/ShowSky_1", "Gestures/ShowSky_2", "Gestures/ShowSky_3"]
+  down_low:
+    meaning: "Down, low, on the floor or small: underneath, the ground, stairs below."
+    animations: ["Gestures/ShowFloor_1", "Gestures/ShowFloor_2", "Gestures/ShowFloor_3"]
+  give:
+    meaning: "Giving or offering something: here you are, we give, we offer, students get."
+    animations: ["Gestures/Give_1", "Gestures/Give_2", "Gestures/Give_3"]
+  choice:
+    meaning: "Alternatives or a choice: either, or, options."
+    animations: ["Gestures/Choice_1"]
+  contrast:
+    meaning: "A contrast or turn in the argument: but, however, although."
+    animations: ["Gestures/But_1"]
+  nothing:
+    meaning: "Nothing, none, empty, no need."
+    animations: ["Gestures/Nothing_1", "Gestures/Nothing_2"]
+  reject:
+    meaning: "Refusing or ruling something out: not this, never that, it does not."
+    animations: ["Gestures/Reject_1", "Gestures/Reject_2", "Gestures/Reject_3"]
+  reassure:
+    meaning: "Calming or reassuring: do not worry, it is easy, slowly, gently."
+    animations: ["Gestures/CalmDown_1", "Gestures/CalmDown_2", "Gestures/CalmDown_3"]
+  surprise_fact:
+    meaning: "Introducing an interesting or surprising fact: you know what, guess, in fact."
+    animations: ["Gestures/YouKnowWhat_1", "Gestures/YouKnowWhat_2", "Gestures/YouKnowWhat_3"]
+  question:
+    meaning: "Asking or wondering: what is this, any questions, how does it work."
+    animations: ["Gestures/WhatSThis_1", "Gestures/WhatSThis_2", "Gestures/WhatSThis_3"]
+  report:
+    meaning: "Reporting what someone else says or does: they say, scientists study, students learn."
+    animations: ["Gestures/HeSays_1", "Gestures/HeSays_2", "Gestures/HeSays_3"]
+  please_thanks:
+    meaning: "Politeness: please, thank you."
+    animations: ["Gestures/Please_1", "Gestures/Please_2", "Gestures/Please_3"]
+  thinking:
+    meaning: "Thinking or uncertainty: maybe, perhaps, let me think."
+    animations: ["Gestures/Thinking_1"]
+  dont_know:
+    meaning: "Not knowing: I don't know, not sure."
+    animations: ["Gestures/IDontKnow_3"]
+  joy:
+    meaning: "Joy or enthusiasm: great, wonderful, I hope you enjoyed."
+    animations: ["Gestures/Joy_1"]
+  agree:
+    meaning: "Agreement or confirmation: yes, exactly (as a yes), that's right. A nod."
+    head_gesture: nod
+  negate:
+    meaning: "A plain no. A head shake."
+    head_gesture: head_shake
+  bow:
+    meaning: "A bow: the sentence mentions bowing or greeting with respect."
+    head_gesture: bow

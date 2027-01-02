@@ -1,0 +1,381 @@
+# gesture_plans.yaml
+#
+# Meaningful co-speech gestures planned offline for the knowledge bases' texts by
+# plan_co_speech_gestures (deepseek-chat, 2027-01-02).
+# Sentence -> intent (data/gesture_inventory.yaml) and the words it goes with;
+# intent null = no meaningful gesture. Review and edit freely: a re-run keeps
+# these entries unless --replan is given.
+
+plans:
+  Welcome to the Robotics and AI Lab, {title}!:
+    intent: null
+    source: labEnvironmentKnowledgeBase.yaml:utility_phrases:welcome_speech
+  I'm Pepper, your friendly robot tour guide.:
+    intent: self
+    trigger: I'm Pepper
+    confidence: 3
+    reason: Pepper introduces itself
+    source: labEnvironmentKnowledgeBase.yaml:utility_phrases:welcome_speech
+  Welcome to the Robotics and AI Lab.:
+    intent: null
+    source: labEnvironmentKnowledgeBase.yaml:utility_phrases:welcome_speech_child
+  I'm Pepper, a robot.:
+    intent: self
+    trigger: I'm Pepper
+    confidence: 3
+    reason: Pepper introduces itself as a robot
+    source: labEnvironmentKnowledgeBase.yaml:utility_phrases:welcome_speech_child
+  You are most welcome to the Robotics and AI Lab, {title}.:
+    intent: listener
+    trigger: You are most welcome
+    confidence: 3
+    reason: Welcoming the visitor directly
+    source: labEnvironmentKnowledgeBase.yaml:utility_phrases:welcome_speech_older
+  I'm Pepper, your robot tour guide.:
+    intent: null
+    source: labEnvironmentKnowledgeBase.yaml:utility_phrases:welcome_speech_older
+  Would you like me to guide you through the Robotics and AI Lab?:
+    intent: listener
+    trigger: you
+    confidence: 3
+    reason: Directly invites the visitor to be guided
+    source: labEnvironmentKnowledgeBase.yaml:utility_phrases:query_tour_speech
+  Would you like me to show you the robots in our lab?:
+    intent: listener
+    trigger: you
+    confidence: 3
+    reason: Directly invites the visitor to choose
+    source: labEnvironmentKnowledgeBase.yaml:utility_phrases:query_tour_speech_child
+  May I guide you through the Robotics and AI Lab?:
+    intent: listener
+    trigger: guide you
+    confidence: 2
+    reason: Invites the visitor directly
+    source: labEnvironmentKnowledgeBase.yaml:utility_phrases:query_tour_speech_older
+  Welcome to the Robotics and AI Lab at Carnegie Mellon University Africa, here in Kigali.:
+    intent: this_here
+    trigger: here in Kigali
+    confidence: 2
+    reason: Presents the lab location that is present
+    source: labEnvironmentKnowledgeBase.yaml:1:gesture_message_english_older
+  This is where students and researchers build and test robots.:
+    intent: this_here
+    trigger: This is where
+    confidence: 3
+    reason: Presents the actual location to visitors
+    source: labEnvironmentKnowledgeBase.yaml:1:closing_message_english
+  'I will show you three of them: a robot that cleans floors, a robot arm, and a robot that looks a lot like me.':
+    intent: self
+    trigger: like me
+    confidence: 3
+    reason: Pepper refers to itself as a robot
+    source: labEnvironmentKnowledgeBase.yaml:1:closing_message_english
+  It only takes a few minutes, so let's get started!:
+    intent: null
+    source: labEnvironmentKnowledgeBase.yaml:1:closing_message_english
+  Welcome to our robot lab at Carnegie Mellon University Africa.:
+    intent: everything
+    trigger: our robot lab
+    confidence: 2
+    reason: Welcoming sweep over the whole lab
+    source: labEnvironmentKnowledgeBase.yaml:1:gesture_message_english_child
+  Lots of robots live here.:
+    intent: null
+    source: labEnvironmentKnowledgeBase.yaml:1:closing_message_english_child
+  'Today you will meet three of them: one that cleans the floor, one with a big arm, and one that looks just like me.':
+    intent: self
+    trigger: me
+    confidence: 3
+    reason: Pepper refers to itself
+    source: labEnvironmentKnowledgeBase.yaml:1:closing_message_english_child
+  Ready?:
+    intent: null
+    source: labEnvironmentKnowledgeBase.yaml:1:closing_message_english_child
+  Let's go.:
+    intent: null
+    source: labEnvironmentKnowledgeBase.yaml:1:closing_message_english_child
+  This is where our students and researchers build and test robots.:
+    intent: this_here
+    trigger: This is where
+    confidence: 3
+    reason: Presenting the actual location
+    source: labEnvironmentKnowledgeBase.yaml:1:closing_message_english_older
+  I will show you three of them.:
+    intent: self
+    trigger: I will show
+    confidence: 2
+    reason: Pepper speaks about its own action
+    source: labEnvironmentKnowledgeBase.yaml:1:closing_message_english_older
+  It is a short walk, and you can ask me questions at each one.:
+    intent: null
+    source: labEnvironmentKnowledgeBase.yaml:1:closing_message_english_older
+  Our first robot is the Roomba.:
+    intent: this_here
+    trigger: Our first robot
+    confidence: 2
+    reason: Presenting the robot being introduced
+    source: labEnvironmentKnowledgeBase.yaml:2:gesture_message_english
+  'You may have seen one at home: it is a robot vacuum cleaner.':
+    intent: null
+    source: labEnvironmentKnowledgeBase.yaml:2:gesture_message_english
+  Let's start with the smallest robot in the lab, and one of the hardest working.:
+    intent: down_low
+    trigger: smallest robot
+    confidence: 2
+    reason: Refers to small size of the robot
+    source: labEnvironmentKnowledgeBase.yaml:2:bridge_message_english
+  Let's start with a little robot that works very hard.:
+    intent: null
+    source: labEnvironmentKnowledgeBase.yaml:2:bridge_message_english_child
+  Let us begin with the smallest robot in the lab.:
+    intent: down_low
+    trigger: smallest robot
+    confidence: 2
+    reason: Refers to small size of robot
+    source: labEnvironmentKnowledgeBase.yaml:2:bridge_message_english_older
+  Here, we use it for teaching mobile robotics.:
+    intent: this_here
+    trigger: Here
+    confidence: 2
+    reason: Presents the robot present in the room
+    source: labEnvironmentKnowledgeBase.yaml:2:closing_message_english
+  It is small and simple, which makes it great for learning.:
+    intent: null
+    source: labEnvironmentKnowledgeBase.yaml:2:closing_message_english
+  ? It has a bumper at the front, so it knows when it hits something, and sensors underneath, so it does
+    not fall down the stairs.
+  : intent: down_low
+    trigger: underneath
+    confidence: 3
+    reason: Real downward location of sensors
+    source: labEnvironmentKnowledgeBase.yaml:2:closing_message_english
+  Students write programs that use those sensors to help it find its way around a room.:
+    intent: null
+    source: labEnvironmentKnowledgeBase.yaml:2:closing_message_english
+  Here's our first robot, the Roomba.:
+    intent: this_here
+    trigger: Here's our first robot
+    confidence: 3
+    reason: Presenting a robot that is actually there
+    source: labEnvironmentKnowledgeBase.yaml:2:gesture_message_english_child
+  It cleans the floor all by itself.:
+    intent: null
+    source: labEnvironmentKnowledgeBase.yaml:2:gesture_message_english_child
+  When it bumps into something, it feels it and turns around.:
+    intent: null
+    source: labEnvironmentKnowledgeBase.yaml:2:closing_message_english_child
+  And it has special sensors underneath, so it never falls down the stairs.:
+    intent: down_low
+    trigger: underneath
+    confidence: 3
+    reason: Real downward location, sensors underneath.
+    source: labEnvironmentKnowledgeBase.yaml:2:closing_message_english_child
+  Students here teach it how to find its way around, a bit like finding your way through a maze.:
+    intent: report
+    trigger: Students here teach it
+    confidence: 2
+    reason: Reports what students do with the robot.
+    source: labEnvironmentKnowledgeBase.yaml:2:closing_message_english_child
+  Our first robot is the Roomba, a robot vacuum cleaner.:
+    intent: this_here
+    trigger: is the Roomba
+    confidence: 2
+    reason: Presenting the Roomba as the first robot
+    source: labEnvironmentKnowledgeBase.yaml:2:gesture_message_english_older
+  We use it to teach how robots move around and find their way.:
+    intent: explain
+    trigger: teach how robots move
+    confidence: 2
+    reason: Main point explains robot navigation teaching
+    source: labEnvironmentKnowledgeBase.yaml:2:closing_message_english_older
+  It feels obstacles with a bumper at the front, and sensors underneath stop it from falling down steps.:
+    intent: down_low
+    trigger: underneath
+    confidence: 3
+    reason: Real downward location of sensors
+    source: labEnvironmentKnowledgeBase.yaml:2:closing_message_english_older
+  Students write programs that use these sensors to guide it around a room.:
+    intent: null
+    source: labEnvironmentKnowledgeBase.yaml:2:closing_message_english_older
+  Next, this is the Lynxmotion robot, a robot arm.:
+    intent: this_here
+    trigger: this is
+    confidence: 3
+    reason: Presenting the robot arm that is actually there
+    source: labEnvironmentKnowledgeBase.yaml:3:gesture_message_english
+  From a robot that moves around a room, to one that stays in place and works with its arm.:
+    intent: null
+    source: labEnvironmentKnowledgeBase.yaml:3:bridge_message_english
+  This robot can't walk, but it can grab things.:
+    intent: this_here
+    trigger: This robot
+    confidence: 3
+    reason: Presenting the robot that is actually here
+    source: labEnvironmentKnowledgeBase.yaml:3:bridge_message_english_child
+  Now, a robot that stays in one place and works with its arm.:
+    intent: null
+    source: labEnvironmentKnowledgeBase.yaml:3:bridge_message_english_older
+  We use it for teaching robot manipulation, which means picking things up and moving them.:
+    intent: explain
+    trigger: picking things up
+    confidence: 2
+    reason: Explains what robot manipulation means
+    source: labEnvironmentKnowledgeBase.yaml:3:closing_message_english
+  Each joint is turned by a small motor, a bit like your shoulder, elbow and wrist.:
+    intent: listener
+    trigger: your shoulder
+    confidence: 2
+    reason: Compares joint to visitor's own body
+    source: labEnvironmentKnowledgeBase.yaml:3:closing_message_english
+  Students work out how far to turn each motor so the gripper lands exactly where they want it.:
+    intent: null
+    source: labEnvironmentKnowledgeBase.yaml:3:closing_message_english
+  It sounds easy, but it takes quite a lot of maths!:
+    intent: null
+    source: labEnvironmentKnowledgeBase.yaml:3:closing_message_english
+  Next, meet the Lynxmotion robot.:
+    intent: this_here
+    trigger: meet the Lynxmotion robot
+    confidence: 3
+    reason: Presenting a robot that is actually there
+    source: labEnvironmentKnowledgeBase.yaml:3:gesture_message_english_child
+  It has an arm, a bit like yours.:
+    intent: null
+    source: labEnvironmentKnowledgeBase.yaml:3:gesture_message_english_child
+  It has a shoulder, an elbow and a wrist, and a hand that can grab things.:
+    intent: null
+    source: labEnvironmentKnowledgeBase.yaml:3:closing_message_english_child
+  Each part has a little motor inside.:
+    intent: null
+    source: labEnvironmentKnowledgeBase.yaml:3:closing_message_english_child
+  Students teach it how to pick things up and put them down somewhere else.:
+    intent: report
+    trigger: Students teach it
+    confidence: 2
+    reason: Reports what students do with the robot.
+    source: labEnvironmentKnowledgeBase.yaml:3:closing_message_english_child
+  That is harder than it looks.:
+    intent: null
+    source: labEnvironmentKnowledgeBase.yaml:3:closing_message_english_child
+  Next is the Lynxmotion, a robot arm.:
+    intent: this_here
+    trigger: Next is the Lynxmotion
+    confidence: 2
+    reason: Presenting the robot arm right here
+    source: labEnvironmentKnowledgeBase.yaml:3:gesture_message_english_older
+  We use it to teach how robots pick up and move objects.:
+    intent: explain
+    trigger: teach how robots pick up
+    confidence: 2
+    reason: Main point explains robot object manipulation
+    source: labEnvironmentKnowledgeBase.yaml:3:closing_message_english_older
+  Each joint is moved by a small motor, much like a shoulder, an elbow and a wrist.:
+    intent: explain
+    trigger: moved by a small motor
+    confidence: 2
+    reason: Explains how joints are actuated
+    source: labEnvironmentKnowledgeBase.yaml:3:closing_message_english_older
+  Students learn to calculate how far to move each joint, so that the hand reaches exactly the right place.:
+    intent: null
+    source: labEnvironmentKnowledgeBase.yaml:3:closing_message_english_older
+  And now, meet the Pepper humanoid robot.:
+    intent: this_here
+    trigger: meet the Pepper
+    confidence: 3
+    reason: Presenting the robot that is actually here
+    source: labEnvironmentKnowledgeBase.yaml:4:gesture_message_english
+  As you can see, we are the same model!:
+    intent: null
+    source: labEnvironmentKnowledgeBase.yaml:4:gesture_message_english
+  For the last one, a robot I know very well.:
+    intent: self
+    trigger: a robot I know
+    confidence: 2
+    reason: Pepper speaks about itself indirectly
+    source: labEnvironmentKnowledgeBase.yaml:4:bridge_message_english
+  Now, the robot I like best.:
+    intent: self
+    trigger: I like
+    confidence: 2
+    reason: Pepper speaks about its own preference
+    source: labEnvironmentKnowledgeBase.yaml:4:bridge_message_english_child
+  You'll soon see why.:
+    intent: null
+    source: labEnvironmentKnowledgeBase.yaml:4:bridge_message_english_child
+  Finally, a robot I know very well.:
+    intent: self
+    trigger: a robot I know
+    confidence: 2
+    reason: Pepper speaks about itself as a robot
+    source: labEnvironmentKnowledgeBase.yaml:4:bridge_message_english_older
+  We use it for research in social robotics and human-robot interaction.:
+    intent: null
+    source: labEnvironmentKnowledgeBase.yaml:4:closing_message_english
+  ? 'That means studying how robots should behave around people: how close to stand, when to speak, and
+    how to greet someone politely.'
+  : intent: explain
+    trigger: That means studying
+    confidence: 2
+    reason: Explains what the research involves.
+    source: labEnvironmentKnowledgeBase.yaml:4:closing_message_english
+  Some of what I am doing with you right now, like the bow when I greeted you, comes from that research.:
+    intent: bow
+    trigger: the bow
+    confidence: 3
+    reason: Sentence mentions bowing explicitly.
+    source: labEnvironmentKnowledgeBase.yaml:4:closing_message_english
+  'That is the end of our tour: I hope you enjoyed meeting our robots, and thank you for spending time with me!':
+    intent: null
+    source: labEnvironmentKnowledgeBase.yaml:4:closing_message_english
+  'Look who''s here: another Pepper robot, just like me.':
+    intent: this_here
+    trigger: Look who's here
+    confidence: 3
+    reason: Presents the robot actually present
+    source: labEnvironmentKnowledgeBase.yaml:4:gesture_message_english_child
+  We could be twins.:
+    intent: null
+    source: labEnvironmentKnowledgeBase.yaml:4:gesture_message_english_child
+  Scientists here use it to learn how robots should behave with people, like how to say hello nicely and how close to stand.:
+    intent: report
+    trigger: Scientists here use it
+    confidence: 2
+    reason: Reports what scientists do
+    source: labEnvironmentKnowledgeBase.yaml:4:closing_message_english_child
+  When I bowed to you at the start, that was something they taught me.:
+    intent: bow
+    trigger: bowed
+    confidence: 3
+    reason: Sentence mentions bowing
+    source: labEnvironmentKnowledgeBase.yaml:4:closing_message_english_child
+  That's the end of our tour.:
+    intent: null
+    source: labEnvironmentKnowledgeBase.yaml:4:closing_message_english_child
+  I hope you had fun meeting my robot friends!:
+    intent: null
+    source: labEnvironmentKnowledgeBase.yaml:4:closing_message_english_child
+  And this is Pepper, a humanoid robot like me.:
+    intent: this_here
+    trigger: this is Pepper
+    confidence: 3
+    reason: Presenting the robot that is actually here
+    source: labEnvironmentKnowledgeBase.yaml:4:gesture_message_english_older
+  ? 'We use it to study how people and robots get along: how close a robot should stand, when it should
+    speak, and how to greet someone with respect.'
+  : intent: null
+    source: labEnvironmentKnowledgeBase.yaml:4:closing_message_english_older
+  The bow I gave you when we met comes from that work.:
+    intent: bow
+    trigger: bow
+    confidence: 3
+    reason: Sentence mentions bowing
+    source: labEnvironmentKnowledgeBase.yaml:4:closing_message_english_older
+  That is the end of our tour.:
+    intent: null
+    source: labEnvironmentKnowledgeBase.yaml:4:closing_message_english_older
+  Thank you for your time and your company.:
+    intent: please_thanks
+    trigger: Thank you
+    confidence: 3
+    reason: Explicit thanks to visitor
+    source: labEnvironmentKnowledgeBase.yaml:4:closing_message_english_older

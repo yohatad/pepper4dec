@@ -111,6 +111,11 @@ text_to_speech_configuration.yaml at launch or `ros2 param set` at runtime):
         rate for a goal whose age_group is "child" or "older"
     co_speech_gestures_enabled (bool, default: true)
     gesture_config (str, default: "data/co_speech_gestures.yaml")
+    gesture_plans (str, default: "data/gesture_plans.yaml")
+    gesture_inventory (str, default: "data/gesture_inventory.yaml")
+        Meaningful gestures planned offline per sentence (plan_co_speech_gestures)
+        and the intents they name; hybrid mode uses a sentence's plan before the
+        keyword groups. "" = keywords only.
     gesture_yield_to_actions (str, default: "/gesture_execution,/animate_behavior")
     gesture_run_animation_action (str, default: "/naoqi_driver/run_animation")
     gesture_joint_angles_topic (str, default: "/joint_angles")
@@ -211,7 +216,7 @@ from naoqi_bridge_msgs.srv import LoadAudioFile, UnloadAudioFile, SendAudioBuffe
 
 from ament_index_python.packages import get_package_share_directory
 
-from .text_to_speech_gesture import RosGestureIo, load_gesture_config
+from .text_to_speech_gesture import RosGestureIo, load_gesture_config, load_gesture_plans
 from .text_to_speech_implementation import (
     AudioPlayer,
     audio_to_wav_bytes,
@@ -323,6 +328,8 @@ class TextToSpeechNode(LifecycleNode):
         # Co-speech gestures (text_to_speech_gesture.py)
         self.declare_parameter("co_speech_gestures_enabled", True)
         self.declare_parameter("gesture_config", "data/co_speech_gestures.yaml")
+        self.declare_parameter("gesture_plans", "data/gesture_plans.yaml")
+        self.declare_parameter("gesture_inventory", "data/gesture_inventory.yaml")
         self.declare_parameter("gesture_yield_to_actions", "/gesture_execution,/animate_behavior")
         self.declare_parameter("gesture_run_animation_action", "/naoqi_driver/run_animation")
         self.declare_parameter("gesture_joint_angles_topic", "/joint_angles")
@@ -603,6 +610,24 @@ class TextToSpeechNode(LifecycleNode):
         except (OSError, ValueError, KeyError, TypeError) as e:
             self.get_logger().error(f"{self.node_name}: gesture_config {path}: {e}")
             return False
+        plans_path = p("gesture_plans").value
+        if plans_path:
+            share = get_package_share_directory("text_to_speech")
+            inventory = p("gesture_inventory").value
+
+            def resolve(x: str) -> str:
+                return x if os.path.isabs(x) else os.path.join(share, x)
+
+            try:
+                config["plans"] = load_gesture_plans(resolve(plans_path), resolve(inventory),
+                                                     config["prefix"])
+            except (OSError, ValueError, KeyError, TypeError, AttributeError) as e:
+                # Not fatal: without plans hybrid mode uses the keyword groups
+                self.get_logger().warning(
+                    f"{self.node_name}: gesture_plans {plans_path}: {e}; keyword gestures only")
+            else:
+                self.get_logger().info(
+                    f"{self.node_name}: {len(config['plans'])} planned sentences")
         actions = [a.strip() for a in str(p("gesture_yield_to_actions").value).split(",")
                    if a.strip()]
         self.gestures = RosGestureIo(

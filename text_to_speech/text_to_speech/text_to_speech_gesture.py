@@ -68,6 +68,7 @@ import random
 import re
 import threading
 import time
+from typing import Dict, List, Optional, Tuple
 import uuid
 
 import numpy as np
@@ -122,6 +123,40 @@ def load_gesture_config(path):
     home = {str(k): float(v) for k, v in raw.get('home_pose', {}).items()}
     return {'keyword_groups': groups, 'head_gestures': head_gestures,
             'body_talk': body_talk, 'home_pose': home, 'prefix': prefix}
+
+
+def plan_key(sentence: str) -> str:
+    """Return how a sentence is looked up in the plans: spacing, case and apostrophes ignored."""
+    return ' '.join(sentence.replace('\u2019', "'").lower().split())
+
+
+def load_gesture_plans(plans_path: str, inventory_path: str,
+                       prefix: str = '') -> Dict[str, Optional[Tuple[str, str, List[str], str]]]:
+    """
+    Read plan_co_speech_gestures' plans with the inventory they refer to.
+
+    Returns {plan_key(sentence): None, or (intent, trigger, animations, kind)}:
+    None is a sentence planned to have no meaningful gesture. kind is
+    'animation' or the inventory's head_gesture (nod, head_shake, bow);
+    animations get prefix. A plan whose intent is not in the inventory is left
+    out, so that sentence falls back to the keyword groups.
+    """
+    with open(inventory_path) as f:
+        intents = yaml.safe_load(f)['intents']
+    with open(plans_path) as f:
+        raw = (yaml.safe_load(f) or {}).get('plans') or {}
+    plans = {}
+    for sentence, plan in raw.items():
+        intent = (plan or {}).get('intent')
+        if intent is None:
+            plans[plan_key(sentence)] = None
+        elif intent in intents and plan.get('trigger'):
+            entry = intents[intent]
+            kind = entry.get('head_gesture') or 'animation'
+            plans[plan_key(sentence)] = (intent, str(plan['trigger']),
+                                         [prefix + a for a in entry.get('animations', [])],
+                                         kind)
+    return plans
 
 
 def keyword_match(sentence, groups):
@@ -198,20 +233,34 @@ def word_time(sentence, index, duration_s, words=None, voiced=None):
 Cue = namedtuple('Cue', 'offset_s group word kind options')
 
 
-def plan_cue(sentence, groups, head_gestures, duration_s, leads, words=None, voiced=None):
+def plan_cue(sentence, groups, head_gestures, duration_s, leads, words=None, voiced=None,
+             plans=None):
     """
     The sentence's meaningful gesture, placed to lead its word; None without one.
+
+    plans (load_gesture_plans): a sentence planned offline gets its planned
+    gesture at its trigger, or none when it was planned to have none; only
+    sentences not in the plans use the keyword groups.
 
     head_gestures: {group name: gesture_execution type}. leads: {kind: seconds
     the gesture starts before its word}, e.g. a library animation makes its
     point (the hand at the chest for "me") 1.1-1.7 s after it starts, and
     gesture_execution's bow holds still for its first third.
     """
-    match = keyword_match(sentence, groups)
-    if match is None:
-        return None
-    name, animations, word, index = match
-    kind = head_gestures.get(name, 'animation')
+    key = plan_key(sentence)
+    if plans is not None and key in plans:
+        if plans[key] is None:
+            return None
+        name, word, animations, kind = plans[key]
+        index = sentence.replace('\u2019', "'").lower().find(word.replace('\u2019', "'").lower())
+        if index < 0:
+            return None
+    else:
+        match = keyword_match(sentence, groups)
+        if match is None:
+            return None
+        name, animations, word, index = match
+        kind = head_gestures.get(name, 'animation')
     if kind == 'animation' and not animations:
         return None
     t = word_time(sentence, index, duration_s, words, voiced)
@@ -862,7 +911,8 @@ class RosGestureIo:
         if self.mode() == 'hybrid' and timing is not None:
             duration, words, voiced = timing
             cue = plan_cue(sentence, self.config['keyword_groups'],
-                           self.config['head_gestures'], duration, self.leads, words, voiced)
+                           self.config['head_gestures'], duration, self.leads, words, voiced,
+                           self.config.get('plans'))
             if cue is not None:
                 self.logger('hybrid: "%s" (%s) at %.2f s into "%s"'
                             % (cue.word, cue.group, cue.offset_s, sentence[:60]))

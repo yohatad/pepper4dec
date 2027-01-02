@@ -1,0 +1,4 @@
+#!/bin/bash
+# Runs in conversation_manager's venv: it has the OpenAI-compatible client
+source "$HOME/ros2_ws/.venvs/venv_map.sh"
+exec "$VENV_LANGUAGE_MODEL" -m text_to_speech.plan_co_speech_gestures "$@"

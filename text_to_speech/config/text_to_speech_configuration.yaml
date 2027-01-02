@@ -82,6 +82,10 @@ text_to_speech:
     # made for each sentence's audio by gesture_generator (Kokoro voices only);
     # "hybrid": that motion, paused for the keyword gesture when its word is heard
     gesture_mode: "keywords"
+    # Hybrid: meaningful gestures planned offline per sentence
+    # (ros2 run text_to_speech plan_co_speech_gestures), keywords for the rest
+    gesture_plans: "data/gesture_plans.yaml"      # "" = keywords only
+    gesture_inventory: "data/gesture_inventory.yaml"
     gesture_generator_service: "/gesture_generator/generate"
     gesture_generated_speed: 0.6         # fraction of top joint speed
     gesture_generator_timeout_s: 1.5

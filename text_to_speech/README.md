@@ -194,6 +194,32 @@ The generator is its own package, `gesture_generator` (see its README for the
 setup, its virtual environment and running it). Without it running, every
 sentence gets keyword gestures.
 
+#### Planned gestures (`gesture_plans`)
+
+The keyword groups only see words; which gesture a sentence really calls for
+(is "this" a thing to present, or just "this means"?) is planned offline for the
+tour's texts. An LLM (DeepSeek, through the API `conversation_manager` uses)
+reads every sentence the knowledge base makes Pepper say and picks at most one
+intent from `data/gesture_inventory.yaml` (point at itself, at the listener,
+present this, a bow ...) and the words it goes with. The result,
+`data/gesture_plans.yaml`, is checked (known intent, words in the sentence) and
+meant to be reviewed before use. Only the knowledge base's texts are sent,
+nothing about visitors.
+
+- In hybrid mode a sentence in the plans gets its planned gesture at its words,
+  or none if it was planned without one; other sentences (live answers, new
+  texts) use the keyword groups.
+- Re-plan after changing a knowledge base's texts (the key in `LLM_API_KEY`);
+  sentences already planned keep their plan unless `--replan` is given:
+
+```bash
+ros2 run text_to_speech plan_co_speech_gestures --kb labEnvironmentKnowledgeBase.yaml \
+    --out ~/ros2_ws/src/pepper4dec/text_to_speech/data/gesture_plans.yaml
+colcon build --packages-select text_to_speech
+```
+
+- `gesture_plans: ""` switches the plans off (keywords only).
+
 ## 🔇 Not Hearing Itself
 
 While Pepper speaks, speech recognition is muted through
@@ -323,18 +349,22 @@ text_to_speech/
 ├── config/
 │   └── text_to_speech_configuration.yaml     # ROS2 parameters
 ├── data/
-│   └── co_speech_gestures.yaml               # keyword gestures, body talk, home pose
+│   ├── co_speech_gestures.yaml               # keyword gestures, body talk, home pose
+│   ├── gesture_inventory.yaml                # intents the planner picks from
+│   └── gesture_plans.yaml                    # planned gesture per tour sentence
 ├── launch/
 │   └── text_to_speech.launch.py
 ├── scripts/
 │   ├── text_to_speech                        # venv launcher for `ros2 run`
-│   └── calibrate_voice_levels
+│   ├── calibrate_voice_levels
+│   └── plan_co_speech_gestures               # offline gesture planner (LLM)
 ├── resource/
 │   └── text_to_speech
 ├── test/
 │   ├── test_audio_helpers.py                 # sentence splitting, durations, resampling
 │   ├── test_gesture.py                       # co-speech gesture decisions
 │   ├── test_hybrid_gesture.py                # hybrid gestures: word times, cues, streaming
+│   ├── test_gesture_plans.py                 # planned gestures before keywords
 │   ├── test_flake8.py                        # ament_flake8 lint stub (colcon test)
 │   └── test_pep257.py                        # ament_pep257 lint stub (colcon test)
 ├── manual_tests/
@@ -343,6 +373,7 @@ text_to_speech/
 │   ├── __init__.py
 │   ├── text_to_speech_application.py         # node entry point, lifecycle node
 │   ├── text_to_speech_gesture.py             # co-speech gestures
+│   ├── plan_co_speech_gestures.py            # offline gesture planner
 │   └── text_to_speech_implementation.py      # synthesis/playback backend helpers
 ├── package.xml
 ├── setup.py
