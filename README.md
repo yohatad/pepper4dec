@@ -218,7 +218,22 @@ source install/setup.bash
 
 3. **Set Up Python Environments**
 
-Most perception/actuation packages (`animate_behavior`, `behavior_controller`, `face_detection`, `gesture_execution`, `overt_attention`, `person_detection`) are C++ and need no Python environment. The three Python packages (`conversation_manager`, `speech_event`, `text_to_speech`) each expect their own dedicated virtual environment under `~/ros2_ws/.venvs/` — see each package's own README for the exact venv name and `pip install -r requirements.txt` it expects. Pinned lockfiles used by the Docker image live in [`docker/requirements/`](docker/requirements/).
+Most perception/actuation packages (`animate_behavior`, `behavior_controller`, `face_detection`, `gesture_execution`, `overt_attention`, `person_detection`) are C++ and need no Python environment. Each Python package runs in its own virtual environment under `~/ros2_ws/.venvs/`: its launcher in `scripts/` finds the interpreter through `~/ros2_ws/.venvs/venv_map.sh` (the repository's copy is [`docker/venv_map.sh`](docker/venv_map.sh)). Each package's README gives the install commands; pinned lockfiles used by the Docker image live in [`docker/requirements/`](docker/requirements/).
+
+| venv (`venv_map.sh`) | Used by | GPU stack it bundles |
+|---|---|---|
+| `sound` (`VENV_SOUND`) | `speech_event`; also the CUDA/cuDNN of `face_detection` and `person_detection` (step 5) | torch 2.5.1+cu121, CTranslate2 4.6 (faster-whisper), ONNX Runtime GPU 1.23.2, CUDA 12.1, cuDNN 9.1 |
+| conversation (`VENV_LANGUAGE_MODEL`) | `conversation_manager` | torch 2.9, CUDA 12.8, cuDNN 9.10 |
+| `tts_virtual_env` (`VENV_TEXT_TO_SPEECH`) | `text_to_speech` | torch 2.11, CUDA 13, cuDNN 9.19 |
+| `gesture_generator` (`VENV_GESTURE_GENERATOR`) | `gesture_generator` | torch 2.5.1+cu121, CUDA 12.1, cuDNN 9.1 (see its README) |
+
+Each venv carries its own CUDA and cuDNN (the `nvidia-*` pip packages), and each node is its own process, so they only clash through a shared library path. To keep it that way:
+
+- Never copy `nvidia-*` libraries from one venv into another, and install torch with its pinned index URL: an unpinned install (or a package that depends on a newer torch) replaces the venv's CUDA 12 libraries with CUDA 13 ones and leaves a mix of cuDNN versions behind. Check with `pip list | grep nvidia`: one CUDA major version per venv.
+- Do not put a venv's `nvidia/*/lib` on the global `LD_LIBRARY_PATH` (`~/.bashrc`). The only place that sets it is `speech_event`'s launcher, for its own process: CTranslate2 looks cuDNN up at run time and would otherwise load the system one.
+- A system cuDNN (`libcudnn9` from apt, in `/lib/x86_64-linux-gnu`) is found by anything that looks cuDNN up at run time without its own path. Its version differs between machines (9.6 on the test PC, 9.29 on the robot laptop), so a node that works on one machine and fails with a cuDNN symbol error on another is usually picking it up.
+- Changing the `sound` venv's CUDA or cuDNN also changes what `face_detection` and `person_detection` use (step 5).
+- CUDA 13 venvs need an NVIDIA driver of the 580 series or later (the robot laptop has 595). The L40S server's driver (550) runs CUDA 12 only.
 
 4. **Download Model Files**
    - Run `src/pepper4dec/scripts/fetch_models.sh`: it downloads the ONNX models from [cssr4africa/dec_models](https://huggingface.co/cssr4africa/dec_models) into their `models/` directories (`face_detection/models/`, `person_detection/models/`, `speech_event/models/`) and checks their SHA-256
